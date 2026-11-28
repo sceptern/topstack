@@ -231,8 +231,12 @@ class Stack {
             const Stack* owner;
         };
     private:
+        // Hot fields first: the fast path reads cur_ and lim_ only.
+        char* cur_ = nullptr;           // the top, as an address
+        char* lim_ = nullptr;           // allocations ending at or below this need no
+                                        // commit: base_ + committed_, or null while a
+                                        // GrowBuf is growing (everything goes slow then)
         char* base_;
-        std::size_t top_;
         std::size_t committed_;
         std::size_t limit_;
         std::size_t commit_step_;
@@ -306,15 +310,17 @@ class Stack {
         }
     private:
         inline Stack(char* base, std::size_t reserved, std::size_t step);
+        std::size_t top() const { return static_cast<std::size_t>(cur_ - base_); }
+        void set_top(std::size_t t) { cur_ = base_ + t; }
         std::size_t current_top() const {
-            return grower_ ? static_cast<std::size_t>(grower_->end - base_) : top_;
+            return grower_ ? static_cast<std::size_t>(grower_->end - base_) : top();
         }
         inline void reclaim_top() {
             if (grower_) {
-                top_ = static_cast<std::size_t>(grower_->end - base_);
+                cur_ = grower_->end;
                 grower_->cap = grower_->end;
                 grower_ = nullptr;
-                alloc_limit_ = committed_;
+                lim_ = base_ + committed_;
             }
         }
         // Commit memory so that offsets up to `end` are usable. end <= limit_.
@@ -332,19 +338,20 @@ class Stack {
             }
             committed_ = new_committed;
             if (!grower_) {
-                alloc_limit_ = committed_;
+                lim_ = base_ + committed_;
             }
             return true;
         }
         TOPSTACK_SLOW_PATH AllocResult try_alloc_slow(std::size_t bytes, std::size_t align) {
             reclaim_top();
-            std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(base_) + top_;
+            std::size_t t = top();
+            std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(base_) + t;
             std::uintptr_t aligned = (addr + align - 1) / align * align;
             std::size_t padding = aligned - addr;
-            if (padding > limit_ - top_) {
+            if (padding > limit_ - t) {
                 return {nullptr, AllocError::OutOfReserve};
             }
-            std::size_t start = top_ + padding;
+            std::size_t start = t + padding;
             if (bytes > limit_ - start) {
                 return {nullptr, AllocError::OutOfReserve};
             }
@@ -352,7 +359,7 @@ class Stack {
             if (end > committed_ && !commit_through(end)) {
                 return {nullptr, AllocError::CommitFailed};
             }
-            top_ = end;
+            set_top(end);
             return {base_ + start, AllocError::Ok};
         }
         struct GrowState {
@@ -360,7 +367,6 @@ class Stack {
             char* cap;
         };
         GrowState* grower_ = nullptr;
-        std::size_t alloc_limit_ = 0;
 };
 
 class Scope {
@@ -413,8 +419,9 @@ CreateResult Stack::create(std::size_t size, std::size_t step) {
 }
 
 Stack::Stack(char* base, std::size_t reserved, std::size_t step)
-    : base_(base),
-      top_(0),
+    : cur_(base),
+      lim_(nullptr),
+      base_(base),
       committed_(0),
       limit_(reserved),
       commit_step_(step)
@@ -432,17 +439,20 @@ Stack::~Stack() {
 inline AllocResult Stack::try_alloc(std::size_t bytes, std::size_t align) {
     assert(std::has_single_bit(align));
 
-    // base_ is page-aligned and pages are at least 4 KB everywhere, so for
-    // align <= 4096 rounding the offset gives the same result as rounding the address.
-    // And committed_ <= limit_, so fitting below committed_ means fitting at all.
-    if (align <= 4096 && bytes <= (std::size_t(1) << 32)) {
-        std::size_t start = (top_ + align - 1) & ~(align - 1);
-        std::size_t end = start + bytes;
-        if (end <= alloc_limit_) [[likely]] {
-            top_ = end;
-            return {base_ + start, AllocError::Ok};
+    // The address rounded up to align; bytes is small enough that end can't wrap. lim_
+    // is within the reservation, so fitting below it means fitting at all.
+    if (bytes <= (std::size_t(1) << 32)) {
+        std::uintptr_t start = (reinterpret_cast<std::uintptr_t>(cur_) + align - 1) & ~(align - 1);
+        std::uintptr_t end = start + bytes;
+        if (end <= reinterpret_cast<std::uintptr_t>(lim_)) [[likely]] {
+            cur_ = reinterpret_cast<char*>(end);
+#if defined(__GNUC__) || defined(__clang__)
+            if (start == 0) __builtin_unreachable();    // a stack is never at address 0
+#elif defined(_MSC_VER)
+            __assume(start != 0);
+#endif
+            return {reinterpret_cast<char*>(start), AllocError::Ok};
         }
-
     }
 
     return try_alloc_slow(bytes, align);
@@ -461,7 +471,8 @@ void Stack::rewind(Mark m) {
                                "give the Scope's allocations a different stack.");
     }
     reclaim_top();
-    assert(m.top_ <= top_);
+    std::size_t t = top();
+    assert(m.top_ <= t);
     assert(m.notes <= notes_.size());
     while (notes_.size() > m.notes) {
         Note n = notes_.back();
@@ -469,10 +480,10 @@ void Stack::rewind(Mark m) {
         n.destroy(n.object);
     }
     #ifndef NDEBUG
-        std::memset(base_ + m.top_, 0xDD, top_ - m.top_);
+        std::memset(base_ + m.top_, 0xDD, t - m.top_);
     #endif
-    relay::freed(base_, m.top_, top_);
-    top_ = m.top_;
+    relay::freed(base_, m.top_, t);
+    set_top(m.top_);
 }
 
 } // end of topstack namespace

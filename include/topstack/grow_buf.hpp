@@ -81,7 +81,7 @@ public:
         if (stack_ && stack_->grower_ != &state_) {
             Stack& s = *stack_;
             s.reclaim_top();
-            if (s.base_ + s.top_ == state_.end) {
+            if (s.cur_ == state_.end) {
                 s.rewind({static_cast<std::size_t>(start - s.base_), s.note_count(), &s});
             }
             state_.cap = start;
@@ -109,7 +109,7 @@ private:
 
     void acquire() {
         stack_->grower_ = &state_;
-        stack_->alloc_limit_ = 0;
+        stack_->lim_ = nullptr;
         state_.cap = stack_->base_ + stack_->committed_;
     }
 
@@ -121,7 +121,7 @@ private:
         Stack& s = *stack_;
         if (s.grower_ != &state_) {
             s.reclaim_top();
-            char* top = s.base_ + s.top_;
+            char* top = s.cur_;
             if (top != state_.end) {
                 rule_violation(top > state_.end
                     ? "push to a GrowBuf that is not on top of its stack: something was "
@@ -148,7 +148,7 @@ private:
         Stack& s = *stack_;
         s.reclaim_top();
         std::size_t end_offset = static_cast<std::size_t>(state_.end - s.base_);
-        if (s.top_ < end_offset) {
+        if (s.top() < end_offset) {
             rule_violation("part of a GrowBuf was freed by a rewind while the buffer was still "
                            "alive (it grew after a mark that was later rewound)");
         }
@@ -157,7 +157,7 @@ private:
                 (--p)->~T();
             }
         }
-        if (s.top_ == end_offset) {
+        if (s.top() == end_offset) {
             s.rewind(mark_);
         }
         if (lent_ >= 0) {
@@ -180,7 +180,7 @@ private:
         mark_ = s.mark();
         s.reclaim_top();
         AllocResult r = s.try_alloc(0, alignof(T));
-        char* start = r.ptr ? static_cast<char*>(r.ptr) : s.base_ + s.top_;
+        char* start = r.ptr ? static_cast<char*>(r.ptr) : s.cur_;
         data_ = reinterpret_cast<T*>(start);
         state_ = {start, start};
         if (r.ptr) {

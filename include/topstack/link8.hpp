@@ -72,7 +72,7 @@ private:
                            "element: its anchor would have to go on the buffer's stack. Make "
                            "such nodes with make instead.");
         }
-        std::uintptr_t top = reinterpret_cast<std::uintptr_t>(s.base_) + s.top_;
+        std::uintptr_t top = reinterpret_cast<std::uintptr_t>(s.cur_);
         if (self >= top || top - self > 63) {
             rule_violation("a Link8 can only reach past 64 bytes while its node is being made: "
                            "it must be in the newest allocation on its stack, at most 63 bytes "
