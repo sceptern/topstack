@@ -1,0 +1,59 @@
+topstack comparison, Sat Nov 28 11:45:50 MST 2026
+machine: Linux 6.6.87.2-microsoft-standard-WSL2, 16 cores
+compilers: g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; Ubuntu clang version 18.1.3 (1ubuntu1)
+scripts: compare
+
+all outputs match Goose
+
+== bintrees, depth 19
+./bin/cmp/bt_cpp_newdelete_clang   2520.0 ms     65.9 MB
+./bin/cmp/bt_cpp_newdelete_gcc   2345.2 ms     65.6 MB
+./bin/cmp/bt_cpp_vector_clang    499.0 ms     33.9 MB
+./bin/cmp/bt_cpp_vector_gcc    429.2 ms     33.6 MB
+./bin/cmp/bt_goose            279.7 ms     25.5 MB
+./bin/cmp/bt_goose_clang      336.7 ms     25.9 MB
+./bin/cmp/bt_goose_varint     467.7 ms      8.5 MB
+./bin/cmp/bt_goose_varint_clang    553.4 ms      8.5 MB
+./bin/cmp/bt_llvm_clang      1069.9 ms     34.0 MB
+./bin/cmp/bt_llvm_gcc        1039.1 ms     33.8 MB
+./bin/cmp/bt_llvm_reset_clang    991.6 ms     34.0 MB
+./bin/cmp/bt_llvm_reset_gcc    911.4 ms     33.8 MB
+./bin/cmp/bt_pmr_clang        761.2 ms     33.8 MB
+./bin/cmp/bt_pmr_gcc          472.2 ms     33.5 MB
+./bin/cmp/bt_pmr_reuse_clang    715.7 ms     50.0 MB
+./bin/cmp/bt_pmr_reuse_gcc    432.1 ms     49.8 MB
+./bin/cmp/bt_pmr_stack_clang    594.8 ms     34.0 MB
+./bin/cmp/bt_pmr_stack_gcc    377.3 ms     33.6 MB
+./bin/cmp/bt_protobuf0_clang   2105.9 ms     34.4 MB
+./bin/cmp/bt_protobuf0_gcc   2272.9 ms     34.0 MB
+./bin/cmp/bt_protobuf1_clang   2101.5 ms     34.4 MB
+./bin/cmp/bt_protobuf1_gcc   2062.8 ms     34.1 MB
+./bin/cmp/bt_protobuf2_clang    779.7 ms     50.6 MB
+./bin/cmp/bt_protobuf2_gcc    660.6 ms     50.2 MB
+./bin/cmp/bt_rust_arena       476.3 ms     25.9 MB
+./bin/cmp/bt_rust_box        2766.1 ms     65.9 MB
+./bin/cmp/bt_threaded_clang    388.1 ms     17.9 MB
+./bin/cmp/bt_threaded_gcc     208.8 ms     17.5 MB
+./bin/cmp/bt_ts_link8_clang    520.8 ms      8.5 MB
+./bin/cmp/bt_ts_link8_gcc     485.1 ms      8.5 MB
+./bin/cmp/bt_ts_ptr_clang     450.8 ms     33.9 MB
+./bin/cmp/bt_ts_ptr_gcc       500.6 ms     33.4 MB
+./bin/cmp/bt_ts_ref16_clang    523.9 ms      9.9 MB
+./bin/cmp/bt_ts_ref16_gcc     503.7 ms      9.5 MB
+./bin/cmp/bt_ts_ref_clang     407.5 ms     17.9 MB
+./bin/cmp/bt_ts_ref_gcc       450.5 ms     17.4 MB
+./bin/cmp/bt_ts_refchk_clang    500.5 ms     17.9 MB
+./bin/cmp/bt_ts_refchk_gcc    467.1 ms     17.4 MB
+./bin/cmp/bt_ts_u32_clang     430.3 ms     17.9 MB
+./bin/cmp/bt_ts_u32_gcc       386.9 ms     17.4 MB
+
+== push, 64000000 items
+./bin/cmp/push_cpp_reserve_clang    607.6 ms    497.9 MB
+./bin/cmp/push_cpp_reserve_gcc    570.3 ms    497.6 MB
+./bin/cmp/push_goose          570.5 ms    497.5 MB
+./bin/cmp/push_goose_clang    565.7 ms    497.9 MB
+./bin/cmp/push_pinned_clang    597.8 ms    497.8 MB
+./bin/cmp/push_pinned_gcc     600.4 ms    497.5 MB
+./bin/cmp/push_rust_reserve    604.1 ms    497.8 MB
+./bin/cmp/push_ts_clang       573.2 ms    497.8 MB
+./bin/cmp/push_ts_gcc         574.6 ms    497.4 MB

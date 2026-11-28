@@ -125,6 +125,7 @@ instead of corrupting memory.
 | `topstack/ref.hpp` | `Ref<T>`, `OptRef<T>`, `Packed<T>` |
 | `topstack/ref16.hpp` | `Ref16<T>`, `OptRef16<T>` |
 | `topstack/link8.hpp` | `Link8<T>`, `OptLink8<T>` |
+| `topstack/pmr.hpp` | `StackResource`, for the standard `std::pmr` containers |
 
 ### `Stack`: one data stack
 
@@ -148,6 +149,9 @@ auto [p, e] = stack->try_make<std::string>("hello");    // try_: returns the err
 - Objects with destructors (like `std::string`) get a cleanup note, and their
   destructors run, newest first, when their scope ends.
 - `make_array` is for types without destructors.
+- `free_top(p, bytes)` frees an allocation if it is the newest thing on the stack (it
+  ends at the top), and returns whether it did. Memory freed in reverse order of
+  allocation, like temporaries, can be given back early this way.
 
 ### `Scope`: free everything made since it opened
 
@@ -207,6 +211,38 @@ topstack::GrowBuf<int> xs(set);
 More than 63 buffers growing at once on one set is treated as a bug (most likely
 buffers that are never destroyed) and stops the program. If the operating system
 refuses to reserve a stack, the buffer has no stack and every push returns `nullptr`.
+
+### `StackResource`: the standard containers on a stack
+
+`StackResource` (in `topstack/pmr.hpp`) is a `std::pmr::memory_resource`, so the
+standard `std::pmr` containers can keep their memory on a stack:
+
+```cpp
+{
+    topstack::Scope scope;
+    topstack::StackResource res;                    // the thread's plain stack, or res(stack)
+    std::pmr::vector<int> v(&res);
+    std::pmr::unordered_map<std::pmr::string, int> counts(&res);
+    ...                                             // allocations are bumps of the top
+}                                                   // the scope frees it all at once
+```
+
+It works like `std::pmr::monotonic_buffer_resource`, but grows in place instead of in
+chunks, and frees back to any scope instead of only all at once. Freeing gives memory
+back when it is the newest thing on the stack (`Stack::free_top`); everything else
+waits for the scope. Three rules:
+
+- **Destroy the containers before the scope that frees their memory ends**: declare
+  them after the `Scope`, not before.
+- **A growing vector leaves its old buffers behind** until the scope ends, because they
+  aren't at the top any more: `reserve()` up front, or use a `GrowBuf` for big arrays.
+- **One thread**, like the stack it uses. It throws `std::bad_alloc` when the stack runs
+  out, as `memory_resource` requires.
+
+This keeps ordinary C++ layout (8-byte pointers, the containers' own node formats), so
+it gives topstack's allocation speed, not its smaller layouts. It is the easiest way to
+move existing code onto a stack, and lets strings and vectors inside topstack nodes
+live on a stack too.
 
 ### `Ref<T>`, `OptRef<T>` and `Packed<T>`: 4-byte links, packed nodes
 
@@ -568,24 +604,26 @@ for the fast builds):
 
 ### Other allocators, on bintrees (depth 19)
 
-Same run and same section as the tables above (Goose: 271 ms):
+From `bench/results/2026-11-28_1145.txt` (`./report.sh compare`), best of GCC and
+Clang (Goose: 280 ms):
 
 | | Time | Memory |
 |---|---|---|
-| **topstack, `OptRef`** | **394 ms** | 17.9 MB |
-| **topstack, `OptLink8`** | 477 ms | **8.3 MB** |
-| **topstack, `OptRef16`** | 492 ms | 9.5 MB |
-| `std::pmr::monotonic_buffer_resource`, one reused buffer | 416 ms | 49.8 MB |
-| C++ vector arena with 32-bit indices (Goose's "expert" C++) | 419 ms | 33.6 MB |
-| topstack, 8-byte pointers | 437 ms | 33.9 MB |
-| Rust `Vec` arena | 458 ms | 25.9 MB |
-| `std::pmr::monotonic_buffer_resource`, one per tree | 463 ms | 33.5 MB |
-| LLVM `BumpPtrAllocator` | 901 to 1050 ms | 33.8 MB |
-| C++ new/delete | 2268 ms | 65.6 MB |
-| Rust `Box` | 2799 ms | 65.9 MB |
+| **topstack `StackResource`** (`std::pmr`) | **377 ms** | 33.6 MB |
+| **topstack, `OptRef`** | 408 ms | 17.9 MB |
+| C++ vector arena with 32-bit indices (Goose's "expert" C++) | 429 ms | 33.6 MB |
+| `std::pmr::monotonic_buffer_resource`, one reused buffer | 432 ms | 49.8 MB |
+| topstack, 8-byte pointers | 451 ms | 33.9 MB |
+| `std::pmr::monotonic_buffer_resource`, one per tree | 472 ms | 33.5 MB |
+| Rust `Vec` arena | 476 ms | 25.9 MB |
+| **topstack, `OptLink8`** | 485 ms | **8.5 MB** |
+| **topstack, `OptRef16`** | 504 ms | 9.5 MB |
+| LLVM `BumpPtrAllocator` | 911 to 1070 ms | 33.8 MB |
+| C++ new/delete | 2345 ms | 65.6 MB |
+| Rust `Box` | 2766 ms | 65.9 MB |
 
-Per-node allocation with faster `malloc`s, from the run's malloc section (Goose:
-285 ms):
+Per-node allocation with faster `malloc`s, from the malloc section of
+`bench/results/2026-11-27_1543.txt` (Goose: 285 ms):
 
 | | Time | Memory |
 |---|---|---|
@@ -593,6 +631,12 @@ Per-node allocation with faster `malloc`s, from the run's malloc section (Goose:
 | Rust `Box` with mimalloc | 1705 ms | 34.2 MB |
 | LLVM `BumpPtrAllocator` with tcmalloc / mimalloc | 472 / 500 ms | 40.5 / 42.1 MB |
 
+- **`StackResource` beats the standard library's own arena** through the same `std::pmr`
+  calls (the three pmr rows run the same program): 1.15x faster than
+  `monotonic_buffer_resource` with one reused buffer, using a third less memory, and
+  1.25x faster than one per tree. Its lead over the other topstack rows comes from
+  that program, not from pmr: it makes each node before its children, so the tree lies
+  in memory in the order the check walks it; the topstack programs make children first.
 - With 8-byte pointer nodes, topstack is about even with the other arenas; its lead
   comes from 4-, 2- and 1-byte links, which only work because its memory never moves.
 - LLVM's allocator gets and frees its chunks through `malloc`; with glibc's `malloc` on
@@ -699,7 +743,8 @@ and the C++ versions with both GCC and Clang, and Goose's tree benchmarks also w
   `slice_pool`).
 - **Memory isn't returned to the OS** while a stack is alive, only when it is
   destroyed (a `trim()` is planned).
-- **Strings and containers inside nodes** still use `malloc` for their contents.
+- **Strings and containers inside nodes** use `malloc` for their contents unless they
+  are `std::pmr` containers given a `StackResource`.
 - **One machine, one OS** for the performance numbers so far, and results differ between
   machines (`Link8` against `Ref16` on tree, topstack's blur against C++). GCC and Clang
   also differ a lot on some benchmarks, up to 5x where one vectorizes a loop and the
@@ -717,8 +762,7 @@ and the C++ versions with both GCC and Clang, and Goose's tree benchmarks also w
   ports of the designs Goose is faster with (a CSR graph, a streaming respond).
 - **Library:** a typed writer and reader for packed variable-size records (the closest
   C++ gets to Goose's variable-size enums), `GrowBuf::pop` and `resize`, slot and slice
-  pools, `trim()`, and a `std::pmr` adapter so strings and vectors inside nodes can live
-  on a stack too.
+  pools and `trim()`.
 - **Real programs:** cJSON is ported (see "A real library: cJSON"); next, a small C
   compiler (chibicc).
 - **Windows** builds and tests.

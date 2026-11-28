@@ -255,6 +255,14 @@ class Stack {
         std::size_t note_count() const { return notes_.size(); }
         void add_cleanup(void* object, void (*destroy)(void*)) { notes_.push_back({object, destroy}); }
         inline void rewind(Mark m);
+        bool free_top(void* p, std::size_t bytes) {
+            char* start = static_cast<char*>(p);
+            if (start + bytes != base_ + current_top() || start < base_) {
+                return false;
+            }
+            rewind({static_cast<std::size_t>(start - base_), notes_.size(), this});
+            return true;
+        }
         template <class T, class... Args>
         [[nodiscard]] MakeResult<T> try_make(Args&&... args) {
             AllocResult r = try_alloc(sizeof(T), alignof(T));

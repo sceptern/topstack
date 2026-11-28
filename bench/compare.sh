@@ -36,6 +36,7 @@ for cxx in g++ clang++; do
     $cxx $F -DBENCH_N=$D -DVARIANT=1 bintrees.cpp -o $B/bt_cpp_vector_$c
     $cxx $F -DBENCH_N=$D -DVARIANT=0 bintrees_pmr.cpp -o $B/bt_pmr_$c
     $cxx $F -DBENCH_N=$D -DVARIANT=1 bintrees_pmr.cpp -o $B/bt_pmr_reuse_$c
+    $cxx $F -DBENCH_N=$D -DVARIANT=2 -I ../include bintrees_pmr.cpp -o $B/bt_pmr_stack_$c
     $cxx $F -DBENCH_N=$D -DVARIANT=2 -I ../include bintrees_topstack.cpp -o $B/bt_ts_ptr_$c
     $cxx $F -DBENCH_N=$D -DVARIANT=3 -I ../include bintrees_topstack.cpp -o $B/bt_ts_u32_$c
     $cxx $F -DBENCH_N=$D -I ../include bintrees_ref.cpp -o $B/bt_ts_ref_$c
