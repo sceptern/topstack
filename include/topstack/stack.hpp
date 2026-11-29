@@ -231,11 +231,9 @@ class Stack {
             const Stack* owner;
         };
     private:
-        // Hot fields first: the fast path reads cur_ and lim_ only.
-        char* cur_ = nullptr;           // the top, as an address
-        char* lim_ = nullptr;           // allocations ending at or below this need no
-                                        // commit: base_ + committed_, or null while a
-                                        // GrowBuf is growing (everything goes slow then)
+        char* cur_ = nullptr;
+        char* lim_ = nullptr;
+
         char* base_;
         std::size_t committed_;
         std::size_t limit_;
@@ -369,14 +367,80 @@ class Stack {
         GrowState* grower_ = nullptr;
 };
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#  define TOPSTACK_NO_UNIQUE_ADDRESS [[msvc::no_unique_address]]
+#else
+#  define TOPSTACK_NO_UNIQUE_ADDRESS [[no_unique_address]]
+#endif
+
+namespace detail {
+#ifndef TOPSTACK_NO_FAIL
+struct Unwind {
+    Unwind* prev = nullptr;
+    Unwind* next = nullptr;
+    void* owner = nullptr;
+    void (*end)(void*) = nullptr;
+};
+
+inline thread_local int catching = 0;
+inline thread_local Unwind* unwind_top = nullptr;
+
+inline void unwind_link(Unwind& u, void* owner, void(*end)(void*)) {
+    u.owner = owner;
+    u.end = end;
+    u.prev = nullptr;
+    u.next = unwind_top;
+    if (unwind_top) {
+        unwind_top->prev = &u;
+    }
+    unwind_top = &u;
+}
+
+inline void unwind_unlink(Unwind& u) {
+    if (u.prev) {
+        u.prev->next = u.next;
+    } else {
+        unwind_top = u.next;
+    }
+    if (u.next) {
+        u.next->prev = u.prev;
+    }
+    u.end = nullptr;
+}
+
+template <class T>
+inline void link_if_catching(Unwind& u, T* owner) {
+    if (catching) [[unlikely]] {
+        unwind_link(u, owner, [](void* p) { static_cast<T*>(p)->~T(); });
+    }
+}
+inline void unlink_if_linked(Unwind& u) {
+    if (u.end) [[unlikely]] {
+        unwind_unlink(u);
+    }
+}
+#else
+struct Unwind {};
+template <class T>
+inline void link_if_catching(Unwind&, T*) {}
+inline void unlink_if_linked(Unwind&) {}
+#endif
+}
+
 class Scope {
     private:
         Stack& stack_;
         Stack::Mark mark_;
+        TOPSTACK_NO_UNIQUE_ADDRESS detail::Unwind unwind_;
     public:
-        explicit Scope(Stack& s) : stack_(s), mark_(s.mark()) {}
+        explicit Scope(Stack& s) : stack_(s), mark_(s.mark()) {
+            detail::link_if_catching(unwind_, this);
+        }
         inline Scope();
-        ~Scope() { stack_.rewind(mark_); }
+        ~Scope() {
+            detail::unlink_if_linked(unwind_);
+            stack_.rewind(mark_);
+        }
         Scope(const Scope&) = delete;
         Scope& operator=(const Scope&) = delete;
 };
@@ -438,26 +502,22 @@ Stack::~Stack() {
 
 inline AllocResult Stack::try_alloc(std::size_t bytes, std::size_t align) {
     assert(std::has_single_bit(align));
-
-    // The address rounded up to align; bytes is small enough that end can't wrap. lim_
-    // is within the reservation, so fitting below it means fitting at all.
     if (bytes <= (std::size_t(1) << 32)) {
         std::uintptr_t start = (reinterpret_cast<std::uintptr_t>(cur_) + align - 1) & ~(align - 1);
         std::uintptr_t end = start + bytes;
         if (end <= reinterpret_cast<std::uintptr_t>(lim_)) [[likely]] {
             cur_ = reinterpret_cast<char*>(end);
-#if defined(__GNUC__) || defined(__clang__)
-            if (start == 0) __builtin_unreachable();    // a stack is never at address 0
-#elif defined(_MSC_VER)
+            #if defined(__GNUC__) || defined(__clang__)
+            if (start == 0) __builtin_unreachable();
+            #elif defined(_MSC_VER)
             __assume(start != 0);
-#endif
+            #endif
             return {reinterpret_cast<char*>(start), AllocError::Ok};
         }
     }
 
     return try_alloc_slow(bytes, align);
 }
-
 inline void* Stack::alloc(std::size_t bytes, std::size_t align) {
     return try_alloc(bytes, align).ptr;
 }

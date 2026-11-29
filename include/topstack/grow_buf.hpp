@@ -12,16 +12,23 @@ namespace topstack {
 template <class T>
 class GrowBuf {
 public:
-    explicit GrowBuf(Stack& s) { start_on(s); }
+    explicit GrowBuf(Stack& s) {
+        start_on(s);
+        detail::link_if_catching(unwind_, this);
+    }
     GrowBuf() : GrowBuf(default_set()) {}
-        explicit GrowBuf(StackSet& set) : set_(&set), lent_(set.take()) {
+    explicit GrowBuf(StackSet& set) : set_(&set), lent_(set.take()) {
         if (lent_ >= 0) {
             start_on(set.at(lent_));
         }
+        detail::link_if_catching(unwind_, this);
     }
 
 
-    ~GrowBuf() { release(); }
+    ~GrowBuf() {
+        detail::unlink_if_linked(unwind_);
+        release();
+    }
 
     GrowBuf(const GrowBuf&) = delete;
     GrowBuf& operator=(const GrowBuf&) = delete;
@@ -29,6 +36,7 @@ public:
     GrowBuf(GrowBuf&& other) noexcept
         : stack_(other.stack_), mark_(other.mark_), data_(other.data_), state_(other.state_), set_(other.set_), lent_(other.lent_) {
         take_over_from(other);
+        detail::link_if_catching(unwind_, this);
     }
 
     GrowBuf& operator=(GrowBuf&& other) noexcept {
@@ -128,6 +136,7 @@ private:
     Stack::GrowState state_{};
     StackSet* set_ = nullptr;
     int lent_ = -1;
+    TOPSTACK_NO_UNIQUE_ADDRESS detail::Unwind unwind_;
 
     void acquire() {
         stack_->grower_ = &state_;
