@@ -366,7 +366,9 @@ class Stack {
         };
         GrowState* grower_ = nullptr;
 };
-
+// TOPSTACK_NO_FAIL turns off fail()/catch_from (fail.hpp) and the bookkeeping they need:
+// Scope and GrowBuf are then 32 bytes smaller. Define it for the whole program (on the
+// compiler's command line), not in some files only.
 #if defined(_MSC_VER) && !defined(__clang__)
 #  define TOPSTACK_NO_UNIQUE_ADDRESS [[msvc::no_unique_address]]
 #else
