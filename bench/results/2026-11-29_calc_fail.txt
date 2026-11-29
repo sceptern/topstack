@@ -1,0 +1,15 @@
+./compare_suite.sh calc, Ryzen 9 6900HX, WSL2, GCC 13.3 / Clang 18
+
+== calc, size 1600000 (all outputs match Goose)
+./bin/suite/calc_cpp0-clang   2383.5 ms      8.3 MB
+./bin/suite/calc_cpp0-gcc    2306.7 ms      8.3 MB
+./bin/suite/calc_cpp1-clang    695.1 ms      8.3 MB
+./bin/suite/calc_cpp1-gcc     721.3 ms      8.3 MB
+./bin/suite/calc_goose-calc    664.1 ms      8.3 MB
+./bin/suite/calc_goose-calc-clang    681.5 ms      8.3 MB
+./bin/suite/calc_rust-calc_arena    616.7 ms      8.3 MB
+./bin/suite/calc_rust-calc_box   1186.5 ms      8.3 MB
+./bin/suite/calc_ts-clang     679.0 ms      8.3 MB
+./bin/suite/calc_ts-gcc       726.2 ms      8.3 MB
+./bin/suite/calc_ts_fail-clang    683.7 ms      8.3 MB
+./bin/suite/calc_ts_fail-gcc    726.1 ms      8.3 MB

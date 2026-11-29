@@ -131,6 +131,7 @@ instead of corrupting memory.
 | `topstack/link8.hpp` | `Link8<T>`, `OptLink8<T>` |
 | `topstack/pmr.hpp` | `StackResource`, for the standard `std::pmr` containers |
 | `topstack/records.hpp` | `RecordBuf<Kinds...>`, `Text`, `Array`: records of different sizes |
+| `topstack/fail.hpp` | `fail`, `catch_from`: return an error from any depth |
 
 ### `Stack`: one data stack
 
@@ -307,6 +308,52 @@ hand-packed version, with the same 143 MB. From `bench/results/2026-11-28_record
 GCC / Clang: `RecordBuf` 583 / 595 ms, hand-packed 653 / 579 ms, Goose 567 / 662 ms,
 Goose's expert C++ 1293 / 1207 ms (386 MB).
 
+### `fail` and `catch_from`: return an error from any depth
+
+`fail` (in `topstack/fail.hpp`) sends an error straight back to a caller any number of
+calls up, like Goose's `return ... from`. The functions in between keep plain
+signatures and check nothing:
+
+```cpp
+int parse_age(std::string_view s) {
+    int v = 0;
+    auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+    if (ec != std::errc{} || end != s.data() + s.size()) topstack::fail("bad age");
+    return v;
+}
+int load(std::string_view s) { return parse_age(s) + 1; }    // nothing about errors
+
+auto r = topstack::catch_from<const char*>(load, "forty");   // or a lambda
+if (r.failed) ... r.error ...                                // "bad age"
+else          ... r.value ...
+```
+
+- **Which `catch_from`:** `fail(e)` goes to the innermost running `catch_from` of `e`'s
+  type and skips the others, so catches of different error types can be nested. With
+  none, the program stops.
+- **The error** must be trivially copyable: a code, an enum, a struct of numbers, a
+  string literal. On failure, `value` is default-constructed.
+- **Memory:** on the way, the Scopes and GrowBufs in the functions `fail` leaves are
+  ended as their destructors would end them (stacks rewound, elements destroyed,
+  buffers' stacks given back), and `catch_from` rewinds the plain stack to where it was,
+  freeing everything made since it began.
+- **The rule:** those functions can't have other local objects with destructors (a
+  `std::string`, a `std::vector`, a `unique_ptr`, a lock), since `fail` jumps over them
+  with `longjmp` instead of unwinding like an exception. Objects made on a stack with
+  `make()` are fine.
+- **Cost:** one `setjmp` per `catch_from` and nothing per call while nothing fails. The
+  bookkeeping makes each Scope and GrowBuf 32 bytes larger; `-DTOPSTACK_NO_FAIL`, for
+  the whole program, removes it along with `fail.hpp`.
+- **Against Goose:** Goose names the function to return from (`from load`) where
+  topstack picks the `catch_from` by error type, and its compiler checks a flag after
+  each call on the way instead of jumping, so it needs no bookkeeping in objects.
+
+On Goose's calc benchmark (`bench/calc_topstack_fail.cpp`), where a quarter of the
+inputs fail, it is as fast as the same parser returning error codes through every
+level. From `bench/results/2026-11-29_calc_fail.txt`, GCC / Clang: `fail` 726 / 684 ms,
+error codes 726 / 679 ms, Goose 664 / 682 ms, Goose's expert C++ (arena and error
+codes) 721 / 695 ms, all 8.3 MB.
+
 ### `Ref<T>`, `OptRef<T>` and `Packed<T>`: 4-byte links, packed nodes
 
 ```cpp
@@ -406,8 +453,9 @@ topstack is header-only: add `include/` to your include path. It needs C++20.
 ```
 
 builds each test twice, once normally and once with AddressSanitizer and
-UndefinedBehaviorSanitizer, then builds two small programs that check plain-stack-only
-use and a GrowBuf in a global variable, and runs them all, stopping at the first failure:
+UndefinedBehaviorSanitizer, builds three of them again with `TOPSTACK_NO_FAIL`, then
+builds two small programs that check plain-stack-only use and a GrowBuf in a global
+variable, and runs them all, stopping at the first failure:
 
 ```
 tests/stack_test.cpp       Stack, alloc, marks, Scope, make, cleanups
@@ -418,6 +466,7 @@ tests/ref16_test.cpp       Ref16: near and far links, relays across scopes, slot
 tests/link8_test.cpp       Link8: near links, anchors, freeing, the rules
 tests/pmr_test.cpp         StackResource with the standard pmr containers
 tests/records_test.cpp     RecordBuf: layout, Text and Array, open, edit, mark and truncate
+tests/fail_test.cpp        fail and catch_from: depths, freeing, nesting, the rules
 tests/plain_only.cpp       Scope() and make() with only stack.hpp included
 tests/global_buf.cpp       a GrowBuf in a global variable exits cleanly
 ```
@@ -869,6 +918,9 @@ and the C++ versions with both GCC and Clang, and Goose's tree benchmarks also w
   in release builds is only caught with `TOPSTACK_CHECKED_REFS`; `Ref16` far links are
   always checked. AddressSanitizer doesn't yet know when a `Scope` frees memory, so it
   can't catch use after a rewind the way it catches use after `free`.
+- **`fail` skips other destructors.** It jumps with `longjmp`, so a `std::string` or a
+  lock in a function between `catch_from` and `fail` is left without its destructor
+  running; only topstack's own objects are ended. Nothing checks this.
 - **Records are plain structs, read as copies.** `RecordBuf` finds a struct's fields
   with a C++20 technique that works only for plain structs of up to 32 fields, and links
   can't be record fields. C++26 reflection would lift both limits.
