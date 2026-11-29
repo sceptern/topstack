@@ -32,7 +32,7 @@ words     16000000  words,words_dictionary   0,1,2  words_hashmap,words_open    
 particles 4000000   particles,particles_scalar 0,1,2 particles,particles_scalar          particles_topstack
 lru       32000000  lru                      0,1    lru_hashmap,lru_open                  lru_topstack
 scene     16        scene                    0,1    scene_box,scene_arena                 scene_topstack
-calc      1600000   calc                     0,1    calc_box,calc_arena                   calc_topstack
+calc      1600000   calc                     0,1    calc_box,calc_arena                   calc_topstack,calc_topstack_fail
 respond   1600000   respond,respond_stream   0,1    respond_dto,respond_stream            respond_topstack
 blur      8192      blur,blur_rows           0,1    blur_index,blur_windows               blur_topstack
 "

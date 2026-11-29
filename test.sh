@@ -18,12 +18,18 @@ run() {
     fi
 }
 
-for t in stack_test grow_buf_test stack_set_test ref_test ref16_test link8_test pmr_test records_test; do
+for t in stack_test grow_buf_test stack_set_test ref_test ref16_test link8_test pmr_test records_test fail_test; do
     echo "== $t"
     g++ $F tests/$t.cpp -o build/$t
     run build/$t
     g++ $F $SAN tests/$t.cpp -o build/${t}_asan
     run build/${t}_asan
 done
+# The rest of the library with fail()/catch_from turned off (TOPSTACK_NO_FAIL).
+for t in stack_test grow_buf_test records_test; do
+    g++ $F -DTOPSTACK_NO_FAIL tests/$t.cpp -o build/${t}_nofail
+    run build/${t}_nofail
+done
+echo "== TOPSTACK_NO_FAIL ok"
 g++ $F tests/plain_only.cpp -o build/plain_only && ./build/plain_only && echo "== plain_only ok"
 g++ $F tests/global_buf.cpp -o build/global_buf && ./build/global_buf && echo "== global_buf ok"
