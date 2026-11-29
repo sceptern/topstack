@@ -26,7 +26,7 @@ cp "$GB/rust/bench.rs" $B/rs/
 LIST="
 sum       128000000 sum                      0,1    sum                                   sum_topstack
 strlist   8000000   strlist                  0,1,2  strlist_owned,strlist_borrowed        strlist_topstack
-records   16000000  records_var              0,1,2  records                               records_topstack
+records   16000000  records_var              0,1,2  records                               records_topstack,records_topstack_api
 graph     2000000   graph,graph_csr          0,1,2  graph_nested,graph_csr,graph_arena    graph_topstack
 words     16000000  words,words_dictionary   0,1,2  words_hashmap,words_open              words_topstack
 particles 4000000   particles,particles_scalar 0,1,2 particles,particles_scalar          particles_topstack

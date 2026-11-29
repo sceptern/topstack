@@ -230,6 +230,61 @@ int main() {
         CHECK(buf.push(3) != nullptr && buf.size() == 1 && buf[0] == 3);
     }
 
+    // truncate: keeps the first n elements; the next pushes reuse the space.
+    {
+        auto [s, err] = Stack::create();
+        GrowBuf<int> buf(*s);
+        for (int i = 0; i < 1000; i++) (void)buf.push(i);
+        int* first = buf.data();
+        buf.truncate(10);
+        CHECK(buf.size() == 10 && buf.data() == first && buf[9] == 9);
+        int* next = buf.push(-1);
+        CHECK(next == first + 10 && buf.size() == 11);
+        buf.truncate(11);                                    // to the current size: nothing
+        CHECK(buf.size() == 11);
+        buf.truncate(0);
+        CHECK(buf.empty() && buf.push(7) == first);
+    }
+
+    // truncate destroys the dropped elements, newest first.
+    {
+        auto [s, err] = Stack::create();
+        Tracker::alive = 0;
+        Tracker::logged = 0;
+        {
+            GrowBuf<Tracker> buf(*s);
+            (void)buf.push(1);
+            (void)buf.push(2);
+            (void)buf.push(3);
+            buf.truncate(1);
+            CHECK(Tracker::alive == 1 && Tracker::logged == 2);
+            CHECK(Tracker::log[0] == 3 && Tracker::log[1] == 2);
+        }
+        CHECK(Tracker::alive == 0);
+    }
+
+    // truncate after the buffer was sealed by an allocation that has since been freed:
+    // it is back on top, so it shrinks and grows again from there.
+    {
+        auto [s, err] = Stack::create();
+        GrowBuf<int> buf(*s);
+        for (int i = 0; i < 5; i++) (void)buf.push(i);
+        {
+            topstack::Scope scope(*s);
+            (void)s->make<int>(99);
+        }
+        buf.truncate(2);
+        CHECK(buf.push(42) != nullptr && buf.size() == 3 && buf[2] == 42 && buf[1] == 1);
+    }
+
+    // truncate to more elements than the buffer holds is an error.
+    CHECK(aborts([] {
+        auto [s, err] = Stack::create();
+        GrowBuf<int> buf(*s);
+        (void)buf.push(1);
+        buf.truncate(2);
+    }));
+
     // clear while something is still allocated after the buffer: pushing is still
     // the "not on top" error.
     CHECK(aborts([] {

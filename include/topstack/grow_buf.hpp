@@ -1,9 +1,11 @@
 #pragma once
+#include <cstddef>
 #include <topstack/stack.hpp>
 #include <topstack/stack_set.hpp>
 
 #include <cstdio>
 #include <cstdlib>
+#include <type_traits>
 
 namespace topstack {
 
@@ -87,6 +89,26 @@ public:
             state_.cap = start;
         }
         state_.end = start;
+    }
+    void truncate(std::size_t n) {
+        if (n > size()) {
+            rule_violation("GrowBuf::truncate to more elements than the buffer holds");
+        }
+        if constexpr (!std::is_trivially_destructible_v<T>) {
+            for (T* p = end(); p != data_ + n;) {
+                (--p)->~T();
+            }
+        }
+        char* new_end = reinterpret_cast<char*>(data_ + n);
+        if (stack_ && stack_->grower_ != &state_) {
+            Stack& s = *stack_;
+            s.reclaim_top();
+            if (s.cur_ == state_.end) {
+                s.rewind({static_cast<std::size_t>(new_end - s.base_), s.note_count(), &s});
+            }
+            state_.cap = new_end;
+        }
+        state_.end = new_end;
     }
 
     T& operator[](std::size_t i)             { return data_[i]; }
