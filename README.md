@@ -1,7 +1,8 @@
 # topstack
 
 Goose-style data stacks for C++20: memory that is freed a whole scope at a time,
-arrays that grow in place without ever moving, and 4- or 2-byte links between objects.
+arrays that grow in place without ever moving, 4-, 2- and 1-byte links between
+objects, and records of different kinds stored back to back, each at its own size.
 Header-only.
 
 > **Status: v0.1, experimental.** Tested on Linux (x86-64) with GCC 13 and Clang 18,
@@ -42,6 +43,9 @@ side, but the usual C++ arenas still leave you with:
 - **8-byte pointers everywhere.** topstack's `Ref<T>` is a 4-byte link, `Ref16<T>` a
   2-byte one and `Link8<T>` a 1-byte one, which shrinks pointer-heavy nodes to a half,
   a quarter or less.
+- **one size for every element.** A `std::vector` of `std::variant`s pads every element
+  to the largest kind. topstack's `RecordBuf` stores each record at its own size, like
+  Goose's variable-size enums, from plain structs.
 - **manual plumbing.** Which arena does this array go in? When is it freed? topstack
   gives each growing array its own stack automatically, and a `Scope` frees
   everything made inside it, running destructors where needed.
@@ -126,6 +130,7 @@ instead of corrupting memory.
 | `topstack/ref16.hpp` | `Ref16<T>`, `OptRef16<T>` |
 | `topstack/link8.hpp` | `Link8<T>`, `OptLink8<T>` |
 | `topstack/pmr.hpp` | `StackResource`, for the standard `std::pmr` containers |
+| `topstack/records.hpp` | `RecordBuf<Kinds...>`, `Text`, `Array`: records of different sizes |
 
 ### `Stack`: one data stack
 
@@ -177,6 +182,7 @@ tokens.size(); tokens[3]; for (Token& t : tokens) { ... }
 
 topstack::GrowBuf<char> text;
 char* p = text.extend(n);                     // n more elements at once, uninitialized
+text.truncate(10);                            // keep the first 10 elements
 text.clear();                                 // empty it; refills from the same place
 ```
 
@@ -190,8 +196,9 @@ text.clear();                                 // empty it; refills from the same
 - `extend(n)` adds `n` elements in one step without initializing them (for element
   types that need no constructor, such as bytes); it is the way to write variable-size
   records into a byte buffer. It returns `nullptr` if out of space.
-- `clear()` destroys the elements and keeps the buffer's place, so it can be refilled
-  without giving its stack back.
+- `truncate(n)` keeps the first `n` elements and destroys the rest; `clear()` destroys
+  them all. Either way the buffer keeps its place, so it can be refilled without giving
+  its stack back.
 
 ### `StackSet` and the default stacks
 
@@ -243,6 +250,62 @@ This keeps ordinary C++ layout (8-byte pointers, the containers' own node format
 it gives topstack's allocation speed, not its smaller layouts. It is the easiest way to
 move existing code onto a stack, and lets strings and vectors inside topstack nodes
 live on a stack too.
+
+### `RecordBuf`: records of different sizes, back to back
+
+`RecordBuf` (in `topstack/records.hpp`) stores records of several kinds in one buffer,
+each at its own size, like Goose's variable-size enums. Each kind is a plain struct; a
+`Text` or `Array` field holds a run of chars or elements whose length is stored in the
+record:
+
+```cpp
+struct Tick {};
+struct Move { int32_t id; int16_t dx, dy; };
+struct Say  { int32_t id; topstack::Text<uint8_t> text; };   // up to 255 chars
+struct Quit { int32_t id; uint8_t code = 0; };
+
+topstack::RecordBuf<Tick, Move, Say, Quit> log;   // its own stack, grows in place
+
+log.push(Move{7, 1, -1});                         // 9 bytes: a tag and the fields
+log.push(Say{7, "hello"});                        // 11 bytes: 1 + 4 + 1 + 5
+Say s = log.push(Say{8, topstack::room(3)});      // room for 3 chars, filled after
+s.text[0] = 'h'; s.text[1] = 'e'; s.text[2] = 'y';
+
+log.for_each(topstack::overload{                  // one lambda per kind, like a match
+    [&](const Tick&)   { ... },
+    [&](const Move& m) { ... m.dx ... },
+    [&](const Say& s)  { ... s.text.view() ... },
+    [&](const Quit& q) { ... },
+});
+```
+
+- **Layout:** a one-byte tag (the kind's position in the list), then the fields in
+  declaration order with no padding between them. A `Text<Len>` or `Array<T, Len>` is its
+  length, stored as `Len`, then its elements. `Move` takes 9 bytes where a
+  `std::variant` of these four kinds takes 24.
+- **Kinds are plain structs** (no constructors or base classes; default values are
+  fine) of up to 32 fields, each trivially copyable or a `Text` or `Array`. The library
+  finds the fields itself, with the C++20 technique Boost.PFR uses.
+- **Reading:** `for_each` hands each handler a copy of the record, whose `Text`s point
+  at their chars in the buffer, so they can be kept and changed. A handler missing for
+  a kind is a compile error. `edit` takes records by reference and writes their fixed
+  fields back.
+- **Growing a record:** `log.open(Say{9, ""})` starts a record whose last `Text` or
+  `Array` grows with `append` until `close()` or the end of its block, in place, since
+  it is the top of its stack.
+- **Undo:** `auto m = log.mark();` and later `log.truncate(m);` drop every record pushed
+  after the mark.
+- **No `log[i]`:** a record's position depends on the sizes before it. `bytes()` before a
+  push is the record's offset, and `read_at(offset, ...)` reads it back; store offsets
+  in records to link them (a `Ref` can't be a record field, since records are copied).
+- **Checks:** a `Text` longer than its length type holds stops the program, in release
+  builds too; using a mark another `truncate` went past, or reading while a record is
+  open, is caught in debug builds.
+
+On Goose's records benchmark (`bench/records_topstack_api.cpp`), it is as fast as the
+hand-packed version, with the same 143 MB. From `bench/results/2026-11-28_records_api.txt`,
+GCC / Clang: `RecordBuf` 583 / 595 ms, hand-packed 653 / 579 ms, Goose 567 / 662 ms,
+Goose's expert C++ 1293 / 1207 ms (386 MB).
 
 ### `Ref<T>`, `OptRef<T>` and `Packed<T>`: 4-byte links, packed nodes
 
@@ -348,11 +411,13 @@ use and a GrowBuf in a global variable, and runs them all, stopping at the first
 
 ```
 tests/stack_test.cpp       Stack, alloc, marks, Scope, make, cleanups
-tests/grow_buf_test.cpp    GrowBuf: growth, sealing, ownership, moving
+tests/grow_buf_test.cpp    GrowBuf: growth, sealing, ownership, moving, truncate
 tests/stack_set_test.cpp   StackSet, default stacks, threads, plain allocations
 tests/ref_test.cpp         Ref and Packed
 tests/ref16_test.cpp       Ref16: near and far links, relays across scopes, slot reuse
 tests/link8_test.cpp       Link8: near links, anchors, freeing, the rules
+tests/pmr_test.cpp         StackResource with the standard pmr containers
+tests/records_test.cpp     RecordBuf: layout, Text and Array, open, edit, mark and truncate
 tests/plain_only.cpp       Scope() and make() with only stack.hpp included
 tests/global_buf.cpp       a GrowBuf in a global variable exits cleanly
 ```
@@ -804,13 +869,12 @@ and the C++ versions with both GCC and Clang, and Goose's tree benchmarks also w
   in release builds is only caught with `TOPSTACK_CHECKED_REFS`; `Ref16` far links are
   always checked. AddressSanitizer doesn't yet know when a `Scope` frees memory, so it
   can't catch use after a rewind the way it catches use after `free`.
-- **Variable-size records are packed by hand.** Goose's variable-size enums store each
-  record at its own size; in topstack that takes `GrowBuf::extend` and `memcpy` at
-  hand-written offsets (see `bench/records_topstack.cpp`).
-- **No shrinking or freeing out of order.** There is no `pop` for `GrowBuf` yet (only
-  `clear`), and
-  no pools for objects that don't die in stack order (Goose's `slot_pool` and
-  `slice_pool`).
+- **Records are plain structs, read as copies.** `RecordBuf` finds a struct's fields
+  with a C++20 technique that works only for plain structs of up to 32 fields, and links
+  can't be record fields. C++26 reflection would lift both limits.
+- **No freeing out of order.** `GrowBuf` can drop its newest elements (`truncate`,
+  `clear`), but there are no pools for objects that don't die in stack order (Goose's
+  `slot_pool` and `slice_pool`).
 - **Memory isn't returned to the OS** while a stack is alive, only when it is
   destroyed (a `trim()` is planned).
 - **Strings and containers inside nodes** use `malloc` for their contents unless they
@@ -830,9 +894,9 @@ and the C++ versions with both GCC and Clang, and Goose's tree benchmarks also w
   like use after `free`.
 - **Speed:** find why topstack's blur is slower than the same loop in C++ on some machines;
   ports of the designs Goose is faster with (a CSR graph, a streaming respond).
-- **Library:** a typed writer and reader for packed variable-size records (the closest
-  C++ gets to Goose's variable-size enums), `GrowBuf::pop` and `resize`, slot and slice
-  pools and `trim()`.
+- **Library:** `GrowBuf::pop` and `resize`, slot and slice pools, `trim()`, and
+  `RecordBuf` on C++26 reflection where compilers have it (any struct, any number of
+  fields).
 - **Real programs:** cJSON is ported (see "A real library: cJSON"); next, a small C
   compiler (chibicc).
 - **Windows** builds and tests.

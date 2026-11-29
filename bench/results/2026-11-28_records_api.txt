@@ -1,0 +1,15 @@
+
+== records, size 16000000 (all outputs match Goose)
+./bin/suite/records_cpp0-clang   2418.1 ms    734.2 MB
+./bin/suite/records_cpp0-gcc   1778.3 ms    733.9 MB
+./bin/suite/records_cpp1-clang   2450.8 ms    769.6 MB
+./bin/suite/records_cpp1-gcc   2126.3 ms    769.4 MB
+./bin/suite/records_cpp2-clang   1206.5 ms    385.6 MB
+./bin/suite/records_cpp2-gcc   1293.3 ms    385.4 MB
+./bin/suite/records_goose-records_var    566.5 ms    142.8 MB
+./bin/suite/records_goose-records_var-clang    662.0 ms    143.0 MB
+./bin/suite/records_rust-records   1707.2 ms    612.0 MB
+./bin/suite/records_ts-clang    578.9 ms    143.0 MB
+./bin/suite/records_ts-gcc    653.0 ms    142.6 MB
+./bin/suite/records_ts_api-clang    594.9 ms    143.0 MB
+./bin/suite/records_ts_api-gcc    582.6 ms    142.6 MB
