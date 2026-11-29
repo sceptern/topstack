@@ -1,0 +1,56 @@
+Note: switching to '6511e64b2f19fb55aa45c6f4e2db51cc659a4216'.
+
+You are in 'detached HEAD' state. You can look around, make experimental
+changes and commit them, and you can discard any commits you make in this
+state without impacting any branches by switching back to a branch.
+
+If you want to create a new branch to retain commits you create, you may
+do so (now or later) by using -c with the switch command. Example:
+
+  git switch -c <new-branch-name>
+
+Or undo this operation with:
+
+  git switch -
+
+Turn off this advice by setting config variable advice.detachedHead to false
+
+CPU: AMD Ryzen 9 6900HX with Radeon Graphics, 16 cores
+
+== bintrees, depth 19, every arena (all outputs match)
+bin/arenas/bde_buffered_reused_gcc    592.8 ms     49.6 MB
+bin/arenas/bde_pool_rewound_gcc    451.0 ms     49.6 MB
+bin/arenas/bde_seq_pertree_gcc    488.1 ms     33.4 MB
+bin/arenas/bde_seq_rewound_gcc    455.1 ms     49.6 MB
+bin/arenas/boost_pmr_pertree_gcc    688.8 ms     33.2 MB
+bin/arenas/boost_pmr_reused_gcc    648.0 ms     49.5 MB
+bin/arenas/cpp_vector_arena_gcc    431.1 ms     33.6 MB
+bin/arenas/folly_cleared_gcc    487.4 ms     49.9 MB
+bin/arenas/folly_pertree_gcc   1060.7 ms     33.4 MB
+bin/arenas/mi_heap_gcc       1046.3 ms     33.6 MB
+bin/arenas/mi_heap_small_gcc   1057.4 ms     33.6 MB
+bin/arenas/std_pmr_pertree_gcc    469.6 ms     33.5 MB
+bin/arenas/std_pmr_reused_gcc    438.9 ms     49.8 MB
+bin/arenas/ts_optlink8_gcc    480.3 ms      5.5 MB
+bin/arenas/ts_optref16_gcc    474.3 ms      9.5 MB
+bin/arenas/ts_optref_gcc      417.7 ms     17.4 MB
+bin/arenas/ts_ptr_gcc         467.2 ms     33.4 MB
+bin/arenas/ts_stackresource_gcc    361.6 ms     33.6 MB
+bin/arenas/bde_buffered_reused_clang    711.4 ms     50.0 MB
+bin/arenas/bde_pool_rewound_clang    544.1 ms     50.0 MB
+bin/arenas/bde_seq_pertree_clang    697.1 ms     33.6 MB
+bin/arenas/bde_seq_rewound_clang    655.9 ms     50.0 MB
+bin/arenas/boost_pmr_pertree_clang    756.1 ms     33.5 MB
+bin/arenas/boost_pmr_reused_clang    758.9 ms     49.9 MB
+bin/arenas/cpp_vector_arena_clang    502.3 ms     33.9 MB
+bin/arenas/folly_cleared_clang    459.6 ms     50.2 MB
+bin/arenas/folly_pertree_clang   1045.2 ms     33.6 MB
+bin/arenas/mi_heap_clang     1071.6 ms     34.0 MB
+bin/arenas/mi_heap_small_clang   1097.8 ms     34.0 MB
+bin/arenas/std_pmr_pertree_clang    771.2 ms     33.8 MB
+bin/arenas/std_pmr_reused_clang    720.4 ms     50.1 MB
+bin/arenas/ts_optlink8_clang    537.1 ms      6.0 MB
+bin/arenas/ts_optref16_clang    423.5 ms      9.9 MB
+bin/arenas/ts_optref_clang    387.2 ms     17.9 MB
+bin/arenas/ts_ptr_clang       433.4 ms     33.9 MB
+bin/arenas/ts_stackresource_clang    575.7 ms     33.9 MB

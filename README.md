@@ -432,6 +432,13 @@ What it shows:
   2.4x faster (records against Rust) and 4.3x less memory (records against Rust).
   topstack loses where they use a different design (CSR graph; structure-of-arrays
   particles) and on blur.
+- **Against other C++ arenas** (BDE, Folly, Boost, `std::pmr`, LLVM, protobuf,
+  mimalloc's heaps), on tree-shaped data: topstack is 1.1 to 1.7x faster on five of six
+  benchmarks and 6% faster on the sixth (calc), with 1.2 to 3.7x less memory (6x with
+  1-byte links on bintrees). That comes from links smaller than pointers: as a plain
+  allocator with the same 8-byte pointers, topstack is about even with the best of them,
+  and ahead where small trees are made and thrown away. See
+  [Other allocators](#other-allocators-on-bintrees-depth-19).
 
 ### Times and memory
 
@@ -604,20 +611,35 @@ for the fast builds):
 
 ### Other allocators, on bintrees (depth 19)
 
-From the first bintrees section of `bench/results/2026-11-28_1230.txt`, best of GCC
-and Clang (Goose: 266 ms):
+The well-known C++ arenas on the same program, each node allocated before its children,
+16-byte pointer nodes, and every library used both its usual way and its fastest way
+(`bench/compare_arenas.sh`: Folly v2026.11.23.00, BDE 4.39.0.0, Boost 1.83, mimalloc
+2.1.2). From `bench/results/2026-11-28_arenas.txt`, best of GCC and Clang:
 
 | | Time | Memory |
 |---|---|---|
-| **topstack `StackResource`** (`std::pmr`) | **343 ms** | 33.6 MB |
-| **topstack, `OptRef`** | 370 ms | 17.9 MB |
-| **topstack, `OptRef16`** | 404 ms | 9.9 MB |
-| topstack, 8-byte pointers | 412 ms | 33.9 MB |
-| C++ vector arena with 32-bit indices (Goose's "expert" C++) | 413 ms | 33.6 MB |
-| `std::pmr::monotonic_buffer_resource`, one reused buffer | 413 ms | 49.8 MB |
+| **topstack `StackResource`** (`std::pmr`) | **362 ms** | 33.6 MB |
+| **topstack, `OptRef`** | 387 ms | 17.9 MB |
+| **topstack, `OptRef16`** | 424 ms | 9.9 MB |
+| C++ vector arena with 32-bit indices (Goose's "expert" C++) | 431 ms | 33.6 MB |
+| topstack, 8-byte pointers | 433 ms | 33.9 MB |
+| `std::pmr::monotonic_buffer_resource`, one reused buffer | 439 ms | 49.8 MB |
+| Bloomberg BDE `SequentialPool`, rewound per tree | 451 ms | 49.6 MB |
+| BDE `SequentialAllocator`, rewound / one per tree | 455 / 488 ms | 49.6 / 33.4 MB |
+| Folly `SysArena`, cleared per tree | 460 ms | 50.2 MB |
+| `std::pmr::monotonic_buffer_resource`, one per tree | 470 ms | 33.5 MB |
+| **topstack, `OptLink8`** | 480 ms | **5.5 MB** |
+| BDE `BufferedSequentialAllocator`, one reused buffer | 593 ms | 49.6 MB |
+| Boost `pmr::monotonic_buffer_resource`, reused buffer / one per tree | 648 / 689 ms | 49.5 / 33.2 MB |
+| Folly `SysArena`, one per tree | 1045 ms | 33.6 MB |
+| mimalloc heap per tree (`mi_heap_destroy`) | 1046 ms | 33.6 MB |
+
+The rest, from the first bintrees section of `bench/results/2026-11-28_1230.txt`
+(Goose 266 ms; topstack `OptRef` 370 ms and the vector arena 413 ms in that run):
+
+| | Time | Memory |
+|---|---|---|
 | Rust `Vec` arena | 456 ms | 25.9 MB |
-| `std::pmr::monotonic_buffer_resource`, one per tree | 457 ms | 33.5 MB |
-| **topstack, `OptLink8`** | 462 ms | **8.3 MB** |
 | LLVM `BumpPtrAllocator` | 886 to 1042 ms | 33.8 MB |
 | C++ new/delete | 2176 ms | 65.6 MB |
 | Rust `Box` | 2658 ms | 65.9 MB |
@@ -631,26 +653,65 @@ Per-node allocation with faster `malloc`s, from the malloc section of
 | Rust `Box` with mimalloc | 1596 ms | 34.2 MB |
 | LLVM `BumpPtrAllocator` with tcmalloc / mimalloc | 447 / 481 ms | 40.5 / 42.1 MB |
 
-- **`StackResource` beats the standard library's own arena** through the same `std::pmr`
-  calls (the three pmr rows run the same program): 1.20x faster than
-  `monotonic_buffer_resource` with one reused buffer, using a third less memory, and
-  1.33x faster than one per tree. Its lead over the other topstack rows comes from
-  that program, not from pmr: it makes each node before its children, so the tree lies
-  in memory in the order the check walks it; the topstack programs make children first.
-- With 8-byte pointer nodes, topstack is about even with the other arenas; its lead
-  comes from 4-, 2- and 1-byte links, which only work because its memory never moves.
+- **topstack's `OptRef` is 1.11x faster than the fastest other arena** (the vector
+  arena) with half its memory, and `OptLink8` uses 6 to 9x less memory than any of
+  them. This comes from 4-, 2- and 1-byte links, which only work because a stack's
+  memory never moves.
+- **As a plain allocator, `StackResource` is the fastest here.** Through the same
+  `std::pmr` calls as the standard library's arena, in the same allocation order as the
+  BDE, Folly and Boost programs, it is 1.21x faster than `monotonic_buffer_resource`
+  with a reused buffer, 1.25x faster than BDE's pool and 1.27x faster than Folly's
+  arena. That order (each node before its children) lays the tree out in the order the
+  check walks it; the other topstack programs make children first, as Goose does. The
+  lead depends on the CPU: on a 2-core Intel Xeon, `StackResource` was 17% slower than
+  `monotonic_buffer_resource` while running 25% fewer instructions.
+- Folly's `SysArena` gets 4 KB blocks from `malloc`: a new one per tree frees them all
+  each time, a cleared one keeps them. Boost's `monotonic_buffer_resource` is 1.5x
+  slower than the standard library's on the same program. mimalloc's heaps are not bump
+  allocators: they still sort allocations into size classes.
 - LLVM's allocator gets and frees its chunks through `malloc`; with glibc's `malloc` on
   this machine that halves its speed, with tcmalloc it is on par with the others.
 - A better `malloc` makes per-node allocation up to 1.7x faster, but it stays more than
   3x slower than an arena: freeing a tree node by node is the cost, not finding memory.
-- Rust's `bumpalo`, from the run's bumpalo section: bintrees 468 ms / 33.8 MB, tree
+- Rust's `bumpalo`, from the 1230 run's bumpalo section: bintrees 468 ms / 33.8 MB, tree
   2308 ms / 770 MB, interp 281 ms / 73 MB, sexp 2212 ms / 838 MB. Its 8-byte references
   and doubling chunks cost both time and memory.
-- Google's protobuf `Arena`, from the run's protobuf section (Goose 292 ms, topstack
-  `OptRef` 410 ms): 708 ms and 50 MB with one arena reused for every tree, and 2090 to
-  2330 ms (34 MB) with a new arena or a `Reset()` per tree, about as slow as plain
-  new/delete, the slowest arena tried. (`bench/compare_protobuf.sh` runs it; it
-  needs `libprotobuf-dev`.)
+- Google's protobuf `Arena`, from the 1230 run's protobuf section (Goose 292 ms,
+  topstack `OptRef` 410 ms): 708 ms and 50 MB with one arena reused for every tree, and
+  2090 to 2330 ms (34 MB) with a new arena or a `Reset()` per tree, about as slow as
+  plain new/delete. (`bench/compare_protobuf.sh` runs it; it needs `libprotobuf-dev`.)
+
+### More tree benchmarks on the best arenas
+
+tree, interp, sexp, calc and scene on BDE's `SequentialPool` and
+`std::pmr::monotonic_buffer_resource`, the fastest other arenas above. Each benchmark
+is one program (`bench/*_arena.cpp`) built once per arena with 8-byte pointers, so the
+allocator is the only difference (`bench/arena.h`): Goose's idiomatic C++ version with
+`new` replaced by the arena. Next to them, topstack's own version from the main tables.
+From `bench/results/2026-11-28_arenas_more.txt` (`bench/compare_arenas_more.sh`), and
+for tree and interp from `bench/results/2026-11-28_arenas_more_tree_interp.txt`, a rerun
+with topstack's fastest versions of those two added; best of GCC and Clang:
+
+| | topstack, 8-byte pointers | BDE `SequentialPool` | `std::pmr` | topstack's own version |
+|---|---|---|---|---|
+| tree | 1216 ms, 770 MB | 1104 ms, 770 MB | 1077 ms, 770 MB | **920 ms, 259 MB** (`OptRef16`) |
+| interp | 162 ms, 48.8 MB | 175 ms, 50.0 MB | 169 ms, 49.4 MB | **100 ms, 13.2 MB** (`Link8`) |
+| sexp | 2888 ms, 635 MB | 2863 ms, 664 MB | 2801 ms, 635 MB | **1741 ms, 379 MB** (`OptRef`) |
+| calc | **653 ms** | 690 ms | 693 ms (reused buffer), 749 ms | 685 ms (`Ref16`) |
+| scene | 961 ms, 220 MB | 954 ms, 220 MB | 957 ms, 221 MB | **741 ms, 184 MB** (`Ref`, one array) |
+
+- **As a plain allocator, topstack is about even with both.** On sexp and scene the
+  three are within 3% of each other. On tree they swapped places between the two runs:
+  topstack with pointers was the fastest in the first (1096 ms against BDE's 1104 and
+  `std::pmr`'s 1125) and 13% behind `std::pmr` in the rerun, so the difference there is
+  within how much a 770 MB benchmark varies from run to run. It is ahead on interp (4 to
+  14% over the two runs) and calc (6 to 15%), where small trees are made and thrown away
+  for every input.
+- **topstack's own versions are 1.17 to 1.70x faster** than either arena on tree,
+  interp, sexp and scene, with 1.2 to 3.7x less memory: 2-byte links on tree, 1-byte
+  links on interp.
+- calc's trees are small enough to stay in the CPU's cache, so smaller links don't help
+  there: topstack's own version, with 2-byte links, is 5% slower than with pointers.
 
 ### Where the rest of Goose's speed comes from
 
@@ -685,7 +746,10 @@ scripts are `compare.sh` (bintrees, push, std::pmr, Goose's C++ and Rust),
 `./compare_suite.sh records` runs one), `compare_protobuf.sh` (protobuf's Arena),
 `compare_hugepages.sh` (huge pages on and off, under both system settings; it asks for
 sudo to switch the setting and puts it back) and `compare_json.sh` (cJSON and RapidJSON;
-it downloads cJSON and its three JSON files).
+it downloads cJSON and its three JSON files). Two more run on their own, not from
+`report.sh`: `compare_arenas.sh` (Folly, BDE, Boost and mimalloc on bintrees; it
+downloads and builds Folly and BDE, and needs the packages listed at its top) and
+`compare_arenas_more.sh` (tree, interp, sexp, calc and scene on BDE and `std::pmr`).
 Requirements beyond GCC and Clang:
 
 ```sh

@@ -1,0 +1,26 @@
+CPU: AMD Ryzen 9 6900HX with Radeon Graphics, 16 cores
+(all outputs match topstack's, which match Goose's)
+
+== tree
+bin/arenas_more/tree_bde-gcc   1103.6 ms    769.6 MB
+bin/arenas_more/tree_pmr-gcc   1076.8 ms    769.8 MB
+bin/arenas_more/tree_ts-gcc   1269.7 ms    385.8 MB
+bin/arenas_more/tree_ts16-gcc    920.1 ms    258.8 MB
+bin/arenas_more/tree_ts_ptr-gcc   1215.7 ms    769.5 MB
+bin/arenas_more/tree_bde-clang   1196.6 ms    770.0 MB
+bin/arenas_more/tree_pmr-clang   1254.1 ms    770.0 MB
+bin/arenas_more/tree_ts-clang   1181.7 ms    386.0 MB
+bin/arenas_more/tree_ts16-clang    963.5 ms    259.0 MB
+bin/arenas_more/tree_ts_ptr-clang   1218.7 ms    769.9 MB
+
+== interp
+bin/arenas_more/interp_bde-gcc    175.3 ms     50.0 MB
+bin/arenas_more/interp_pmr-gcc    177.2 ms     49.1 MB
+bin/arenas_more/interp_ts-gcc    111.5 ms     21.6 MB
+bin/arenas_more/interp_ts8-gcc     99.5 ms     13.2 MB
+bin/arenas_more/interp_ts_ptr-gcc    161.9 ms     48.8 MB
+bin/arenas_more/interp_bde-clang    177.2 ms     50.2 MB
+bin/arenas_more/interp_pmr-clang    168.8 ms     49.4 MB
+bin/arenas_more/interp_ts-clang    114.4 ms     22.0 MB
+bin/arenas_more/interp_ts8-clang     99.8 ms     13.6 MB
+bin/arenas_more/interp_ts_ptr-clang    165.9 ms     49.1 MB

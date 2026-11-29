@@ -1,0 +1,54 @@
+CPU: AMD Ryzen 9 6900HX with Radeon Graphics, 16 cores
+(all outputs match topstack's, which match Goose's)
+
+== tree
+bin/arenas_more/tree_bde-gcc   1104.0 ms    769.6 MB
+bin/arenas_more/tree_pmr-gcc   1124.7 ms    769.8 MB
+bin/arenas_more/tree_ts-gcc   1143.1 ms    385.8 MB
+bin/arenas_more/tree_ts_ptr-gcc   1096.0 ms    769.5 MB
+bin/arenas_more/tree_bde-clang   1188.2 ms    770.0 MB
+bin/arenas_more/tree_pmr-clang   1250.0 ms    770.1 MB
+bin/arenas_more/tree_ts-clang   1233.5 ms    386.0 MB
+bin/arenas_more/tree_ts_ptr-clang   1139.8 ms    769.9 MB
+
+== interp
+bin/arenas_more/interp_bde-gcc    168.8 ms     50.0 MB
+bin/arenas_more/interp_pmr-gcc    167.6 ms     49.1 MB
+bin/arenas_more/interp_ts-gcc    110.8 ms     21.6 MB
+bin/arenas_more/interp_ts_ptr-gcc    148.2 ms     48.8 MB
+bin/arenas_more/interp_bde-clang    173.5 ms     50.4 MB
+bin/arenas_more/interp_pmr-clang    164.4 ms     49.5 MB
+bin/arenas_more/interp_ts-clang    111.3 ms     22.0 MB
+bin/arenas_more/interp_ts_ptr-clang    153.2 ms     49.1 MB
+
+== sexp
+bin/arenas_more/sexp_bde-gcc   3114.3 ms    664.1 MB
+bin/arenas_more/sexp_pmr-gcc   3028.2 ms    634.9 MB
+bin/arenas_more/sexp_ts-gcc   1828.5 ms    378.6 MB
+bin/arenas_more/sexp_ts_ptr-gcc   3199.2 ms    634.9 MB
+bin/arenas_more/sexp_bde-clang   2863.1 ms    664.4 MB
+bin/arenas_more/sexp_pmr-clang   2801.4 ms    635.2 MB
+bin/arenas_more/sexp_ts-clang   1741.4 ms    378.9 MB
+bin/arenas_more/sexp_ts_ptr-clang   2888.0 ms    635.1 MB
+
+== calc
+bin/arenas_more/calc_bde-gcc    743.5 ms      1.6 MB
+bin/arenas_more/calc_pmr-gcc    783.2 ms      1.6 MB
+bin/arenas_more/calc_pmr_buf-gcc    729.0 ms      1.6 MB
+bin/arenas_more/calc_ts-gcc    722.4 ms      1.8 MB
+bin/arenas_more/calc_ts_ptr-gcc    685.0 ms      1.8 MB
+bin/arenas_more/calc_bde-clang    689.7 ms      2.1 MB
+bin/arenas_more/calc_pmr-clang    749.2 ms      2.1 MB
+bin/arenas_more/calc_pmr_buf-clang    693.3 ms      2.1 MB
+bin/arenas_more/calc_ts-clang    684.9 ms      2.1 MB
+bin/arenas_more/calc_ts_ptr-clang    653.1 ms      2.1 MB
+
+== scene
+bin/arenas_more/scene_bde-gcc   1145.8 ms    220.1 MB
+bin/arenas_more/scene_pmr-gcc   1267.4 ms    220.2 MB
+bin/arenas_more/scene_ts-gcc   1002.1 ms    183.5 MB
+bin/arenas_more/scene_ts_ptr-gcc   1234.8 ms    220.0 MB
+bin/arenas_more/scene_bde-clang    954.4 ms    220.4 MB
+bin/arenas_more/scene_pmr-clang    957.3 ms    220.6 MB
+bin/arenas_more/scene_ts-clang    741.4 ms    184.0 MB
+bin/arenas_more/scene_ts_ptr-clang    961.3 ms    220.4 MB
