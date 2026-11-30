@@ -23,6 +23,7 @@ hands out stacks automatically so you rarely have to think about it.
 - [The rules](#the-rules)
 - [The pieces](#the-pieces)
 - [Building and testing](#building-and-testing)
+- [Finding where Scopes go: topstack-scopes](#finding-where-scopes-go-topstack-scopes)
 - [Performance](#performance)
 - [How it works](#how-it-works)
 - [Limitations](#limitations)
@@ -473,6 +474,66 @@ tests/global_buf.cpp       a GrowBuf in a global variable exits cleanly
 
 The tests that check that rule violations stop the program use `fork`, so they are
 POSIX-only. GitHub Actions runs `./test.sh` on every push.
+
+## Finding where Scopes go: topstack-scopes
+
+A `Scope` frees everything made since it opened, so it's safe in a function only when
+nothing the function makes, or anything it calls makes, is still used after it returns.
+`tools/topstack-scopes` checks that across a whole project and writes the Scopes in.
+Your code doesn't change apart from the lines it adds.
+
+It's a Clang tool, built on its own (Ubuntu: `apt install llvm-18-dev libclang-18-dev`):
+
+```sh
+cmake -S tools/topstack-scopes -B tools/topstack-scopes/build
+cmake --build tools/topstack-scopes/build
+tools/topstack-scopes/tests/check.sh
+```
+
+It reads your project from `compile_commands.json` (CMake writes one with
+`-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`):
+
+```sh
+topstack-scopes -p build --project             # where Scopes can go
+topstack-scopes -p build --project --explain   # and why each other function gets none
+topstack-scopes -p build --project --fix       # write them in
+```
+
+```
+tree.cpp:14: warning: nothing 'tree_local' allocates outlives it; add `topstack::Scope scope;`
+use.cpp:5: warning: nothing 'use_add' allocates outlives it; add `topstack::Scope scope;`
+loops.cpp:15: warning: nothing one iteration of this loop in 'many_trees' allocates outlives the iteration; add `topstack::Scope scope;`
+```
+
+A Scope goes at the start of a function body, or of a loop body when each iteration's
+memory is done with by the end of the iteration. It names the stack the memory is on:
+`Scope scope;` for the plain stack, `Scope scope(s);` for a `Stack&` parameter or a
+global. With `--project`, naming files reports on just those (and the project's headers
+they include) while still reading the whole project. Files named without `--project`
+are read alone: calls into other files count as unknown code, and templates from
+headers get no Scope, since other files may use them with other types. `--low-memory`
+keeps one file parsed at a time: slower, same answers.
+
+To see suggestions while building, set it as CMake's clang-tidy:
+`set(CMAKE_CXX_CLANG_TIDY /path/to/topstack-scopes)`. Each file is then read alone, as
+above, so it suggests fewer; `--project` is the full answer.
+
+How it decides: for every function it works out which stacks it leaves memory on, and
+whether that memory can leave it — returned, stored through a parameter or `this`, kept
+in a global, passed to code it can't see. Callers get the callee's answers, round after
+round across the project, until nothing changes. It follows lambdas (and what they
+capture by reference), virtual calls (any override in the project), calls through
+function pointers (any function of that type whose address is taken), destructors,
+templates (a Scope only where every instance agrees), and indices: a number made from a
+pointer difference counts as a pointer, as do numbers read from wherever such numbers
+are stored.
+
+It assumes no undefined behavior, that C library functions don't use topstack, that
+function pointers and virtual calls only reach code in the project, and one thread per
+stack. It doesn't yet look at `if` blocks or other plain blocks, or at stacks it can't
+name at the start of the function (a local `unique_ptr<Stack>`), and code outside
+`compile_commands.json` is unknown, so a function calling it gets no Scope. The Scope
+is named `scope`; a function that already has a `scope` needs it renamed.
 
 ## Performance
 
@@ -938,7 +999,7 @@ and the C++ versions with both GCC and Clang, and Goose's tree benchmarks also w
 
 ## Roadmap
 
-- **Compiler tools.** A Clang plugin that checks topstack's rules at compile time,
+- **Compiler tools.** `topstack-scopes` finds where Scopes go (see above). Next, a Clang plugin that checks topstack's rules at compile time,
   starting with links in local variables and temporaries, then "only the top grows",
   then narrow links where they can be proven to stay near. After that, an LLVM pass that
   passes the stack's top through calls in registers, as Goose does.
