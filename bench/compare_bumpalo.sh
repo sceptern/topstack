@@ -6,7 +6,7 @@
 # programs it reuses (the sizes here must match theirs).
 set -e
 command -v cargo > /dev/null || { echo "cargo not found: install Rust with rustup first"; exit 1; }
-D=${D:-19}; TD=${TD:-24}; ID=${ID:-24}; SN=${SN:-300000}
+D=${BT_DEPTH:-19}; TD=${TD:-24}; ID=${ID:-24}; SN=${SN:-300000}
 P=rust_bumpalo
 B=bin/cmp; M=bin/more; R=bin/bump
 mkdir -p $P/src/bin $R

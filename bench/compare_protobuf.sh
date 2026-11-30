@@ -8,7 +8,7 @@
 # (loading libstdc++.so) to the protobuf rows.
 set -e
 B=bin/cmp
-D=${D:-19}
+D=${BT_DEPTH:-19}            # depth; BT_DEPTH=... to change (not D: shells often set it)
 LIBDIR=${LIBDIR:-/usr/lib/x86_64-linux-gnu}
 if [ -f "$LIBDIR/libprotobuf-lite.a" ]; then
     F="-std=c++20 -O2 -DNDEBUG -static-libstdc++ -static-libgcc"

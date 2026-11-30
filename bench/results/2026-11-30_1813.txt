@@ -1,0 +1,697 @@
+topstack comparison, Mon Nov 30 18:13:14 MST 2026
+machine: Linux 6.6.87.2-microsoft-standard-WSL2, 16 cores
+compilers: g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; Ubuntu clang version 18.1.3 (1ubuntu1)
+scripts: compare extra malloc more bumpalo suite protobuf hugepages json
+
+all outputs match Goose
+
+== bintrees, depth 19
+./bin/cmp/bt_cpp_newdelete_clang   2828.9 ms     65.9 MB
+./bin/cmp/bt_cpp_newdelete_gcc   2496.2 ms     65.5 MB
+./bin/cmp/bt_cpp_vector_clang    510.0 ms     33.9 MB
+./bin/cmp/bt_cpp_vector_gcc    438.6 ms     33.5 MB
+./bin/cmp/bt_goose            281.3 ms     25.5 MB
+./bin/cmp/bt_goose_clang      343.0 ms     25.9 MB
+./bin/cmp/bt_goose_varint     480.0 ms      8.3 MB
+./bin/cmp/bt_goose_varint_clang    560.2 ms      8.3 MB
+./bin/cmp/bt_llvm_clang      1085.4 ms     34.0 MB
+./bin/cmp/bt_llvm_gcc        1046.6 ms     33.8 MB
+./bin/cmp/bt_llvm_reset_clang    981.2 ms     34.0 MB
+./bin/cmp/bt_llvm_reset_gcc    924.7 ms     33.8 MB
+./bin/cmp/bt_pmr_clang        777.1 ms     33.8 MB
+./bin/cmp/bt_pmr_gcc          477.3 ms     33.5 MB
+./bin/cmp/bt_pmr_reuse_clang    719.3 ms     50.0 MB
+./bin/cmp/bt_pmr_reuse_gcc    435.3 ms     49.8 MB
+./bin/cmp/bt_pmr_stack_clang    622.6 ms     34.0 MB
+./bin/cmp/bt_pmr_stack_gcc    360.5 ms     33.6 MB
+./bin/cmp/bt_protobuf0_clang   2024.2 ms     34.4 MB
+./bin/cmp/bt_protobuf0_gcc   2338.8 ms     34.0 MB
+./bin/cmp/bt_protobuf1_clang   2176.4 ms     34.4 MB
+./bin/cmp/bt_protobuf1_gcc   2275.9 ms     34.0 MB
+./bin/cmp/bt_protobuf2_clang    807.8 ms     50.6 MB
+./bin/cmp/bt_protobuf2_gcc    686.0 ms     50.2 MB
+./bin/cmp/bt_rust_arena       489.4 ms     25.9 MB
+./bin/cmp/bt_rust_box        3039.0 ms     65.9 MB
+./bin/cmp/bt_threaded_clang    396.1 ms     17.9 MB
+./bin/cmp/bt_threaded_gcc     215.5 ms     17.5 MB
+./bin/cmp/bt_ts_link8_clang    549.7 ms      8.3 MB
+./bin/cmp/bt_ts_link8_gcc     499.0 ms      8.3 MB
+./bin/cmp/bt_ts_ptr_clang     452.4 ms     33.9 MB
+./bin/cmp/bt_ts_ptr_gcc       469.5 ms     33.4 MB
+./bin/cmp/bt_ts_ref16_clang    433.0 ms      9.9 MB
+./bin/cmp/bt_ts_ref16_gcc     489.1 ms      9.5 MB
+./bin/cmp/bt_ts_ref_clang     396.3 ms     17.9 MB
+./bin/cmp/bt_ts_ref_gcc       433.6 ms     17.4 MB
+./bin/cmp/bt_ts_refchk_clang    485.2 ms     17.9 MB
+./bin/cmp/bt_ts_refchk_gcc    422.5 ms     17.4 MB
+./bin/cmp/bt_ts_u32_clang     421.2 ms     17.9 MB
+./bin/cmp/bt_ts_u32_gcc       387.3 ms     17.4 MB
+
+== push, 64000000 items
+./bin/cmp/push_cpp_reserve_clang    690.8 ms    497.9 MB
+./bin/cmp/push_cpp_reserve_gcc    592.6 ms    497.5 MB
+./bin/cmp/push_goose          568.5 ms    497.5 MB
+./bin/cmp/push_goose_clang    596.9 ms    497.9 MB
+./bin/cmp/push_pinned_clang    600.3 ms    497.8 MB
+./bin/cmp/push_pinned_gcc     579.6 ms    497.5 MB
+./bin/cmp/push_rust_reserve    613.4 ms    497.8 MB
+./bin/cmp/push_ts_clang       604.3 ms    497.8 MB
+./bin/cmp/push_ts_gcc         583.3 ms    497.4 MB
+
+all outputs match Goose
+
+== bintrees, pointer nodes
+./bin/cmp/bt_goose            284.0 ms     25.5 MB
+./bin/cmp/bt_goose_clang      339.7 ms     25.9 MB
+./bin/cmp/bt_ts_ptr_gcc       474.3 ms     33.4 MB
+./bin/cmp/bt_ts_ptr_clang     448.3 ms     33.9 MB
+./bin/cmp/bt_ts_u32_gcc       386.4 ms     17.4 MB
+./bin/cmp/bt_llvm_gcc        1052.6 ms     33.8 MB
+./bin/cmp/bt_llvm_clang      1061.1 ms     34.0 MB
+./bin/cmp/bt_llvm_reset_gcc    911.8 ms     33.8 MB
+./bin/cmp/bt_llvm_reset_clang    981.6 ms     34.0 MB
+
+== push
+./bin/cmp/push_goose          551.4 ms    497.5 MB
+./bin/cmp/push_goose_clang    564.6 ms    497.9 MB
+./bin/cmp/push_ts_gcc         552.5 ms    497.4 MB
+./bin/cmp/push_ts_clang       578.9 ms    497.8 MB
+./bin/cmp/push_pinned_gcc     573.0 ms    497.5 MB
+./bin/cmp/push_pinned_clang    601.8 ms    497.8 MB
+
+mallocs found: mimalloc=/usr/lib/x86_64-linux-gnu/libmimalloc.so jemalloc=/usr/lib/x86_64-linux-gnu/libjemalloc.so tcmalloc=/usr/lib/x86_64-linux-gnu/libtcmalloc_minimal.so.4
+all outputs match Goose
+
+== bintrees, depth 19
+./bin/cmp/bt_goose            268.5 ms     25.5 MB
+./bin/cmp/bt_goose_clang      325.3 ms     25.9 MB
+./bin/cmp/bt_ts_u32_gcc       363.7 ms     17.4 MB
+./bin/cmp/bt_ts_ptr_gcc       446.4 ms     33.4 MB
+./bin/cmp/bt_cpp_vector_gcc    418.0 ms     33.5 MB
+./bin/cmp/malloc/cpp_newdelete_clang+glibc   2518.3 ms     65.9 MB
+./bin/cmp/malloc/cpp_newdelete_clang+jemalloc   2270.5 ms     41.5 MB
+./bin/cmp/malloc/cpp_newdelete_clang+mimalloc   1527.5 ms     34.2 MB
+./bin/cmp/malloc/cpp_newdelete_clang+tcmalloc   1872.4 ms     42.6 MB
+./bin/cmp/malloc/cpp_newdelete_gcc+glibc   2340.0 ms     65.5 MB
+./bin/cmp/malloc/cpp_newdelete_gcc+jemalloc   2110.2 ms     41.5 MB
+./bin/cmp/malloc/cpp_newdelete_gcc+mimalloc   1311.7 ms     33.9 MB
+./bin/cmp/malloc/cpp_newdelete_gcc+tcmalloc   1672.5 ms     40.6 MB
+./bin/cmp/malloc/llvm_gcc+glibc    969.1 ms     33.8 MB
+./bin/cmp/malloc/llvm_gcc+jemalloc    610.3 ms    108.8 MB
+./bin/cmp/malloc/llvm_gcc+mimalloc    475.2 ms     42.1 MB
+./bin/cmp/malloc/llvm_gcc+tcmalloc    450.6 ms     40.5 MB
+./bin/cmp/malloc/pmr_gcc+glibc    460.0 ms     33.5 MB
+./bin/cmp/malloc/pmr_gcc+jemalloc    447.1 ms     36.5 MB
+./bin/cmp/malloc/pmr_gcc+mimalloc    440.9 ms     39.5 MB
+./bin/cmp/malloc/pmr_gcc+tcmalloc    423.1 ms     40.0 MB
+./bin/cmp/malloc/rust_box+glibc   2577.4 ms     66.0 MB
+./bin/cmp/malloc/rust_box+jemalloc   2562.0 ms     41.7 MB
+./bin/cmp/malloc/rust_box+mimalloc   1572.4 ms     34.2 MB
+./bin/cmp/malloc/rust_box+tcmalloc   2037.0 ms     40.9 MB
+
+all outputs match Goose
+
+== tree, depth 24
+./bin/more/tree_cpp0-clang   3123.0 ms   1026.0 MB
+./bin/more/tree_cpp0-gcc     2282.9 ms   1025.6 MB
+./bin/more/tree_cpp1-clang   2602.2 ms   1025.9 MB
+./bin/more/tree_cpp1-gcc     2553.9 ms   1025.5 MB
+./bin/more/tree_cpp2-clang   1222.1 ms    385.9 MB
+./bin/more/tree_cpp2-gcc     1253.5 ms    385.5 MB
+./bin/more/tree_goose        1195.3 ms    385.5 MB
+./bin/more/tree_goose_clang   1384.0 ms    386.0 MB
+./bin/more/tree_goose_varint   1446.3 ms    195.5 MB
+./bin/more/tree_goose_varint_clang   1760.3 ms    196.0 MB
+./bin/more/tree_rust_arena   1391.2 ms    385.8 MB
+./bin/more/tree_rust_box     2415.5 ms   1025.9 MB
+./bin/more/tree_ts-clang     1224.1 ms    386.0 MB
+./bin/more/tree_ts-gcc       1227.6 ms    385.6 MB
+./bin/more/tree_ts16-clang    942.1 ms    259.0 MB
+./bin/more/tree_ts16-gcc      869.1 ms    258.6 MB
+./bin/more/tree_ts8-clang    1274.8 ms    201.9 MB
+./bin/more/tree_ts8-gcc      1230.4 ms    201.5 MB
+./bin/more/tree_ts_refchk-gcc   1246.3 ms    385.6 MB
+
+== interp, depth 24
+./bin/more/interp_cpp0-clang    307.0 ms     96.6 MB
+./bin/more/interp_cpp0-gcc    297.2 ms     96.2 MB
+./bin/more/interp_cpp1-clang    267.7 ms     49.6 MB
+./bin/more/interp_cpp1-gcc    188.7 ms     49.4 MB
+./bin/more/interp_cpp2-clang    192.9 ms     49.6 MB
+./bin/more/interp_cpp2-gcc    180.5 ms     49.4 MB
+./bin/more/interp_goose       102.5 ms     21.8 MB
+./bin/more/interp_goose_clang    114.6 ms     22.0 MB
+./bin/more/interp_goose_varint    102.3 ms     13.0 MB
+./bin/more/interp_goose_varint_clang    125.8 ms     13.4 MB
+./bin/more/interp_rust_arena    199.0 ms     37.2 MB
+./bin/more/interp_rust_box    425.4 ms     96.6 MB
+./bin/more/interp_ts-clang    108.2 ms     22.0 MB
+./bin/more/interp_ts-gcc       99.6 ms     21.6 MB
+./bin/more/interp_ts16-clang    101.2 ms     16.1 MB
+./bin/more/interp_ts16-gcc     95.9 ms     15.8 MB
+./bin/more/interp_ts8-clang     94.9 ms     13.6 MB
+./bin/more/interp_ts8-gcc      89.6 ms     13.2 MB
+./bin/more/interp_ts_refchk-gcc    100.5 ms     21.6 MB
+
+== sexp, N = 300000
+./bin/more/sexp_cpp0-clang   6955.5 ms   1882.9 MB
+./bin/more/sexp_cpp0-gcc     6012.2 ms   1882.6 MB
+./bin/more/sexp_cpp1-clang   2915.7 ms    954.7 MB
+./bin/more/sexp_cpp1-gcc     3317.9 ms    954.4 MB
+./bin/more/sexp_goose        1890.9 ms    370.0 MB
+./bin/more/sexp_goose_clang   1861.1 ms    370.4 MB
+./bin/more/sexp_goose_varint   1782.2 ms    287.5 MB
+./bin/more/sexp_goose_varint_clang   2004.1 ms    287.9 MB
+./bin/more/sexp_rust_arena   2237.3 ms    662.6 MB
+./bin/more/sexp_rust_box     4126.8 ms   1436.2 MB
+./bin/more/sexp_ts-clang     1646.6 ms    378.9 MB
+./bin/more/sexp_ts-gcc       1821.2 ms    378.5 MB
+./bin/more/sexp_ts16-clang   1702.5 ms    323.0 MB
+./bin/more/sexp_ts16-gcc     1754.4 ms    322.8 MB
+./bin/more/sexp_ts_refchk-gcc   1762.9 ms    378.5 MB
+
+sed: -e expression #1, char 9: unknown option to `s'
+(./compare_bumpalo.sh failed)
+
+
+== sum, size 128000000 (all outputs match Goose)
+./bin/suite/sum_cpp0-clang   1292.3 ms    513.6 MB
+./bin/suite/sum_cpp0-gcc     1458.8 ms    513.4 MB
+./bin/suite/sum_cpp1-clang    820.0 ms    490.1 MB
+./bin/suite/sum_cpp1-gcc     1081.4 ms    489.8 MB
+./bin/suite/sum_goose-sum     836.8 ms    489.9 MB
+./bin/suite/sum_goose-sum-clang    829.1 ms    490.2 MB
+./bin/suite/sum_rust-sum      844.8 ms    490.0 MB
+./bin/suite/sum_ts-clang      883.9 ms    490.1 MB
+./bin/suite/sum_ts-gcc       1046.8 ms    489.8 MB
+
+== strlist, size 8000000 (all outputs match Goose)
+./bin/suite/strlist_cpp0-clang   1076.3 ms    409.1 MB
+./bin/suite/strlist_cpp0-gcc   1075.4 ms    408.7 MB
+./bin/suite/strlist_cpp1-clang    695.8 ms    256.8 MB
+./bin/suite/strlist_cpp1-gcc    786.5 ms    256.6 MB
+./bin/suite/strlist_cpp2-clang    601.9 ms    192.7 MB
+./bin/suite/strlist_cpp2-gcc    599.3 ms    192.5 MB
+./bin/suite/strlist_goose-strlist    540.3 ms    215.1 MB
+./bin/suite/strlist_goose-strlist-clang    506.8 ms    215.5 MB
+./bin/suite/strlist_rust-strlist_borrowed    558.5 ms    219.2 MB
+./bin/suite/strlist_rust-strlist_owned   1146.5 ms    524.2 MB
+./bin/suite/strlist_ts-clang    503.8 ms    192.5 MB
+./bin/suite/strlist_ts-gcc    492.4 ms    192.1 MB
+
+== records, size 16000000 (all outputs match Goose)
+./bin/suite/records_cpp0-clang   1854.0 ms    734.2 MB
+./bin/suite/records_cpp0-gcc   1644.9 ms    733.8 MB
+./bin/suite/records_cpp1-clang   2091.6 ms    769.6 MB
+./bin/suite/records_cpp1-gcc   2109.5 ms    769.4 MB
+./bin/suite/records_cpp2-clang   1133.1 ms    385.6 MB
+./bin/suite/records_cpp2-gcc   1151.0 ms    385.4 MB
+./bin/suite/records_goose-records_var    528.2 ms    142.8 MB
+./bin/suite/records_goose-records_var-clang    620.3 ms    143.1 MB
+./bin/suite/records_rust-records   1275.7 ms    612.0 MB
+./bin/suite/records_ts-clang    536.7 ms    143.0 MB
+./bin/suite/records_ts-gcc    608.0 ms    142.6 MB
+./bin/suite/records_ts_api-clang    547.2 ms    143.0 MB
+./bin/suite/records_ts_api-gcc    571.8 ms    142.6 MB
+
+== graph, size 2000000 (all outputs match Goose)
+./bin/suite/graph_cpp0-clang   2824.8 ms    195.6 MB
+./bin/suite/graph_cpp0-gcc   2864.7 ms    195.2 MB
+./bin/suite/graph_cpp1-clang   1497.0 ms    215.5 MB
+./bin/suite/graph_cpp1-gcc   1344.9 ms    215.1 MB
+./bin/suite/graph_cpp2-clang   4819.1 ms    154.4 MB
+./bin/suite/graph_cpp2-gcc   5498.1 ms    154.1 MB
+./bin/suite/graph_goose-graph   5599.9 ms    154.1 MB
+./bin/suite/graph_goose-graph-clang   5162.2 ms    154.5 MB
+./bin/suite/graph_goose-graph_csr   1308.6 ms    215.1 MB
+./bin/suite/graph_goose-graph_csr-clang   1123.4 ms    215.6 MB
+./bin/suite/graph_rust-graph_arena   5418.7 ms    154.4 MB
+./bin/suite/graph_rust-graph_csr   1499.4 ms    215.4 MB
+./bin/suite/graph_rust-graph_nested   2607.9 ms    198.4 MB
+./bin/suite/graph_ts-clang   5839.7 ms    154.4 MB
+./bin/suite/graph_ts-gcc     5335.6 ms    154.0 MB
+
+== words, size 16000000 (all outputs match Goose)
+./bin/suite/words_cpp0-clang   6018.9 ms    518.3 MB
+./bin/suite/words_cpp0-gcc   6727.2 ms    518.0 MB
+./bin/suite/words_cpp1-clang   5499.1 ms    501.4 MB
+./bin/suite/words_cpp1-gcc   5432.7 ms    501.1 MB
+./bin/suite/words_cpp2-clang   3071.0 ms    663.8 MB
+./bin/suite/words_cpp2-gcc   3092.2 ms    663.5 MB
+./bin/suite/words_goose-words   1925.3 ms    529.2 MB
+./bin/suite/words_goose-words-clang   1977.2 ms    529.6 MB
+./bin/suite/words_goose-words_dictionary   2110.6 ms    417.2 MB
+./bin/suite/words_goose-words_dictionary-clang   2158.4 ms    417.6 MB
+./bin/suite/words_rust-words_hashmap   4501.1 ms    551.6 MB
+./bin/suite/words_rust-words_open   3016.3 ms    668.4 MB
+./bin/suite/words_ts-clang   2100.9 ms    451.9 MB
+./bin/suite/words_ts-gcc     2960.4 ms    451.4 MB
+
+== particles, size 4000000 (all outputs match Goose)
+./bin/suite/particles_cpp0-clang   1759.0 ms     93.4 MB
+./bin/suite/particles_cpp0-gcc   1816.4 ms     93.0 MB
+./bin/suite/particles_cpp1-clang   1438.3 ms     93.4 MB
+./bin/suite/particles_cpp1-gcc   1650.2 ms     93.1 MB
+./bin/suite/particles_cpp2-clang   1792.7 ms     93.4 MB
+./bin/suite/particles_cpp2-gcc   1916.0 ms     93.0 MB
+./bin/suite/particles_goose-particles   1900.7 ms     93.4 MB
+./bin/suite/particles_goose-particles-clang   1812.8 ms     93.4 MB
+./bin/suite/particles_goose-particles_scalar   1845.9 ms     93.5 MB
+./bin/suite/particles_goose-particles_scalar-clang   1769.3 ms     93.5 MB
+./bin/suite/particles_rust-particles   1864.1 ms     93.2 MB
+./bin/suite/particles_rust-particles_scalar   1793.5 ms     93.2 MB
+./bin/suite/particles_ts-clang   1863.7 ms     93.4 MB
+./bin/suite/particles_ts-gcc   1834.6 ms     93.0 MB
+
+== lru, size 32000000 (all outputs match Goose)
+./bin/suite/lru_cpp0-clang  10217.3 ms    291.5 MB
+./bin/suite/lru_cpp0-gcc    10026.9 ms    291.2 MB
+./bin/suite/lru_cpp1-clang   3135.3 ms    129.6 MB
+./bin/suite/lru_cpp1-gcc     3404.8 ms    129.4 MB
+./bin/suite/lru_goose-lru    3073.1 ms    126.6 MB
+./bin/suite/lru_goose-lru-clang   2986.6 ms    127.0 MB
+./bin/suite/lru_rust-lru_hashmap   6496.4 ms    165.7 MB
+./bin/suite/lru_rust-lru_open   3169.5 ms    126.9 MB
+./bin/suite/lru_ts-clang     3131.9 ms    126.9 MB
+./bin/suite/lru_ts-gcc       3454.1 ms    126.5 MB
+
+== scene, size 16 (all outputs match Goose)
+./bin/suite/scene_cpp0-clang   1900.3 ms    244.9 MB
+./bin/suite/scene_cpp0-gcc   2112.0 ms    244.5 MB
+./bin/suite/scene_cpp1-clang    900.1 ms    241.6 MB
+./bin/suite/scene_cpp1-gcc   1150.6 ms    241.4 MB
+./bin/suite/scene_goose-scene    905.1 ms    179.5 MB
+./bin/suite/scene_goose-scene-clang    710.1 ms    179.5 MB
+./bin/suite/scene_rust-scene_arena    693.6 ms    183.9 MB
+./bin/suite/scene_rust-scene_box   1519.0 ms    249.6 MB
+./bin/suite/scene_ts-clang    710.3 ms    184.0 MB
+./bin/suite/scene_ts-gcc      963.0 ms    183.5 MB
+
+== calc, size 1600000 (all outputs match Goose)
+./bin/suite/calc_cpp0-clang   2296.5 ms      8.4 MB
+./bin/suite/calc_cpp0-gcc    2219.9 ms      8.4 MB
+./bin/suite/calc_cpp1-clang    670.8 ms      8.4 MB
+./bin/suite/calc_cpp1-gcc     694.3 ms      8.4 MB
+./bin/suite/calc_goose-calc    636.4 ms      8.4 MB
+./bin/suite/calc_goose-calc-clang    644.6 ms      8.4 MB
+./bin/suite/calc_rust-calc_arena    593.2 ms      8.4 MB
+./bin/suite/calc_rust-calc_box   1132.1 ms      8.4 MB
+./bin/suite/calc_ts-clang     662.3 ms      8.4 MB
+./bin/suite/calc_ts-gcc       702.0 ms      8.4 MB
+./bin/suite/calc_ts_fail-clang    666.2 ms      8.4 MB
+./bin/suite/calc_ts_fail-gcc    697.6 ms      8.4 MB
+
+== respond, size 1600000 (all outputs match Goose)
+./bin/suite/respond_cpp0-clang    963.8 ms      8.4 MB
+./bin/suite/respond_cpp0-gcc   1178.4 ms      8.4 MB
+./bin/suite/respond_cpp1-clang    649.7 ms      8.4 MB
+./bin/suite/respond_cpp1-gcc    686.6 ms      8.4 MB
+./bin/suite/respond_goose-respond    651.1 ms      8.4 MB
+./bin/suite/respond_goose-respond-clang    677.3 ms      8.4 MB
+./bin/suite/respond_goose-respond_stream    517.5 ms      8.4 MB
+./bin/suite/respond_goose-respond_stream-clang    510.5 ms      8.4 MB
+./bin/suite/respond_rust-respond_dto   1341.2 ms      8.4 MB
+./bin/suite/respond_rust-respond_stream    766.4 ms      8.4 MB
+./bin/suite/respond_ts-clang    640.9 ms      8.4 MB
+./bin/suite/respond_ts-gcc    749.8 ms      8.4 MB
+
+== blur, size 8192 (all outputs match Goose)
+./bin/suite/blur_cpp0-clang    590.0 ms    130.1 MB
+./bin/suite/blur_cpp0-gcc    2187.3 ms    129.7 MB
+./bin/suite/blur_cpp1-clang    537.2 ms    129.9 MB
+./bin/suite/blur_cpp1-gcc    1948.0 ms    129.4 MB
+./bin/suite/blur_goose-blur   2340.5 ms    129.5 MB
+./bin/suite/blur_goose-blur-clang    429.8 ms    130.0 MB
+./bin/suite/blur_goose-blur_rows   2253.7 ms    129.5 MB
+./bin/suite/blur_goose-blur_rows-clang    432.6 ms    130.0 MB
+./bin/suite/blur_rust-blur_index    479.2 ms    129.9 MB
+./bin/suite/blur_rust-blur_windows    464.3 ms    129.9 MB
+./bin/suite/blur_ts-clang     533.1 ms    129.9 MB
+./bin/suite/blur_ts-gcc      1830.8 ms    129.5 MB
+
+bintrees_protobuf.cpp: In function ‘int main()’:
+<command-line>: error: expected primary-expression before ‘/’ token
+bintrees_protobuf.cpp:13:18: note: in expansion of macro ‘BENCH_N’
+   13 | #define MAXDEPTH BENCH_N
+      |                  ^~~~~~~
+bintrees_protobuf.cpp:55:21: note: in expansion of macro ‘MAXDEPTH’
+   55 |     emit(tree_check(MAXDEPTH + 1));
+      |                     ^~~~~~~~
+<command-line>: error: ‘mnt’ was not declared in this scope; did you mean ‘int’?
+bintrees_protobuf.cpp:13:18: note: in expansion of macro ‘BENCH_N’
+   13 | #define MAXDEPTH BENCH_N
+      |                  ^~~~~~~
+bintrees_protobuf.cpp:55:21: note: in expansion of macro ‘MAXDEPTH’
+   55 |     emit(tree_check(MAXDEPTH + 1));
+      |                     ^~~~~~~~
+<command-line>: error: ‘c’ was not declared in this scope
+bintrees_protobuf.cpp:13:18: note: in expansion of macro ‘BENCH_N’
+   13 | #define MAXDEPTH BENCH_N
+      |                  ^~~~~~~
+bintrees_protobuf.cpp:55:21: note: in expansion of macro ‘MAXDEPTH’
+   55 |     emit(tree_check(MAXDEPTH + 1));
+      |                     ^~~~~~~~
+<command-line>: error: ‘Users’ was not declared in this scope
+bintrees_protobuf.cpp:13:18: note: in expansion of macro ‘BENCH_N’
+   13 | #define MAXDEPTH BENCH_N
+      |                  ^~~~~~~
+bintrees_protobuf.cpp:55:21: note: in expansion of macro ‘MAXDEPTH’
+   55 |     emit(tree_check(MAXDEPTH + 1));
+      |                     ^~~~~~~~
+<command-line>: error: ‘F’ was not declared in this scope
+bintrees_protobuf.cpp:13:18: note: in expansion of macro ‘BENCH_N’
+   13 | #define MAXDEPTH BENCH_N
+      |                  ^~~~~~~
+bintrees_protobuf.cpp:55:21: note: in expansion of macro ‘MAXDEPTH’
+   55 |     emit(tree_check(MAXDEPTH + 1));
+      |                     ^~~~~~~~
+<command-line>: error: ‘Downloads’ was not declared in this scope
+bintrees_protobuf.cpp:13:18: note: in expansion of macro ‘BENCH_N’
+   13 | #define MAXDEPTH BENCH_N
+      |                  ^~~~~~~
+bintrees_protobuf.cpp:55:21: note: in expansion of macro ‘MAXDEPTH’
+   55 |     emit(tree_check(MAXDEPTH + 1));
+      |                     ^~~~~~~~
+<command-line>: error: expected primary-expression before ‘/’ token
+bintrees_protobuf.cpp:13:18: note: in expansion of macro ‘BENCH_N’
+   13 | #define MAXDEPTH BENCH_N
+      |                  ^~~~~~~
+bintrees_protobuf.cpp:57:36: note: in expansion of macro ‘MAXDEPTH’
+   57 |     Node* lroot = make(long_arena, MAXDEPTH);
+      |                                    ^~~~~~~~
+<command-line>: error: expected primary-expression before ‘/’ token
+bintrees_protobuf.cpp:13:18: note: in expansion of macro ‘BENCH_N’
+   13 | #define MAXDEPTH BENCH_N
+      |                  ^~~~~~~
+bintrees_protobuf.cpp:58:33: note: in expansion of macro ‘MAXDEPTH’
+   58 |     for (int d = MINDEPTH; d <= MAXDEPTH; d += 2) {
+      |                                 ^~~~~~~~
+<command-line>: error: expected primary-expression before ‘/’ token
+bintrees_protobuf.cpp:13:18: note: in expansion of macro ‘BENCH_N’
+   13 | #define MAXDEPTH BENCH_N
+      |                  ^~~~~~~
+bintrees_protobuf.cpp:59:35: note: in expansion of macro ‘MAXDEPTH’
+   59 |         long long iters = 1LL << (MAXDEPTH - d + MINDEPTH), sum = 0;
+      |                                   ^~~~~~~~
+bintrees_protobuf.cpp:60:47: error: ‘sum’ was not declared in this scope
+   60 |         for (long long i = 0; i < iters; i++) sum += tree_check(d);
+      |                                               ^~~
+bintrees_protobuf.cpp:61:36: error: ‘sum’ was not declared in this scope
+   61 |         emit(iters); emit(d); emit(sum);
+      |                                    ^~~
+(./compare_protobuf.sh failed)
+
+
+#### system huge-page setting: madvise (defrag: madvise)
+
+== tree (all outputs match Goose)
+./bin/more/tree_goose        1227.6 ms    385.5 MB
+./bin/more/tree_goose_clang   1222.3 ms    385.9 MB
+./bin/more/tree_cpp2-gcc     1248.7 ms    385.4 MB
+./bin/huge/tree_cpp2-gcc_huge    958.8 ms    385.5 MB
+./bin/more/tree_cpp2-clang   1226.6 ms    385.9 MB
+./bin/huge/tree_cpp2-clang_huge    901.5 ms    385.9 MB
+./bin/huge/tree_ts-clang      763.2 ms    259.0 MB
+./bin/huge/tree_ts-gcc        720.6 ms    258.6 MB
+./bin/huge/tree_ts_nohuge-clang    984.4 ms    259.0 MB
+./bin/huge/tree_ts_nohuge-gcc    873.4 ms    258.6 MB
+
+== sexp (all outputs match Goose)
+./bin/more/sexp_goose        1943.7 ms    370.0 MB
+./bin/more/sexp_goose_clang   2005.7 ms    370.4 MB
+./bin/more/sexp_cpp1-gcc     3893.2 ms    954.4 MB
+./bin/huge/sexp_cpp1-gcc_huge   2484.9 ms    957.6 MB
+./bin/more/sexp_cpp1-clang   3192.4 ms    954.7 MB
+./bin/huge/sexp_cpp1-clang_huge   2001.2 ms    957.0 MB
+./bin/huge/sexp_ts-clang     1529.1 ms    381.7 MB
+./bin/huge/sexp_ts-gcc       1546.9 ms    381.4 MB
+./bin/huge/sexp_ts_nohuge-clang   1956.6 ms    378.9 MB
+./bin/huge/sexp_ts_nohuge-gcc   1853.5 ms    378.6 MB
+
+== records (all outputs match Goose)
+./bin/suite/records_goose-records_var    568.0 ms    142.8 MB
+./bin/suite/records_goose-records_var-clang    760.4 ms    143.1 MB
+./bin/suite/records_cpp2-gcc   1615.7 ms    385.4 MB
+./bin/huge/records_cpp2-gcc_huge    907.1 ms    387.9 MB
+./bin/suite/records_cpp2-clang   1306.7 ms    385.6 MB
+./bin/huge/records_cpp2-clang_huge    886.8 ms    387.7 MB
+./bin/huge/records_ts-clang    533.3 ms    143.9 MB
+./bin/huge/records_ts-gcc     627.7 ms    143.5 MB
+./bin/huge/records_ts_nohuge-clang    692.0 ms    143.0 MB
+./bin/huge/records_ts_nohuge-gcc    758.4 ms    142.6 MB
+
+== graph (all outputs match Goose)
+./bin/suite/graph_goose-graph   5766.2 ms    154.1 MB
+./bin/suite/graph_goose-graph-clang   5309.6 ms    154.5 MB
+./bin/suite/graph_cpp2-gcc   5608.7 ms    154.1 MB
+./bin/huge/graph_cpp2-gcc_huge   5080.7 ms    154.0 MB
+./bin/suite/graph_cpp2-clang   5028.2 ms    154.4 MB
+./bin/huge/graph_cpp2-clang_huge   4569.2 ms    154.4 MB
+./bin/huge/graph_ts-clang    5463.9 ms    155.3 MB
+./bin/huge/graph_ts-gcc      5181.4 ms    154.9 MB
+./bin/huge/graph_ts_nohuge-clang   6221.6 ms    154.4 MB
+./bin/huge/graph_ts_nohuge-gcc   5776.2 ms    154.0 MB
+
+== words (all outputs match Goose)
+./bin/suite/words_goose-words   2125.8 ms    529.2 MB
+./bin/suite/words_goose-words-clang   2153.7 ms    529.6 MB
+./bin/suite/words_cpp2-gcc   3535.4 ms    663.5 MB
+./bin/huge/words_cpp2-gcc_huge   2638.6 ms    665.8 MB
+./bin/suite/words_cpp2-clang   3472.7 ms    663.6 MB
+./bin/huge/words_cpp2-clang_huge   2420.5 ms    666.8 MB
+./bin/huge/words_ts-clang    1826.9 ms    455.1 MB
+./bin/huge/words_ts-gcc      2516.9 ms    454.7 MB
+./bin/huge/words_ts_nohuge-clang   2360.7 ms    451.9 MB
+./bin/huge/words_ts_nohuge-gcc   3124.6 ms    451.4 MB
+
+== lru (all outputs match Goose)
+./bin/suite/lru_goose-lru    3123.8 ms    126.6 MB
+./bin/suite/lru_goose-lru-clang   3002.1 ms    127.0 MB
+./bin/suite/lru_cpp1-gcc     3421.3 ms    129.4 MB
+./bin/huge/lru_cpp1-gcc_huge   3089.0 ms    131.4 MB
+./bin/suite/lru_cpp1-clang   3168.4 ms    129.6 MB
+./bin/huge/lru_cpp1-clang_huge   2811.5 ms    131.7 MB
+./bin/huge/lru_ts-clang      2901.4 ms    127.9 MB
+./bin/huge/lru_ts-gcc        3166.5 ms    127.5 MB
+./bin/huge/lru_ts_nohuge-clang   3279.9 ms    126.9 MB
+./bin/huge/lru_ts_nohuge-gcc   3439.5 ms    126.5 MB
+
+== scene (all outputs match Goose)
+./bin/suite/scene_goose-scene    890.7 ms    179.4 MB
+./bin/suite/scene_goose-scene-clang    718.2 ms    179.5 MB
+./bin/suite/scene_cpp1-gcc   1183.0 ms    241.4 MB
+./bin/huge/scene_cpp1-gcc_huge    949.3 ms    243.4 MB
+./bin/suite/scene_cpp1-clang    978.1 ms    241.6 MB
+./bin/huge/scene_cpp1-clang_huge    671.0 ms    243.8 MB
+./bin/huge/scene_ts-clang     592.4 ms    185.9 MB
+./bin/huge/scene_ts-gcc       852.8 ms    185.5 MB
+./bin/huge/scene_ts_nohuge-clang    743.7 ms    184.0 MB
+./bin/huge/scene_ts_nohuge-gcc    991.3 ms    183.5 MB
+
+#### system huge-page setting: always (defrag: madvise)
+
+== tree (all outputs match Goose)
+./bin/more/tree_goose         943.3 ms    387.6 MB
+./bin/more/tree_goose_clang    895.0 ms    388.0 MB
+./bin/more/tree_cpp2-gcc      906.5 ms    385.5 MB
+./bin/huge/tree_cpp2-gcc_huge    895.9 ms    385.6 MB
+./bin/more/tree_cpp2-clang    882.9 ms    385.9 MB
+./bin/huge/tree_cpp2-clang_huge    899.5 ms    385.9 MB
+./bin/huge/tree_ts-clang      779.7 ms    259.0 MB
+./bin/huge/tree_ts-gcc        728.0 ms    258.6 MB
+./bin/huge/tree_ts_nohuge-clang    996.7 ms    259.0 MB
+./bin/huge/tree_ts_nohuge-gcc    882.0 ms    258.6 MB
+
+== sexp (all outputs match Goose)
+./bin/more/sexp_goose        1736.4 ms    372.9 MB
+./bin/more/sexp_goose_clang   1647.6 ms    373.3 MB
+./bin/more/sexp_cpp1-gcc     2413.1 ms    957.4 MB
+./bin/huge/sexp_cpp1-gcc_huge   2275.7 ms    957.6 MB
+./bin/more/sexp_cpp1-clang   1796.3 ms    957.7 MB
+./bin/huge/sexp_cpp1-clang_huge   1896.9 ms    957.8 MB
+./bin/huge/sexp_ts-clang     1458.4 ms    381.7 MB
+./bin/huge/sexp_ts-gcc       1525.3 ms    381.4 MB
+./bin/huge/sexp_ts_nohuge-clang   1788.2 ms    378.9 MB
+./bin/huge/sexp_ts_nohuge-gcc   1729.3 ms    378.6 MB
+
+== records (all outputs match Goose)
+./bin/suite/records_goose-records_var    443.6 ms    144.6 MB
+./bin/suite/records_goose-records_var-clang    545.5 ms    145.0 MB
+./bin/suite/records_cpp2-gcc    801.0 ms    387.2 MB
+./bin/huge/records_cpp2-gcc_huge    703.5 ms    387.3 MB
+./bin/suite/records_cpp2-clang    663.5 ms    387.5 MB
+./bin/huge/records_cpp2-clang_huge    667.0 ms    387.6 MB
+./bin/huge/records_ts-clang    459.4 ms    143.9 MB
+./bin/huge/records_ts-gcc     533.6 ms    143.5 MB
+./bin/huge/records_ts_nohuge-clang    633.2 ms    143.0 MB
+./bin/huge/records_ts_nohuge-gcc    646.6 ms    142.6 MB
+
+== graph (all outputs match Goose)
+./bin/suite/graph_goose-graph   5224.1 ms    156.6 MB
+./bin/suite/graph_goose-graph-clang   4761.1 ms    157.0 MB
+./bin/suite/graph_cpp2-gcc   5015.1 ms    154.0 MB
+./bin/huge/graph_cpp2-gcc_huge   4997.5 ms    154.0 MB
+./bin/suite/graph_cpp2-clang   4431.6 ms    154.4 MB
+./bin/huge/graph_cpp2-clang_huge   4402.8 ms    154.4 MB
+./bin/huge/graph_ts-clang    5364.5 ms    155.3 MB
+./bin/huge/graph_ts-gcc      4967.3 ms    154.9 MB
+./bin/huge/graph_ts_nohuge-clang   5847.8 ms    154.4 MB
+./bin/huge/graph_ts_nohuge-gcc   5476.9 ms    154.0 MB
+
+== words (all outputs match Goose)
+./bin/suite/words_goose-words   1579.5 ms    533.6 MB
+./bin/suite/words_goose-words-clang   1643.5 ms    533.9 MB
+./bin/suite/words_cpp2-gcc   2349.3 ms    666.1 MB
+./bin/huge/words_cpp2-gcc_huge   2297.6 ms    666.1 MB
+./bin/suite/words_cpp2-clang   2122.3 ms    666.5 MB
+./bin/huge/words_cpp2-clang_huge   2129.4 ms    666.5 MB
+./bin/huge/words_ts-clang    1641.6 ms    455.1 MB
+./bin/huge/words_ts-gcc      2274.3 ms    454.7 MB
+./bin/huge/words_ts_nohuge-clang   2157.3 ms    451.9 MB
+./bin/huge/words_ts_nohuge-gcc   2579.0 ms    451.5 MB
+
+== lru (all outputs match Goose)
+./bin/suite/lru_goose-lru    2806.1 ms    129.6 MB
+./bin/suite/lru_goose-lru-clang   2649.3 ms    130.0 MB
+./bin/suite/lru_cpp1-gcc     2994.9 ms    131.2 MB
+./bin/huge/lru_cpp1-gcc_huge   2997.1 ms    131.3 MB
+./bin/suite/lru_cpp1-clang   2738.4 ms    131.4 MB
+./bin/huge/lru_cpp1-clang_huge   2728.3 ms    131.7 MB
+./bin/huge/lru_ts-clang      2842.3 ms    127.9 MB
+./bin/huge/lru_ts-gcc        3067.4 ms    127.5 MB
+./bin/huge/lru_ts_nohuge-clang   3187.4 ms    126.9 MB
+./bin/huge/lru_ts_nohuge-gcc   3348.6 ms    126.5 MB
+
+== scene (all outputs match Goose)
+./bin/suite/scene_goose-scene    843.2 ms    180.0 MB
+./bin/suite/scene_goose-scene-clang    606.4 ms    180.0 MB
+./bin/suite/scene_cpp1-gcc    885.2 ms    243.2 MB
+./bin/huge/scene_cpp1-gcc_huge    864.3 ms    243.1 MB
+./bin/suite/scene_cpp1-clang    637.5 ms    243.4 MB
+./bin/huge/scene_cpp1-clang_huge    643.4 ms    243.3 MB
+./bin/huge/scene_ts-clang     591.7 ms    185.9 MB
+./bin/huge/scene_ts-gcc       838.8 ms    185.5 MB
+./bin/huge/scene_ts_nohuge-clang    756.5 ms    184.0 MB
+./bin/huge/scene_ts_nohuge-gcc    935.7 ms    183.5 MB
+
+CPU: AMD Ryzen 9 6900HX with Radeon Graphics
+
+== twitter, 200 rounds of parse + walk + print (all outputs match)
+./bin/json/cjson-gcc          639.5 ms      4.7 MB
+./bin/json/cjson_hooks-gcc    452.1 ms      5.0 MB
+./bin/json/cjson_link8-gcc    349.8 ms      3.1 MB
+./bin/json/cjson_link8_fast-gcc    254.0 ms      3.6 MB
+./bin/json/cjson_ts-gcc       309.5 ms      3.2 MB
+./bin/json/cjson_ts_fast-gcc    214.5 ms      3.8 MB
+./bin/json/rapidjson-gcc      507.8 ms      4.0 MB
+./bin/json/rapidjson_fast-gcc    272.6 ms      3.6 MB
+./bin/json/rapidjson_insitu-gcc    284.4 ms      3.6 MB
+./bin/json/cjson-clang        648.3 ms      5.1 MB
+./bin/json/cjson_hooks-clang    464.6 ms      5.4 MB
+./bin/json/cjson_link8-clang    334.5 ms      3.4 MB
+./bin/json/cjson_link8_fast-clang    234.0 ms      3.5 MB
+./bin/json/cjson_ts-clang     326.0 ms      3.5 MB
+./bin/json/cjson_ts_fast-clang    211.7 ms      3.6 MB
+./bin/json/rapidjson-clang    506.8 ms      4.2 MB
+./bin/json/rapidjson_fast-clang    348.3 ms      3.9 MB
+./bin/json/rapidjson_insitu-clang    355.9 ms      3.9 MB
+
+== twitter, 200 rounds of parse + walk (all outputs match)
+./bin/json/cjson_hooks_parse-gcc    226.0 ms      3.5 MB
+./bin/json/cjson_link8_fast_parse-gcc    112.4 ms      3.0 MB
+./bin/json/cjson_link8_parse-gcc    157.2 ms      2.6 MB
+./bin/json/cjson_parse-gcc    324.1 ms      3.9 MB
+./bin/json/cjson_ts_fast_parse-gcc     93.9 ms      3.0 MB
+./bin/json/cjson_ts_parse-gcc    133.0 ms      2.6 MB
+./bin/json/rapidjson_fast_parse-gcc    173.8 ms      3.1 MB
+./bin/json/rapidjson_insitu_parse-gcc    167.8 ms      3.1 MB
+./bin/json/rapidjson_parse-gcc    338.8 ms      3.5 MB
+./bin/json/cjson_hooks_parse-clang    222.8 ms      3.8 MB
+./bin/json/cjson_link8_fast_parse-clang    100.6 ms      3.0 MB
+./bin/json/cjson_link8_parse-clang    151.5 ms      2.9 MB
+./bin/json/cjson_parse-clang    334.6 ms      4.2 MB
+./bin/json/cjson_ts_fast_parse-clang     89.1 ms      3.0 MB
+./bin/json/cjson_ts_parse-clang    143.4 ms      2.9 MB
+./bin/json/rapidjson_fast_parse-clang    256.4 ms      3.4 MB
+./bin/json/rapidjson_insitu_parse-clang    246.3 ms      3.4 MB
+./bin/json/rapidjson_parse-clang    334.1 ms      3.7 MB
+
+== citm_catalog, 100 rounds of parse + walk + print (all outputs match)
+./bin/json/cjson-gcc          594.9 ms      7.7 MB
+./bin/json/cjson_hooks-gcc    474.3 ms      7.4 MB
+./bin/json/cjson_link8-gcc    349.1 ms      4.2 MB
+./bin/json/cjson_link8_fast-gcc    217.0 ms      4.6 MB
+./bin/json/cjson_ts-gcc       307.8 ms      4.4 MB
+./bin/json/cjson_ts_fast-gcc    172.1 ms      4.9 MB
+./bin/json/rapidjson-gcc      322.4 ms      6.4 MB
+./bin/json/rapidjson_fast-gcc    246.3 ms      6.3 MB
+./bin/json/rapidjson_insitu-gcc    257.4 ms      6.3 MB
+./bin/json/cjson-clang        603.4 ms      8.0 MB
+./bin/json/cjson_hooks-clang    460.3 ms      7.9 MB
+./bin/json/cjson_link8-clang    319.9 ms      4.5 MB
+./bin/json/cjson_link8_fast-clang    183.5 ms      4.6 MB
+./bin/json/cjson_ts-clang     302.4 ms      4.8 MB
+./bin/json/cjson_ts_fast-clang    161.2 ms      4.9 MB
+./bin/json/rapidjson-clang    317.1 ms      6.6 MB
+./bin/json/rapidjson_fast-clang    284.0 ms      6.6 MB
+./bin/json/rapidjson_insitu-clang    296.0 ms      6.6 MB
+
+== citm_catalog, 100 rounds of parse + walk (all outputs match)
+./bin/json/cjson_hooks_parse-gcc    257.9 ms      6.0 MB
+./bin/json/cjson_link8_fast_parse-gcc    126.5 ms      4.0 MB
+./bin/json/cjson_link8_parse-gcc    202.2 ms      3.6 MB
+./bin/json/cjson_parse-gcc    358.1 ms      6.9 MB
+./bin/json/cjson_ts_fast_parse-gcc    104.3 ms      4.2 MB
+./bin/json/cjson_ts_parse-gcc    170.5 ms      3.9 MB
+./bin/json/rapidjson_fast_parse-gcc    197.7 ms      5.8 MB
+./bin/json/rapidjson_insitu_parse-gcc    204.1 ms      5.8 MB
+./bin/json/rapidjson_parse-gcc    289.4 ms      5.8 MB
+./bin/json/cjson_hooks_parse-clang    255.6 ms      6.2 MB
+./bin/json/cjson_link8_fast_parse-clang    106.6 ms      3.9 MB
+./bin/json/cjson_link8_parse-clang    185.0 ms      3.9 MB
+./bin/json/cjson_parse-clang    371.6 ms      7.1 MB
+./bin/json/cjson_ts_fast_parse-clang     93.9 ms      4.1 MB
+./bin/json/cjson_ts_parse-clang    167.1 ms      4.1 MB
+./bin/json/rapidjson_fast_parse-clang    234.7 ms      6.0 MB
+./bin/json/rapidjson_insitu_parse-clang    240.5 ms      6.1 MB
+./bin/json/rapidjson_parse-clang    280.8 ms      6.1 MB
+
+== canada, 10 rounds of parse + walk + print (all outputs match)
+./bin/json/cjson-gcc          914.7 ms     19.4 MB
+./bin/json/cjson_hooks-gcc    845.3 ms     19.8 MB
+./bin/json/cjson_link8-gcc    797.2 ms      7.1 MB
+./bin/json/cjson_link8_fast-gcc    226.0 ms      7.6 MB
+./bin/json/cjson_ts-gcc       781.5 ms      7.5 MB
+./bin/json/cjson_ts_fast-gcc    216.9 ms      8.1 MB
+./bin/json/rapidjson-gcc      186.7 ms     11.0 MB
+./bin/json/rapidjson_fast-gcc    137.2 ms     11.0 MB
+./bin/json/rapidjson_insitu-gcc    180.0 ms     11.1 MB
+./bin/json/cjson-clang        920.5 ms     19.8 MB
+./bin/json/cjson_hooks-clang    843.8 ms     20.1 MB
+./bin/json/cjson_link8-clang    789.9 ms      7.4 MB
+./bin/json/cjson_link8_fast-clang    209.0 ms      7.5 MB
+./bin/json/cjson_ts-clang     770.7 ms      7.9 MB
+./bin/json/cjson_ts_fast-clang    199.9 ms      8.0 MB
+./bin/json/rapidjson-clang    190.7 ms     11.3 MB
+./bin/json/rapidjson_fast-clang    139.6 ms     11.2 MB
+./bin/json/rapidjson_insitu-clang    186.9 ms     11.3 MB
+
+== canada, 10 rounds of parse + walk (all outputs match)
+./bin/json/cjson_hooks_parse-gcc    171.6 ms     13.9 MB
+./bin/json/cjson_link8_fast_parse-gcc     60.2 ms      5.4 MB
+./bin/json/cjson_link8_parse-gcc    139.9 ms      4.9 MB
+./bin/json/cjson_parse-gcc    209.9 ms     16.5 MB
+./bin/json/cjson_ts_fast_parse-gcc     51.5 ms      6.0 MB
+./bin/json/cjson_ts_parse-gcc    132.9 ms      5.6 MB
+./bin/json/rapidjson_fast_parse-gcc     63.3 ms      8.7 MB
+./bin/json/rapidjson_insitu_parse-gcc    106.7 ms      8.6 MB
+./bin/json/rapidjson_parse-gcc    113.8 ms      8.7 MB
+./bin/json/cjson_hooks_parse-clang    180.0 ms     14.1 MB
+./bin/json/cjson_link8_fast_parse-clang     51.5 ms      5.4 MB
+./bin/json/cjson_link8_parse-clang    137.5 ms      5.2 MB
+./bin/json/cjson_parse-clang    228.3 ms     16.8 MB
+./bin/json/cjson_ts_fast_parse-clang     46.5 ms      6.0 MB
+./bin/json/cjson_ts_parse-clang    136.8 ms      5.9 MB
+./bin/json/rapidjson_fast_parse-clang     65.4 ms      8.9 MB
+./bin/json/rapidjson_insitu_parse-clang    109.3 ms      8.9 MB
+./bin/json/rapidjson_parse-clang    117.4 ms      8.9 MB

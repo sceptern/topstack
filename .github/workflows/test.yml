@@ -13,5 +13,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Compiler version
         run: g++ --version
+      - name: Install liburing
+        run: sudo apt-get install -y liburing-dev
       - name: Run tests
         run: ./test.sh

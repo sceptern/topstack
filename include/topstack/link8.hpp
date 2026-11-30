@@ -61,7 +61,7 @@ private:
     TOPSTACK_SLOW_PATH void set_far(T* target) {
         std::uintptr_t self = reinterpret_cast<std::uintptr_t>(this);
         std::uintptr_t block = os::block_of(this);
-        if (os::block_of(target) != block || self - block >= relay::max_data) {
+        if (os::block_of(target) != block || self - block >= relay::span) {
             rule_violation("a Link8 and its target must be on the same topstack stack (a link in "
                            "a local variable or temporary is on the native stack). Make the node "
                            "with make, on the stack its targets are on.");

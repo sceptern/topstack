@@ -11,12 +11,21 @@ target_include_directories(topstack INTERFACE
     $<INSTALL_INTERFACE:include>)
 target_compile_features(topstack INTERFACE cxx_std_20)
 
+# Prefaulting (Linux, needs liburing): a kernel worker populates new stack memory
+# ahead of use. See "Prefaulting" in the README.
+option(TOPSTACK_PREFAULT "Prefault stack memory ahead of use through io_uring (Linux)" OFF)
+if(TOPSTACK_PREFAULT)
+    find_library(TOPSTACK_URING_LIB uring REQUIRED)
+    target_compile_definitions(topstack INTERFACE TOPSTACK_PREFAULT)
+    target_link_libraries(topstack INTERFACE ${TOPSTACK_URING_LIB})
+endif()
+
 # The tests are built only when topstack is the top-level project (or when asked).
 option(TOPSTACK_BUILD_TESTS "Build topstack's tests" ${PROJECT_IS_TOP_LEVEL})
 if(TOPSTACK_BUILD_TESTS)
     enable_testing()
     find_package(Threads REQUIRED)
-    foreach(t stack_test grow_buf_test stack_set_test ref_test ref16_test link8_test pmr_test records_test fail_test plain_only global_buf)
+    foreach(t stack_test grow_buf_test stack_set_test ref_test ref16_test link8_test pmr_test records_test fail_test prefault_test color_test plain_only global_buf)
         add_executable(${t} tests/${t}.cpp)
         target_link_libraries(${t} PRIVATE topstack Threads::Threads)
         if(NOT MSVC)

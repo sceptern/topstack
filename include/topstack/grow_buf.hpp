@@ -141,7 +141,7 @@ private:
     void acquire() {
         stack_->grower_ = &state_;
         stack_->lim_ = nullptr;
-        state_.cap = stack_->base_ + stack_->committed_;
+        state_.cap = stack_->base_ + stack_->usable();
     }
 
     TOPSTACK_SLOW_PATH bool make_room(char* next) {
@@ -166,10 +166,10 @@ private:
             }
         }
         std::size_t need = static_cast<std::size_t>(next - s.base_);
-        if (need > s.limit_ || !s.commit_through(need)) {
+        if (need > s.limit_ || !s.advance(need)) {
             return false;                         // out of reserved space, or the OS refused
         }
-        state_.cap = s.base_ + s.committed_;
+        state_.cap = s.base_ + s.usable();
         return true;
     }
     void release() {

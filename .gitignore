@@ -9,3 +9,4 @@ compile_commands.json
 __pycache__/
 bin/
 bench/json/data/
+tools/topstack-scopes/compile_flags.txt

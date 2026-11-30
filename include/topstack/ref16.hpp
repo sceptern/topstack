@@ -79,7 +79,7 @@ class BasicRef16 {
         TOPSTACK_SLOW_PATH void set_far(T* target) {
             std::uintptr_t self = reinterpret_cast<std::uintptr_t>(this);
             std::uintptr_t block = os::block_of(this);
-            if (os::block_of(target) != block || self - block >= relay::max_data) {
+            if (os::block_of(target) != block || self - block >= relay::span) {
                 rule_violation("a Ref16 or OptRef16 and its target must be on the same topstack stack (a link "
                                "in a local variable or temporary is on the native stack). Keep "
                                "linked objects on one stack, and build them in place.");

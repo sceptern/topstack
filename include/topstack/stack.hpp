@@ -3,13 +3,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <cassert>
 #include <bit>
 #include <vector>
-#include <new>
 #include <type_traits>
 #include <utility>
 
@@ -20,6 +20,10 @@
 #else
 #  include <sys/mman.h>
 #  include <unistd.h>
+#endif
+#if defined(TOPSTACK_PREFAULT) && defined(__linux__)
+#  include <cerrno>
+#  include <liburing.h>
 #endif
 
 #if defined(_MSC_VER)
@@ -98,7 +102,96 @@ inline void advise_huge(void* p, std::size_t bytes, bool on) {
 #endif
 }
 
-// Return physical pages to the OS and make the range inaccessible again.
+#if defined(TOPSTACK_PREFAULT) && defined(__linux__)
+// Prefaulting (opt-in, Linux, link with -luring). The first write to each new 4 KB
+// page stops the program while the kernel zeroes and maps it. With TOPSTACK_PREFAULT,
+// a stack that has grown past prefault_from asks the kernel, through io_uring, to do
+// that for a window ahead of its top on a kernel worker thread, while the program
+// goes on. Only where pages are 4 KB: with huge pages there are 512 times fewer
+// faults, and prefaulting would only use more memory.
+#  ifndef MADV_POPULATE_WRITE
+#    define MADV_POPULATE_WRITE 23
+#  endif
+#  ifndef TOPSTACK_PREFAULT_WINDOW
+#    define TOPSTACK_PREFAULT_WINDOW (std::size_t(8) << 20)
+#  endif
+inline constexpr std::size_t prefault_from = std::size_t(1) << 20;
+
+inline std::size_t prefault_window(std::size_t top) {
+    return std::clamp(top / 8, prefault_from, std::size_t(TOPSTACK_PREFAULT_WINDOW));
+}
+
+// Whether stacks use 4 KB pages: built without huge pages, or the system has
+// transparent huge pages switched off.
+inline bool small_pages() {
+#  ifdef TOPSTACK_NO_HUGE_PAGES
+    return true;
+#  else
+    static const bool never = [] {
+        std::FILE* f = std::fopen("/sys/kernel/mm/transparent_hugepage/enabled", "r");
+        if (!f) return true;
+        char line[128] = {};
+        bool off = std::fgets(line, sizeof line, f) && std::strstr(line, "[never]");
+        std::fclose(f);
+        return off;
+    }();
+    return never;
+#  endif
+}
+
+
+class Prefaulter {
+public:
+    static Prefaulter* of_this_thread() {
+        if (gone()) return nullptr;
+        static thread_local Prefaulter p;
+        return p.ok_ ? &p : nullptr;
+    }
+    static void drain_this_thread() {
+        if (Prefaulter* p = made()) p->reap(true);
+    }
+    void populate(void* p, std::size_t bytes) {
+        reap(false);
+        if (inflight_ >= 32) reap(true);
+        io_uring_sqe* s = io_uring_get_sqe(&ring_);
+        if (!s) return;
+        io_uring_prep_madvise(s, p, bytes, MADV_POPULATE_WRITE);
+        if (io_uring_submit(&ring_) == 1) ++inflight_;
+    }
+
+private:
+    io_uring ring_;
+    unsigned inflight_ = 0;
+    bool ok_ = false;
+
+    Prefaulter() {
+        ok_ = io_uring_queue_init(64, &ring_, 0) == 0;
+        if (ok_) made() = this;
+    }
+    ~Prefaulter() {
+        if (ok_) {
+            reap(true);
+            io_uring_queue_exit(&ring_);
+        }
+        made() = nullptr;
+        gone() = true;
+    }
+    static Prefaulter*& made() { static thread_local Prefaulter* p = nullptr; return p; }
+    static bool& gone() { static thread_local bool g = false; return g; }
+
+    void reap(bool block) {
+        while (inflight_) {
+            io_uring_cqe* c;
+            int r = block ? io_uring_wait_cqe(&ring_, &c) : io_uring_peek_cqe(&ring_, &c);
+            if (r == -EINTR) continue;
+            if (r != 0) return;
+            io_uring_cqe_seen(&ring_, c);
+            --inflight_;
+        }
+    }
+};
+#endif
+
 inline void decommit(void* p, std::size_t bytes) {
 #if defined(_WIN32)
     VirtualFree(p, bytes, MEM_DECOMMIT);
@@ -122,7 +215,9 @@ inline void release_block(void* p) {
 namespace relay {
     inline constexpr std::size_t max_data    = std::size_t(2) << 30;
     inline constexpr unsigned    region_bits = 16;
-    inline constexpr std::size_t regions     = max_data >> region_bits;
+    inline constexpr std::size_t max_color   = std::size_t(1) << 20;
+    inline constexpr std::size_t span        = max_data + max_color;
+    inline constexpr std::size_t regions     = span >> region_bits;
     inline constexpr std::size_t slots       = 32768;
     inline constexpr std::size_t dense_slots = 32;
 
@@ -134,8 +229,9 @@ namespace relay {
 
     inline constexpr std::size_t counts_at = std::size_t(4) << 30;
     inline constexpr std::size_t owner_at  = counts_at - (std::size_t(64) << 10);
-    inline constexpr std::size_t dense_at  = counts_at + regions * sizeof(std::uint32_t);
-    inline constexpr std::size_t big_at    = dense_at + regions * dense_slots * sizeof(Entry);
+    inline constexpr std::size_t align64k(std::size_t n) { return (n + 0xFFFF) & ~std::size_t(0xFFFF); }
+    inline constexpr std::size_t dense_at  = align64k(counts_at + regions * sizeof(std::uint32_t));
+    inline constexpr std::size_t big_at    = align64k(dense_at + regions * dense_slots * sizeof(Entry));
     inline constexpr std::size_t big_bytes = slots * sizeof(Entry);
     static_assert(big_at + regions * big_bytes <= os::block_size);
 
@@ -154,11 +250,11 @@ namespace relay {
     inline bool commit_big(std::uintptr_t block, std::size_t region) {
         return os::commit(reinterpret_cast<void*>(block + big_at + region * big_bytes), big_bytes);
     }
-    inline void freed(char* base, std::size_t new_top, std::size_t old_top) {
+    inline void freed(std::uintptr_t block, std::size_t new_top, std::size_t old_top) {
         if (old_top <= new_top) return;
         std::size_t first = (new_top + (std::size_t(1) << region_bits) - 1) >> region_bits;
         std::size_t last  = (old_top - 1) >> region_bits;
-        std::uint32_t* c = counts(reinterpret_cast<std::uintptr_t>(base));
+        std::uint32_t* c = counts(block);
         for (std::size_t r = first; r <= last; ++r) {
             c[r] = 0;
         }
@@ -238,6 +334,10 @@ class Stack {
         std::size_t committed_;
         std::size_t limit_;
         std::size_t commit_step_;
+#if defined(TOPSTACK_PREFAULT) && defined(__linux__)
+        std::size_t soft_ = SIZE_MAX;
+        std::size_t pf_end_ = 0;
+#endif
         static constexpr std::size_t max_commit_jump = std::size_t(64) << 20;
         std::vector<Note> notes_;
     public:
@@ -318,10 +418,50 @@ class Stack {
                 cur_ = grower_->end;
                 grower_->cap = grower_->end;
                 grower_ = nullptr;
-                lim_ = base_ + committed_;
+                lim_ = base_ + usable();
             }
         }
-        // Commit memory so that offsets up to `end` are usable. end <= limit_.
+        std::size_t usable() const {
+            #if defined(TOPSTACK_PREFAULT) && defined(__linux__)
+                return std::min(committed_, soft_);
+            #else
+                return committed_;
+            #endif
+        }
+
+        bool advance(std::size_t end) {
+            if (end > committed_ && !commit_through(end)) {
+                return false;
+            }
+            #if defined(TOPSTACK_PREFAULT) && defined(__linux__)
+            if (end > soft_) {
+                prefault_ahead(end);
+            }
+            #endif
+            return true;
+        }
+        #if defined(TOPSTACK_PREFAULT) && defined(__linux__)
+        void prefault_ahead(std::size_t end) {
+            std::size_t w = os::prefault_window(end);
+            std::size_t page = std::size_t(4) << 10;
+            std::size_t want = std::min((end + w + page - 1) / page * page, limit_);
+            if (want > committed_ && !commit_through(want)) {
+                want = committed_;
+            }
+            std::size_t from = std::max(pf_end_, (end + page - 1) / page * page);
+            if (want > from) {
+                if (os::Prefaulter* p = os::Prefaulter::of_this_thread()) {
+                    p->populate(base_ + from, want - from);
+                }
+            }
+            pf_end_ = std::max(pf_end_, want);
+            soft_ = end + w / 2;
+            if (!grower_) {
+                lim_ = base_ + usable();
+            }
+        }
+        #endif
+
         bool commit_through(std::size_t end) {
             std::size_t grow = std::min(std::max(committed_, commit_step_), max_commit_jump);
             std::size_t want = std::max(end, committed_ + grow);
@@ -336,7 +476,7 @@ class Stack {
             }
             committed_ = new_committed;
             if (!grower_) {
-                lim_ = base_ + committed_;
+                lim_ = base_ + usable();
             }
             return true;
         }
@@ -354,7 +494,7 @@ class Stack {
                 return {nullptr, AllocError::OutOfReserve};
             }
             std::size_t end = start + bytes;
-            if (end > committed_ && !commit_through(end)) {
+            if (end > usable() && !advance(end)) {
                 return {nullptr, AllocError::CommitFailed};
             }
             set_top(end);
@@ -366,9 +506,6 @@ class Stack {
         };
         GrowState* grower_ = nullptr;
 };
-// TOPSTACK_NO_FAIL turns off fail()/catch_from (fail.hpp) and the bookkeeping they need:
-// Scope and GrowBuf are then 32 bytes smaller. Define it for the whole program (on the
-// compiler's command line), not in some files only.
 #if defined(_MSC_VER) && !defined(__clang__)
 #  define TOPSTACK_NO_UNIQUE_ADDRESS [[msvc::no_unique_address]]
 #else
@@ -474,12 +611,16 @@ CreateResult Stack::create(std::size_t size, std::size_t step) {
         return {nullptr, CreateError::ReserveFailed};
     }
     os::advise_huge(base_address, os::block_size, false);
+    static std::atomic<unsigned> stacks_made{0};
+    unsigned n = stacks_made.fetch_add(1, std::memory_order_relaxed);
+    std::size_t color = ((n * 0x9E3779B1u) >> 24) % (relay::max_color / page) * page;
+    char* data = base_address + color;
 #ifndef TOPSTACK_NO_HUGE_PAGES
     if (size > os::huge_from) {
-        os::advise_huge(base_address + os::huge_from, size - os::huge_from, true);
+        os::advise_huge(data + os::huge_from, size - os::huge_from, true);
     }
 #endif
-    std::unique_ptr<Stack> stack(new Stack(base_address, size, step));
+    std::unique_ptr<Stack> stack(new Stack(data, size, step));
     relay::owner(reinterpret_cast<std::uintptr_t>(base_address)) = stack.get();
     return {std::move(stack), CreateError::Ok};
 }
@@ -495,11 +636,21 @@ Stack::Stack(char* base, std::size_t reserved, std::size_t step)
 
     assert(base_ != nullptr);
     assert(reserved > 0);
+#if defined(TOPSTACK_PREFAULT) && defined(__linux__)
+    if (os::small_pages()) {
+        soft_ = os::prefault_from;
+    }
+#endif
 }
 
 Stack::~Stack() {
     rewind({0, 0, this});
-    os::release_block(base_);
+#if defined(TOPSTACK_PREFAULT) && defined(__linux__)
+    if (pf_end_) {
+        os::Prefaulter::drain_this_thread();
+    }
+#endif
+    os::release_block(reinterpret_cast<void*>(os::block_of(base_)));
 }
 
 inline AllocResult Stack::try_alloc(std::size_t bytes, std::size_t align) {
@@ -544,7 +695,8 @@ void Stack::rewind(Mark m) {
     #ifndef NDEBUG
         std::memset(base_ + m.top_, 0xDD, t - m.top_);
     #endif
-    relay::freed(base_, m.top_, t);
+    std::size_t color = static_cast<std::size_t>(base_ - reinterpret_cast<char*>(os::block_of(base_)));
+    relay::freed(os::block_of(base_), color + m.top_, color + t);
     set_top(m.top_);
 }
 

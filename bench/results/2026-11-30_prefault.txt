@@ -1,0 +1,24 @@
+TOPSTACK_PREFAULT, huge pages off, Mon Nov 30 20:33:33 MST 2026
+io_uring available, pages 4 KB
+CPU: AMD Ryzen 9 6900HX with Radeon Graphics, 16 threads; kernel 6.6.87.2-microsoft-standard-WSL2
+
+benchmark   time off   time on  ratio     MB off    MB on  ratio
+bintrees      343.5ms    341.1ms  0.993       5.5M     6.5M  1.182
+push          526.9ms    271.8ms  0.516     497.4M   504.8M  1.015
+tree          817.6ms    678.8ms  0.830     201.5M   208.2M  1.033
+interp         85.4ms     80.7ms  0.945      13.2M    14.5M  1.098
+sexp         1599.4ms   1382.4ms  0.864     322.8M   334.2M  1.035
+sum           824.6ms    536.4ms  0.650     489.8M   496.2M  1.013
+strlist       482.9ms    356.4ms  0.738     192.1M   207.1M  1.078
+records       527.0ms    445.0ms  0.844     142.6M   148.4M  1.041
+graph        5403.5ms   5427.8ms  1.004     154.0M   161.4M  1.048
+words        1935.8ms   1738.4ms  0.898     451.5M   472.0M  1.045
+particles    1703.2ms   1714.1ms  1.006      93.0M   100.4M  1.080
+lru          3136.8ms   3017.3ms  0.962     126.5M   138.8M  1.097
+scene         684.4ms    614.9ms  0.898     183.5M   188.2M  1.026
+calc          629.7ms    634.4ms  1.007       1.6M     1.8M  1.125
+respond       625.9ms    630.8ms  1.008       1.6M     1.8M  1.125
+blur          520.9ms    449.8ms  0.864     129.5M   142.9M  1.103
+
+geometric mean, on / off: time 0.864, memory 1.071
+(time: topstack's fastest version, best of GCC and Clang; memory: its smallest)

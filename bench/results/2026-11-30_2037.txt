@@ -1,0 +1,81 @@
+topstack comparison, Mon Nov 30 20:37:22 MST 2026
+machine: Linux 6.6.87.2-microsoft-standard-WSL2, 16 cores
+compilers: g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; Ubuntu clang version 18.1.3 (1ubuntu1)
+scripts: bumpalo protobuf
+
+all outputs match Goose
+
+== bintrees, depth 19
+./bin/cmp/bt_goose            252.3 ms     25.5 MB
+./bin/cmp/bt_goose_clang      307.6 ms     25.9 MB
+./bin/cmp/bt_goose_varint     429.3 ms      8.4 MB
+./bin/cmp/bt_goose_varint_clang    504.6 ms      8.4 MB
+./bin/cmp/bt_ts_ref_gcc       386.7 ms     17.4 MB
+./bin/cmp/bt_ts_ref_clang     357.1 ms     17.9 MB
+./bin/cmp/bt_ts_ref16_gcc     434.1 ms      9.5 MB
+./bin/cmp/bt_ts_ref16_clang    388.5 ms      9.9 MB
+./bin/cmp/bt_ts_link8_gcc     446.2 ms      8.4 MB
+./bin/cmp/bt_ts_link8_clang    490.2 ms      8.4 MB
+./bin/cmp/bt_ts_ptr_gcc       425.9 ms     33.4 MB
+./bin/cmp/bt_ts_ptr_clang     397.8 ms     33.9 MB
+./bin/cmp/bt_rust_arena       437.9 ms     25.9 MB
+./bin/bump/bintrees_bumpalo    435.2 ms     33.8 MB
+
+== tree, depth 24
+./bin/more/tree_goose        1063.1 ms    385.5 MB
+./bin/more/tree_goose_clang   1303.8 ms    385.9 MB
+./bin/more/tree_goose_varint   1310.7 ms    195.6 MB
+./bin/more/tree_goose_varint_clang   1626.1 ms    196.0 MB
+./bin/more/tree_ts-gcc       1168.5 ms    385.6 MB
+./bin/more/tree_ts-clang     1120.8 ms    386.0 MB
+./bin/more/tree_ts16-gcc      825.2 ms    258.6 MB
+./bin/more/tree_ts16-clang    877.9 ms    259.0 MB
+./bin/more/tree_ts8-gcc      1235.4 ms    201.4 MB
+./bin/more/tree_ts8-clang    1096.3 ms    201.9 MB
+./bin/more/tree_rust_arena   1440.5 ms    385.8 MB
+./bin/bump/tree_bumpalo      2213.5 ms    769.8 MB
+
+== interp, depth 24
+./bin/more/interp_goose        99.0 ms     21.8 MB
+./bin/more/interp_goose_clang    110.6 ms     22.1 MB
+./bin/more/interp_goose_varint     96.8 ms     13.0 MB
+./bin/more/interp_goose_varint_clang    117.6 ms     13.4 MB
+./bin/more/interp_ts-gcc       99.5 ms     21.6 MB
+./bin/more/interp_ts-clang     97.1 ms     22.0 MB
+./bin/more/interp_ts16-gcc     92.1 ms     15.8 MB
+./bin/more/interp_ts16-clang     92.4 ms     16.1 MB
+./bin/more/interp_ts8-gcc      84.8 ms     13.2 MB
+./bin/more/interp_ts8-clang     90.9 ms     13.6 MB
+./bin/more/interp_rust_arena    206.6 ms     37.2 MB
+./bin/bump/interp_bumpalo     262.9 ms     72.8 MB
+
+== sexp, N = 300000
+./bin/more/sexp_goose        1814.4 ms    370.0 MB
+./bin/more/sexp_goose_clang   1845.7 ms    370.2 MB
+./bin/more/sexp_goose_varint   1806.5 ms    287.5 MB
+./bin/more/sexp_goose_varint_clang   1935.5 ms    287.9 MB
+./bin/more/sexp_ts-gcc       1711.5 ms    378.5 MB
+./bin/more/sexp_ts-clang     1795.4 ms    378.9 MB
+./bin/more/sexp_ts16-gcc     1761.2 ms    322.8 MB
+./bin/more/sexp_ts16-clang   1581.0 ms    323.0 MB
+./bin/more/sexp_rust_arena   2105.3 ms    662.6 MB
+./bin/bump/sexp_bumpalo      2089.4 ms    837.9 MB
+
+all outputs match Goose
+
+== bintrees, depth 19: protobuf Arena (0 per tree, 1 Reset, 2 reused buffer)
+./bin/cmp/bt_goose            263.0 ms     25.5 MB
+./bin/cmp/bt_goose_clang      316.4 ms     25.9 MB
+./bin/cmp/bt_ts_ref_gcc       396.7 ms     17.4 MB
+./bin/cmp/bt_ts_ref_clang     367.1 ms     17.9 MB
+./bin/cmp/bt_ts_ptr_gcc       435.2 ms     33.4 MB
+./bin/cmp/bt_ts_ptr_clang     412.0 ms     33.9 MB
+./bin/cmp/bt_pmr_gcc          445.4 ms     33.5 MB
+./bin/cmp/bt_pmr_reuse_gcc    405.9 ms     49.8 MB
+./bin/cmp/bt_llvm_gcc         952.1 ms     33.8 MB
+./bin/cmp/bt_protobuf0_gcc   2058.7 ms     34.0 MB
+./bin/cmp/bt_protobuf1_gcc   2062.6 ms     34.1 MB
+./bin/cmp/bt_protobuf2_gcc    617.0 ms     50.2 MB
+./bin/cmp/bt_protobuf0_clang   1926.8 ms     34.4 MB
+./bin/cmp/bt_protobuf1_clang   1916.1 ms     34.4 MB
+./bin/cmp/bt_protobuf2_clang    716.6 ms     50.6 MB

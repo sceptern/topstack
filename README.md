@@ -159,6 +159,8 @@ auto [p, e] = stack->try_make<std::string>("hello");    // try_: returns the err
 - `free_top(p, bytes)` frees an allocation if it is the newest thing on the stack (it
   ends at the top), and returns whether it did. Memory freed in reverse order of
   allocation, like temporaries, can be given back early this way.
+- On Linux, building with `TOPSTACK_PREFAULT` has the kernel get new memory ready ahead
+  of the top on another core; see [Prefaulting](#prefaulting).
 
 ### `Scope`: free everything made since it opened
 
@@ -454,9 +456,10 @@ topstack is header-only: add `include/` to your include path. It needs C++20.
 ```
 
 builds each test twice, once normally and once with AddressSanitizer and
-UndefinedBehaviorSanitizer, builds three of them again with `TOPSTACK_NO_FAIL`, then
-builds two small programs that check plain-stack-only use and a GrowBuf in a global
-variable, and runs them all, stopping at the first failure:
+UndefinedBehaviorSanitizer, builds three of them again with `TOPSTACK_NO_FAIL` and,
+where liburing is installed, four with `TOPSTACK_PREFAULT` (normally and with the
+sanitizers), then builds two small programs that check plain-stack-only use and a
+GrowBuf in a global variable, and runs them all, stopping at the first failure:
 
 ```
 tests/stack_test.cpp       Stack, alloc, marks, Scope, make, cleanups
@@ -468,12 +471,16 @@ tests/link8_test.cpp       Link8: near links, anchors, freeing, the rules
 tests/pmr_test.cpp         StackResource with the standard pmr containers
 tests/records_test.cpp     RecordBuf: layout, Text and Array, open, edit, mark and truncate
 tests/fail_test.cpp        fail and catch_from: depths, freeing, nesting, the rules
+tests/prefault_test.cpp    TOPSTACK_PREFAULT: contents while the kernel populates ahead
+tests/color_test.cpp       stack coloring: offsets, and Ref16 relays at a stack's far end
 tests/plain_only.cpp       Scope() and make() with only stack.hpp included
 tests/global_buf.cpp       a GrowBuf in a global variable exits cleanly
 ```
 
 The tests that check that rule violations stop the program use `fork`, so they are
-POSIX-only. GitHub Actions runs `./test.sh` on every push.
+POSIX-only. GitHub Actions runs `./test.sh` on every push. With CMake,
+`-DTOPSTACK_PREFAULT=ON` turns on [prefaulting](#prefaulting) for everything that links
+`topstack::topstack`.
 
 ## Finding where Scopes go: topstack-scopes
 
@@ -537,8 +544,9 @@ is named `scope`; a function that already has a `scope` needs it renamed.
 
 ## Performance
 
-All numbers are from one machine and one run: WSL2 (Linux 6.6) on a 16-core x86-64 PC,
-GCC 13.3 and Clang 18.1, `-O2` (`bench/results/2026-11-28_1230.txt`). Each program ran
+All numbers are from one machine and one run: WSL2 (Linux 6.6) on a 16-core AMD Ryzen 9
+6900HX, GCC 13.3 and Clang 18.1, `-O2` (`bench/results/2026-11-30_1813.txt`; the
+bumpalo and protobuf rows from `2026-11-30_2037.txt`, run right after). Each program ran
 7 times; the first 2 runs are warm-ups and the tables show the fastest of the rest.
 Memory is peak resident memory. Every program printed exactly what Goose's own version
 prints.
@@ -568,45 +576,48 @@ topstack wins.
 
 | Benchmark | vs Goose | vs expert C++ | vs Rust |
 |---|---|---|---|
-| bintrees | 0.72x / 1.00x | 1.12x / **4.05x** | 1.23x / **3.12x** |
-| push | 1.02x / 1.00x | 1.03x / 1.00x | 1.07x / 1.00x |
-| tree | **1.42x** / 0.97x | **1.40x / 1.91x** | **1.67x / 1.91x** |
-| interp | 1.11x / 0.98x | **2.06x / 3.74x** | **2.20x / 2.82x** |
-| sexp | 1.12x / 0.89x | **1.75x / 2.96x** | **1.33x / 2.05x** |
-| sum | 0.98x / 1.00x | 0.99x / 1.00x | 1.13x / 1.00x |
-| strlist | 1.02x / 1.12x | 1.20x / 1.00x | 1.12x / 1.14x |
-| records | 0.96x / 1.00x | **2.08x / 2.70x** | **2.38x / 4.29x** |
-| graph | 0.26x / 1.00x | 0.27x / 1.00x | 0.31x / 1.00x |
-| words | 0.94x / 0.92x | **1.51x** / 1.11x | **1.42x / 1.22x** |
-| particles | 1.00x / 1.00x | 0.78x / 1.00x | 0.99x / 1.00x |
-| lru | 0.93x / 1.00x | 0.99x / 1.02x | 1.01x / 1.00x |
-| scene | 1.02x / 0.98x | **1.31x / 1.32x** | 1.00x / 1.00x |
-| calc | 0.97x / 1.00x | 1.02x / 1.00x | 0.91x / 1.00x |
-| respond | 0.80x / 1.00x | 1.03x / 1.00x | **1.20x** / 1.00x |
-| blur | 0.66x / 1.00x | 0.80x / 1.00x | 0.70x / 1.00x |
-| **geometric mean** | **0.89x / 0.99x** | **1.11x / 1.44x** | **1.12x / 1.40x** |
+| bintrees | 0.71x / 1.00x | 1.11x / **4.04x** | **1.23x / 3.12x** |
+| push | 0.97x / 1.00x | 1.02x / 1.00x | 1.05x / 1.00x |
+| tree | **1.38x** / 0.97x | **1.41x / 1.91x** | **1.60x / 1.91x** |
+| interp | 1.14x / 0.98x | **2.01x / 3.74x** | **2.22x / 2.82x** |
+| sexp | 1.08x / 0.89x | **1.77x / 2.96x** | **1.36x / 2.05x** |
+| sum | 0.94x / 1.00x | 0.93x / 1.00x | 0.96x / 1.00x |
+| strlist | 1.03x / 1.12x | **1.22x** / 1.00x | 1.13x / 1.14x |
+| records | 0.98x / 1.00x | **2.11x / 2.70x** | **2.38x / 4.29x** |
+| graph | 0.21x / 1.00x | 0.25x / 1.00x | 0.28x / 1.00x |
+| words | 0.92x / 0.92x | **1.46x** / 1.11x | **1.44x / 1.22x** |
+| particles | 0.96x / 1.00x | 0.78x / 1.00x | 0.98x / 1.00x |
+| lru | 0.95x / 1.00x | 1.00x / 1.02x | 1.01x / 1.00x |
+| scene | 1.00x / 0.98x | **1.27x / 1.32x** | 0.98x / 1.00x |
+| calc | 0.96x / 1.00x | 1.01x / 1.00x | 0.90x / 1.00x |
+| respond | 0.80x / 1.00x | 1.01x / 1.00x | **1.20x** / 1.00x |
+| blur | 0.81x / 1.00x | 1.01x / 1.00x | 0.87x / 1.00x |
+| **geometric mean** | **0.88x / 0.99x** | **1.11x / 1.44x** | **1.12x / 1.40x** |
 
 What it shows:
 
 - **Against Goose, Goose is ahead overall** when each side brings its best: topstack
-  runs at 0.89x Goose's speed with the same memory. Most of the gap is in three places:
-  - **Designs topstack has no port of:** Goose's CSR graph (almost 4x faster than the
-    linked graph that topstack, like Goose's main version, builds), its streaming
+  runs at 0.88x Goose's speed with the same memory. Most of the gap is in three places:
+  - **Designs topstack has no port of:** Goose's CSR graph (more than 4x faster than
+    the linked graph that topstack, like Goose's main version, builds), its streaming
     respond, and its dictionary for words. Comparing only the same data structures,
     topstack is within 2% of Goose's speed (**0.98x**) with 1.01x its memory.
-  - **bintrees** (0.72x): how the allocation compiles inside the recursion, below.
-  - **blur** (0.66x): Goose's loop, built with Clang, beats topstack's. topstack's
-    version uses the same loop as the expert C++ one and is still 24% slower than it
-    on this machine (on another machine the two were even), so this is under
-    investigation.
+  - **bintrees** (0.71x): how the allocation compiles inside the recursion, below.
+  - **blur** (0.81x): Goose's loop, built with Clang, is faster than the same loop in
+    C++ and Rust too. topstack's version uses the expert C++ loop and now runs even
+    with it (1.01x); it used to be 24% slower, because its two images sat on two stacks
+    whose addresses lined up. See [Stack coloring](#stack-coloring).
 - **Memory against Goose is even.** With its smallest links, Goose matches topstack's
   1-byte `Link8` (bintrees 8.3 MB each, tree 196 against 202 MB, interp 13.0 against
   13.2 MB) and is smaller on sexp (288 against 323 MB). topstack is faster at the same
-  memory on tree (1110 against 1419 ms) and interp (90 against 100 ms).
+  memory on tree (1230 against 1446 ms) and interp (90 against 102 ms).
 - **Against expert C++ and Rust: about 1.1x faster with 1.4x less memory**, and up to
   2.4x faster (records against Rust) and 4.3x less memory (records against Rust).
   topstack loses where they use a different design (CSR graph; structure-of-arrays
-  particles) and on blur.
+  particles), and by a few percent on sum, calc and, against Rust, blur.
+- **With [prefaulting](#prefaulting)** (opt-in, Linux), topstack is 14% faster on these
+  benchmarks for 7% more memory: about 1.02x Goose's speed overall and 1.13x on the
+  same data structures.
 - **Against other C++ arenas** (BDE, Folly, Boost, `std::pmr`, LLVM, protobuf,
   mimalloc's heaps), on tree-shaped data: topstack is 1.1 to 1.7x faster on five of six
   benchmarks and 6% faster on the sixth (calc), with 1.2 to 3.7x less memory (6x with
@@ -621,26 +632,44 @@ Each cell: time, peak memory, and which version. **Bold** marks the best in a ro
 
 | Benchmark | Goose | topstack | Expert C++ | Rust |
 |---|---|---|---|---|
-| **bintrees**, depth 19 | **266 ms**, 25.5 MB; `&<varint>`: 448 ms, **8.3 MB** | 370 ms, 17.9 MB (`OptRef`); 462 ms, **8.3 MB** (`OptLink8`) | 413 ms, 33.6 MB (vector arena) | 456 ms, 25.9 MB (Vec arena) |
-| **push**, 64M items | 549 ms, 498 MB | **539 ms**, 497 MB | 554 ms, 498 MB (vector + exact reserve) | 579 ms, 498 MB (Vec + reserve) |
-| **tree**, depth 24 | 1236 ms, 386 MB; `&<varint>`: 1419 ms, **196 MB** | **872 ms**, 259 MB (`OptRef16`); 1110 ms, 202 MB (`OptLink8`) | 1223 ms, 386 MB (vector arena) | 1456 ms, 386 MB (Vec arena) |
-| **interp**, depth 24 | 103 ms, 21.8 MB; `&<varint>`: 100 ms, **13.0 MB** | **90 ms**, 13.2 MB (`Link8`) | 185 ms, 49.4 MB (tagged union + arena) | 198 ms, 37.2 MB (Vec arena) |
-| **sexp**, N = 300,000 | 1883 ms, 370 MB; `&<varint>`: 1920 ms, **288 MB** | **1677 ms**, 379 MB (`OptRef`); 1725 ms, 323 MB (`OptRef16`) | 2936 ms, 955 MB (arena + string_view) | 2235 ms, 663 MB (Vec arena) |
-| **sum**, 128M items | **825 ms**, 490 MB | 842 ms, 490 MB | 835 ms, 490 MB (vector + reserve) | 953 ms, 490 MB |
-| **strlist**, 8M words | 513 ms, 215 MB | **503 ms, 192 MB** | 604 ms, 193 MB (flat offsets) | 565 ms, 219 MB (`Vec<&str>`) |
-| **records**, 16M events | **523 ms, 143 MB** | 546 ms, 143 MB | 1137 ms, 386 MB (variant + fixed buffer) | 1300 ms, 612 MB (enum + String) |
-| **graph**, 2M vertices | linked: 5505 ms, 154 MB; CSR: **1472 ms**, 215 MB | linked: 5737 ms, **154 MB** | CSR: 1571 ms, 215 MB; linked: 5060 ms, 154 MB | CSR: 1754 ms, 215 MB |
-| **words**, 16M words | **2023 ms**, 529 MB; dictionary: 2196 ms, **417 MB** | 2142 ms, 452 MB | 3232 ms, 664 MB (open addressing) | 3032 ms, 668 MB (open addressing) |
-| **particles**, 4M | 1779 ms, 93.5 MB | 1782 ms, 93.4 MB | **1384 ms**, 93.4 MB (structure of arrays) | 1758 ms, 93.2 MB |
-| **lru**, 32M operations | **3154 ms**, 127 MB | 3379 ms, 127 MB (`Ref`) | 3332 ms, 130 MB (arena + open addressing) | 3406 ms, 127 MB (open addressing) |
-| **scene**, depth 16 | 755 ms, **180 MB** | **741 ms**, 184 MB (`Ref`) | 972 ms, 242 MB (arena + indices) | 742 ms, 184 MB (arena) |
-| **calc**, 1.6M inputs | 689 ms | 708 ms (`Ref16`) | 723 ms (arena + error codes) | **644 ms** (arena + Result) |
-| **respond**, 1.6M requests | DTO: 705 ms; streaming: **552 ms** | DTO: 694 ms | streaming: 713 ms | streaming: 833 ms |
-| **blur**, 8192×8192 | **469 ms** | 714 ms | 575 ms (row pointers) | 501 ms |
+| **bintrees**, depth 19 | **281 ms**, 25.5 MB; `&<varint>`: 480 ms, **8.3 MB** | 396 ms, 17.9 MB (`OptRef`); 499 ms, **8.3 MB** (`OptLink8`) | 439 ms, 33.5 MB (vector arena) | 489 ms, 25.9 MB (Vec arena) |
+| **push**, 64M items | **569 ms**, 498 MB | 583 ms, 497 MB | 593 ms, 498 MB (vector + exact reserve) | 613 ms, 498 MB (Vec + reserve) |
+| **tree**, depth 24 | 1195 ms, 386 MB; `&<varint>`: 1446 ms, **196 MB** | **869 ms**, 259 MB (`OptRef16`); 1230 ms, 202 MB (`OptLink8`) | 1222 ms, 386 MB (vector arena) | 1391 ms, 386 MB (Vec arena) |
+| **interp**, depth 24 | 103 ms, 21.8 MB; `&<varint>`: 102 ms, **13.0 MB** | **90 ms**, 13.2 MB (`Link8`) | 181 ms, 49.4 MB (tagged union + arena) | 199 ms, 37.2 MB (Vec arena) |
+| **sexp**, N = 300,000 | 1861 ms, 370 MB; `&<varint>`: 1782 ms, **288 MB** | **1647 ms**, 379 MB (`OptRef`); 1703 ms, 323 MB (`OptRef16`) | 2916 ms, 955 MB (arena + string_view) | 2237 ms, 663 MB (Vec arena) |
+| **sum**, 128M items | 829 ms, 490 MB | 884 ms, 490 MB | **820 ms**, 490 MB (vector + reserve) | 845 ms, 490 MB |
+| **strlist**, 8M words | 507 ms, 216 MB | **492 ms, 192 MB** | 599 ms, 193 MB (flat offsets) | 559 ms, 219 MB (`Vec<&str>`) |
+| **records**, 16M events | **528 ms, 143 MB** | 537 ms, 143 MB | 1133 ms, 386 MB (variant + fixed buffer) | 1276 ms, 612 MB (enum + String) |
+| **graph**, 2M vertices | linked: 5162 ms, 155 MB; CSR: **1123 ms**, 216 MB | linked: 5336 ms, **154 MB** | CSR: 1345 ms, 215 MB; linked: 4819 ms, 154 MB | CSR: 1499 ms, 215 MB |
+| **words**, 16M words | **1925 ms**, 529 MB; dictionary: 2111 ms, **417 MB** | 2101 ms, 452 MB | 3071 ms, 664 MB (open addressing) | 3016 ms, 668 MB (open addressing) |
+| **particles**, 4M | 1769 ms, 93.5 MB | 1835 ms, 93.0 MB | **1438 ms**, 93.4 MB (structure of arrays) | 1794 ms, 93.2 MB |
+| **lru**, 32M operations | **2987 ms**, 127 MB | 3132 ms, 127 MB (`Ref`) | 3135 ms, 130 MB (arena + open addressing) | 3170 ms, 127 MB (open addressing) |
+| **scene**, depth 16 | 710 ms, **180 MB** | 710 ms, 184 MB (`Ref`) | 900 ms, 242 MB (arena + indices) | **694 ms**, 184 MB (arena) |
+| **calc**, 1.6M inputs | 636 ms | 662 ms (`Ref16`) | 671 ms (arena + error codes) | **593 ms** (arena + Result) |
+| **respond**, 1.6M requests | DTO: 651 ms; streaming: **511 ms** | DTO: 641 ms | streaming: 650 ms | streaming: 766 ms |
+| **blur**, 8192×8192 | **430 ms** | 533 ms | 537 ms (row pointers) | 464 ms |
 
-calc and respond use 8.3 to 8.4 MB in every version, blur 130 MB. words' C++ and Rust
+calc and respond use 8.4 MB in every version, blur 130 MB. words' C++ and Rust
 versions hash with FNV-1a, one byte at a time; Goose and topstack use Goose's own hash,
 8 bytes at a time.
+
+### Stack coloring
+
+Every stack lives in a 16 GB block aligned to 16 GB, which is how a `Ref16` finds its
+relay tables. Each stack's data used to start exactly at its block's start, so the same
+offset in two stacks had the same low 34 address bits. Code that goes through two
+stacks side by side then makes them compete for the same cache slots. Most likely this
+is because AMD's Zen cores predict an L1 cache way from a hash of address bits 12 to 27,
+and with huge pages even the physical addresses line up. blur's two images are two growing buffers
+on two stacks, read and written at the same offsets; that is why it was 24% slower than
+the same loop in C++.
+
+Now each stack's data starts a different number of pages into its block, 0 to 1 MB,
+spread so that stacks made one after another land far apart. On this machine blur's 16
+passes got 20 to 25% faster, and building its two images 1.4x faster with 4 KB pages and
+4x faster with huge pages (the default build); in the tables, blur went from 714 to
+533 ms. The other benchmarks don't go through two stacks in lockstep and didn't change
+beyond run-to-run noise. An Intel Xeon showed no effect either way.
 
 ### Huge pages
 
@@ -652,46 +681,103 @@ glibc's `malloc` only asks when told to (`GLIBC_TUNABLES=glibc.malloc.hugetlb=1`
 
 What a program gets depends on the system setting
 (`/sys/kernel/mm/transparent_hugepage/enabled`). `bench/compare_hugepages.sh` runs
-everything under both (`bench/results/2026-11-28_1230.txt`); best of GCC and Clang.
+everything under both (`bench/results/2026-11-30_1813.txt`); best of GCC and Clang.
 
 **`madvise`** (Ubuntu's default): only programs that ask get huge pages, so Goose runs
 without them. Huge pages off → on:
 
 | Benchmark | topstack | expert C++ (with the tunable) | Goose |
 |---|---|---|---|
-| tree | 868 → **724 ms** (−17%) | 1154 → 894 ms (−23%) | 1175 ms |
-| sexp | 1755 → **1455 ms** (−17%) | 3312 → 1906 ms (−42%) | 1982 ms |
-| records | 585 → **463 ms** (−21%) | 1176 → 683 ms (−42%) | 535 ms |
-| graph | 5544 → 5034 ms (−9%) | 5011 → **4570 ms** (−9%) | 5247 ms |
-| words | 2193 → **1926 ms** (−12%) | 3202 → 2277 ms (−29%) | 1988 ms |
-| lru | 3231 → 2917 ms (−10%) | 3205 → **2853 ms** (−11%) | 3035 ms |
-| scene | 751 → **603 ms** (−20%) | 1024 → 718 ms (−30%) | 720 ms |
+| tree | 873 → **721 ms** (−17%) | 1227 → 902 ms (−27%) | 1222 ms |
+| sexp | 1854 → **1529 ms** (−18%) | 3192 → 2001 ms (−37%) | 1944 ms |
+| records | 692 → **533 ms** (−23%) | 1307 → 887 ms (−32%) | 568 ms |
+| graph | 5776 → 5181 ms (−10%) | 5028 → **4569 ms** (−9%) | 5310 ms |
+| words | 2361 → **1827 ms** (−23%) | 3473 → 2421 ms (−30%) | 2126 ms |
+| lru | 3280 → 2901 ms (−12%) | 3168 → **2812 ms** (−11%) | 3002 ms |
+| scene | 744 → **592 ms** (−20%) | 978 → 671 ms (−31%) | 718 ms |
 
 **`always`**: every program gets huge pages beyond the first 2 MB without asking, Goose
 and plain C++ included, so this is like for like:
 
 | Benchmark | topstack | expert C++ | Goose |
 |---|---|---|---|
-| tree | **744 ms** | 898 ms | 887 ms |
-| sexp | **1498 ms** | 1898 ms | 1659 ms |
-| records | 458 ms | 663 ms | **434 ms** |
-| graph | 5070 ms | **4531 ms** | 4881 ms |
-| words | 1952 ms | 2330 ms | **1748 ms** |
-| lru | 2965 ms | 2853 ms | **2777 ms** |
-| scene | **618 ms** | 672 ms | 640 ms |
+| tree | **728 ms** | 883 ms | 895 ms |
+| sexp | **1458 ms** | 1796 ms | 1648 ms |
+| records | 459 ms | 664 ms | **444 ms** |
+| graph | 4967 ms | **4403 ms** | 4761 ms |
+| words | 1642 ms | 2122 ms | **1580 ms** |
+| lru | 2842 ms | 2728 ms | **2649 ms** |
+| scene | **592 ms** | 638 ms | 606 ms |
 
-- **topstack's default is 9 to 21% faster** on these benchmarks, for 0 to 1.1% more
+- **topstack's default is 10 to 23% faster** on these benchmarks, for 0 to 1.0% more
   memory (each stack's last huge page is backed in full), with nothing to set.
 - **Under `madvise`, topstack is the fastest on five of the seven;** C++ with the
   tunable wins graph and lru. Part of that lead is that Goose doesn't ask.
 - **With huge pages for everyone (`always`), topstack is the fastest on three** (tree,
-  sexp, scene), and behind on four: Goose wins records (by 6%), words (12%) and lru
-  (7%), C++ wins graph (12%). Goose gains 7 to 25% from huge pages, C++ 9 to 42%
+  sexp, scene), and behind on four: Goose wins records (by 3%), words (4%) and lru
+  (7%), C++ wins graph (13%). Goose gains 10 to 27% from huge pages, C++ 12 to 49%
   (`malloc` spreads small objects over more memory, so it misses the TLB more often
   to begin with).
 - The main tables keep huge pages off for everyone. (With `defrag` at `madvise`, as
   here, a program that doesn't ask only gets huge pages when they're free at once; one
   that asks may wait for the system to make them.)
+
+### Prefaulting
+
+The first write to each new 4 KB page stops the program while the kernel finds, zeroes
+and maps the page. For a program that fills hundreds of MB, that is a large part of its
+time, and no allocator can avoid it. With `TOPSTACK_PREFAULT` (opt-in; Linux 5.14 or
+later and liburing), a stack that has grown past 1 MB asks the kernel, through io_uring,
+to do this for a window ahead of its top (an eighth of the stack, 1 to 8 MB), so a
+kernel worker does it on another core while the program goes on. It only acts where
+pages are 4 KB: built with `TOPSTACK_NO_HUGE_PAGES`, or on a system with transparent huge
+pages set to `never`. With huge pages there are 512 times fewer faults, and it would only
+use more memory.
+
+Turn it on for the whole program: `-DTOPSTACK_PREFAULT=ON` with CMake, which also links
+liburing, or `-DTOPSTACK_PREFAULT` on every file's command line plus `-luring` (Ubuntu:
+`apt install liburing-dev`). It adds two members to `Stack`, so it must be the same in
+every file. Where io_uring isn't allowed (Docker's default profile, old kernels), the
+program runs as without it.
+
+From `bench/results/2026-11-30_prefault.txt` (`bench/compare_prefault.sh`), huge pages
+off as in the tables above; topstack's fastest version (best of GCC and Clang) and
+smallest memory, without and with prefaulting:
+
+| Benchmark | Time | Ratio | Memory |
+|---|---|---|---|
+| bintrees | 344 → 341 ms | 0.99x | 5.5 → 6.5 MB |
+| push | 527 → 272 ms | 0.52x | 497 → 505 MB |
+| tree | 818 → 679 ms | 0.83x | 202 → 208 MB |
+| interp | 85 → 81 ms | 0.94x | 13.2 → 14.5 MB |
+| sexp | 1599 → 1382 ms | 0.86x | 323 → 334 MB |
+| sum | 825 → 536 ms | 0.65x | 490 → 496 MB |
+| strlist | 483 → 356 ms | 0.74x | 192 → 207 MB |
+| records | 527 → 445 ms | 0.84x | 143 → 148 MB |
+| graph | 5404 → 5428 ms | 1.00x | 154 → 161 MB |
+| words | 1936 → 1738 ms | 0.90x | 452 → 472 MB |
+| particles | 1703 → 1714 ms | 1.01x | 93.0 → 100 MB |
+| lru | 3137 → 3017 ms | 0.96x | 126 → 139 MB |
+| scene | 684 → 615 ms | 0.90x | 184 → 188 MB |
+| calc | 630 → 634 ms | 1.01x | 1.6 → 1.8 MB |
+| respond | 626 → 631 ms | 1.01x | 1.6 → 1.8 MB |
+| blur | 521 → 450 ms | 0.86x | 130 → 143 MB |
+| **geometric mean** | | **0.86x** | **1.07x** |
+
+- **14% faster overall, for 7% more memory.** Programs that write a lot of fresh
+  memory gain most: push 1.9x, sum 1.5x, strlist 1.35x, tree, records, sexp and blur
+  1.16 to 1.2x. Programs that keep reusing the same memory (bintrees, graph, particles,
+  calc, respond) don't change.
+- **Memory:** the window ahead of the top, 1.5 to 10% more; small programs pay the 1 MB
+  minimum (bintrees 5.5 → 6.5 MB).
+- **Applied to the Summary** (two runs combined, so approximate): about 1.02x Goose's
+  speed with 0.92x its memory, 1.13x on the same data structures, 1.28x against expert
+  C++ and 1.30x against Rust.
+- **It needs a free core:** on a machine already busy on every core, the zeroing
+  competes with the program instead of running beside it.
+- A stack should be destroyed on the thread that grew it, as topstack's rules already
+  ask; otherwise a request may still be running when its memory is unmapped, which the
+  kernel handles safely but can cost a little memory.
 
 ### A real library: cJSON
 
@@ -719,21 +805,21 @@ the nativejson-benchmark (`bench/compare_json.sh`), against cJSON itself and
   integer times a power of ten, rounded twice). Every other version reads numbers
   exactly; the script checks that all of them agree.
 
-From `bench/results/2026-11-28_1230.txt`; best of GCC and Clang;
+From `bench/results/2026-11-30_1813.txt`; best of GCC and Clang;
 200, 100 and 10 rounds. **Parse and walk**, time and peak memory (the peak includes the
 input text and about 1.2 MB for the program itself):
 
 | | twitter (632 KB) | citm_catalog (1.7 MB) | canada (2.3 MB) |
 |---|---|---|---|
-| cJSON | 339 ms, 4.0 MB | 382 ms, 6.9 MB | 231 ms, 16.5 MB |
-| **level 1** (hooks) | 228 ms, 3.5 MB | 269 ms, 6.0 MB | 185 ms, 13.9 MB |
-| **level 2** (`OptRef`) | 144 ms, **2.6 MB** | 175 ms, 3.9 MB | 132 ms, 5.6 MB |
-| **level 3** (`Link8`) | 163 ms, **2.6 MB** | 199 ms, **3.6 MB** | 140 ms, **4.9 MB** |
-| **level 2, fast** | **92 ms**, 3.0 MB | **100 ms**, 4.1 MB | **48 ms**, 6.0 MB |
-| **level 3, fast** | 106 ms, 2.9 MB | 114 ms, 3.9 MB | 56 ms, 5.4 MB |
-| RapidJSON `Parse` | 352 ms, 3.4 MB | 299 ms, 5.8 MB | 120 ms, 8.7 MB |
-| RapidJSON `ParseInsitu` | 177 ms, 3.1 MB | 212 ms, 5.8 MB | 110 ms, 8.6 MB |
-| RapidJSON, inexact numbers | 183 ms, 3.1 MB | 206 ms, 5.8 MB | 66 ms, 8.7 MB |
+| cJSON | 324 ms, 3.9 MB | 358 ms, 6.9 MB | 210 ms, 16.5 MB |
+| **level 1** (hooks) | 223 ms, 3.5 MB | 256 ms, 6.0 MB | 172 ms, 13.9 MB |
+| **level 2** (`OptRef`) | 133 ms, **2.6 MB** | 167 ms, 3.9 MB | 133 ms, 5.6 MB |
+| **level 3** (`Link8`) | 152 ms, **2.6 MB** | 185 ms, **3.6 MB** | 138 ms, **4.9 MB** |
+| **level 2, fast** | **89 ms**, 3.0 MB | **94 ms**, 4.1 MB | **47 ms**, 6.0 MB |
+| **level 3, fast** | 101 ms, 3.0 MB | 107 ms, 3.9 MB | 52 ms, 5.4 MB |
+| RapidJSON `Parse` | 334 ms, 3.5 MB | 281 ms, 5.8 MB | 114 ms, 8.7 MB |
+| RapidJSON `ParseInsitu` | 168 ms, 3.1 MB | 204 ms, 5.8 MB | 107 ms, 8.6 MB |
+| RapidJSON, inexact numbers | 174 ms, 3.1 MB | 198 ms, 5.8 MB | 63 ms, 8.7 MB |
 
 **The tree itself**, the bytes one parsed document uses (the same on any machine, and
 for the fast builds):
@@ -753,35 +839,35 @@ for the fast builds):
 
 | | twitter | citm_catalog | canada |
 |---|---|---|---|
-| cJSON | 695 ms | 624 ms | 968 ms |
-| level 1 | 478 ms | 472 ms | 880 ms |
-| level 2 | 341 ms | 313 ms | 803 ms |
-| level 3 | 359 ms | 342 ms | 817 ms |
-| level 2, fast | **231 ms** | **167 ms** | 217 ms |
-| level 3, fast | 261 ms | 198 ms | 222 ms |
-| RapidJSON, best exact | 304 ms | 270 ms | 190 ms |
-| RapidJSON, inexact numbers | 290 ms | 263 ms | **143 ms** |
+| cJSON | 640 ms | 595 ms | 915 ms |
+| level 1 | 452 ms | 460 ms | 844 ms |
+| level 2 | 310 ms | 302 ms | 771 ms |
+| level 3 | 335 ms | 320 ms | 790 ms |
+| level 2, fast | **212 ms** | **161 ms** | 200 ms |
+| level 3, fast | 234 ms | 184 ms | 209 ms |
+| RapidJSON, best exact | 284 ms | 257 ms | 180 ms |
+| RapidJSON, inexact numbers | 273 ms | 246 ms | **137 ms** |
 
 - **Hooks alone make cJSON 1.2 to 1.5x faster**, with no change to cJSON: allocation
   becomes a bump and freeing a document a single step. The tree also shrinks by 20 to
   26% (no `malloc` headers). Printing can use a bit more memory than with `malloc`, because
   cJSON grows its print buffer by copying it and a stack can't take back the old copies.
-- **The topstack layout makes it 1.8 to 2.4x faster and 4 to 7x smaller** than cJSON,
+- **The topstack layout makes it 1.6 to 2.4x faster and 4 to 7x smaller** than cJSON,
   with the same parsing code: the gain is the memory layout alone. That is already
-  1.2x faster than RapidJSON's fastest mode on twitter and citm_catalog.
-- **Faster parsing code makes level 2 another 1.6 to 2.7x faster**, 3.7 to 4.8x faster
+  1.2 to 1.3x faster than RapidJSON's fastest mode on twitter and citm_catalog.
+- **Faster parsing code makes level 2 another 1.5 to 2.9x faster**, 3.6 to 4.5x faster
   than cJSON in all. cJSON's own code was its bottleneck: glibc's `strtod` on a copy of
   each number (60% of the instructions on canada), scanning one byte at a time, and
   printing each number with `sprintf`, then reading it back with `sscanf` to check it.
 - **Level 2, fast, parses 1.4 to 2.1x faster than every RapidJSON mode**, including
   its inexact one, with less peak memory (3 to 30% less). With printing it is faster on
-  twitter (1.3x) and citm_catalog (1.6x); RapidJSON prints canada faster, because
+  twitter (1.3x) and citm_catalog (1.5x); RapidJSON prints canada faster, because
   cJSON's number format, kept here byte for byte, can take three conversions per number.
 - **Level 3's tree is 42 to 57% smaller than RapidJSON's**, and levels 2 and 3 have the
   lowest peak memory on every file.
-- `Link8` saves 8 to 34% over `OptRef` and costs 6 to 13% of the parse time (15 to 17%
+- `Link8` saves 8 to 34% over `OptRef` and costs 3 to 14% of the parse time (11 to 14%
   with the fast code; building bottom-up looks at each key twice).
-- The fast builds' peak memory is about 0.4 MB higher: the code for `from_chars` and
+- The fast builds' peak memory is 0.2 to 0.4 MB higher: the code for `from_chars` and
   `to_chars`, linked in statically. Their trees are the same size.
 
 ### Other allocators, on bintrees (depth 19)
@@ -809,24 +895,24 @@ The well-known C++ arenas on the same program, each node allocated before its ch
 | Folly `SysArena`, one per tree | 1045 ms | 33.6 MB |
 | mimalloc heap per tree (`mi_heap_destroy`) | 1046 ms | 33.6 MB |
 
-The rest, from the first bintrees section of `bench/results/2026-11-28_1230.txt`
-(Goose 266 ms; topstack `OptRef` 370 ms and the vector arena 413 ms in that run):
+The rest, from the first bintrees section of `bench/results/2026-11-30_1813.txt`
+(Goose 281 ms; topstack `OptRef` 396 ms and the vector arena 439 ms in that run):
 
 | | Time | Memory |
 |---|---|---|
-| Rust `Vec` arena | 456 ms | 25.9 MB |
-| LLVM `BumpPtrAllocator` | 886 to 1042 ms | 33.8 MB |
-| C++ new/delete | 2176 ms | 65.6 MB |
-| Rust `Box` | 2658 ms | 65.9 MB |
+| Rust `Vec` arena | 489 ms | 25.9 MB |
+| LLVM `BumpPtrAllocator` | 925 to 1085 ms | 33.8 MB |
+| C++ new/delete | 2496 ms | 65.5 MB |
+| Rust `Box` | 3039 ms | 65.9 MB |
 
 Per-node allocation with faster `malloc`s, from the malloc section of
-`bench/results/2026-11-28_1230.txt` (Goose: 271 ms):
+`bench/results/2026-11-30_1813.txt` (Goose: 269 ms):
 
 | | Time | Memory |
 |---|---|---|
-| C++ new/delete with mimalloc / tcmalloc / jemalloc / glibc | 1321 / 1666 / 2115 / 2230 ms | 34 / 41 / 42 / 66 MB |
-| Rust `Box` with mimalloc | 1596 ms | 34.2 MB |
-| LLVM `BumpPtrAllocator` with tcmalloc / mimalloc | 447 / 481 ms | 40.5 / 42.1 MB |
+| C++ new/delete with mimalloc / tcmalloc / jemalloc / glibc | 1312 / 1673 / 2110 / 2340 ms | 34 / 41 / 42 / 66 MB |
+| Rust `Box` with mimalloc | 1572 ms | 34.2 MB |
+| LLVM `BumpPtrAllocator` with tcmalloc / mimalloc | 451 / 475 ms | 40.5 / 42.1 MB |
 
 - **topstack's `OptRef` is 1.11x faster than the fastest other arena** (the vector
   arena) with half its memory, and `OptLink8` uses 6 to 9x less memory than any of
@@ -846,15 +932,14 @@ Per-node allocation with faster `malloc`s, from the malloc section of
   allocators: they still sort allocations into size classes.
 - LLVM's allocator gets and frees its chunks through `malloc`; with glibc's `malloc` on
   this machine that halves its speed, with tcmalloc it is on par with the others.
-- A better `malloc` makes per-node allocation up to 1.7x faster, but it stays more than
+- A better `malloc` makes per-node allocation up to 1.8x faster, but it stays more than
   3x slower than an arena: freeing a tree node by node is the cost, not finding memory.
-- Rust's `bumpalo`, from the 1230 run's bumpalo section: bintrees 468 ms / 33.8 MB, tree
-  2308 ms / 770 MB, interp 281 ms / 73 MB, sexp 2212 ms / 838 MB. Its 8-byte references
-  and doubling chunks cost both time and memory.
-- Google's protobuf `Arena`, from the 1230 run's protobuf section (Goose 292 ms,
-  topstack `OptRef` 410 ms): 708 ms and 50 MB with one arena reused for every tree, and
-  2090 to 2330 ms (34 MB) with a new arena or a `Reset()` per tree, about as slow as
-  plain new/delete. (`bench/compare_protobuf.sh` runs it; it needs `libprotobuf-dev`.)
+- Rust's `bumpalo`, from `bench/results/2026-11-30_2037.txt`: bintrees 435 ms / 33.8 MB,
+  tree 2214 ms / 770 MB, interp 263 ms / 73 MB, sexp 2089 ms / 838 MB. Its 8-byte
+  references and doubling chunks cost both time and memory.
+- Google's protobuf `Arena`, from the same file (Goose 263 ms, topstack `OptRef`
+  367 ms): 617 ms and 50 MB with one arena reused for every tree, and 1916 to 2063 ms
+  (34 MB) with a new arena or a `Reset()` per tree, about as slow as plain new/delete. (`bench/compare_protobuf.sh` runs it; it needs `libprotobuf-dev`.)
 
 ### More tree benchmarks on the best arenas
 
@@ -898,8 +983,8 @@ stays in a CPU register for the whole recursion. topstack's `alloc` keeps the to
 memory and checks the limit, so a full stack returns null instead of crashing.
 
 Written Goose's way by hand (`bench/bintrees_thread.cpp`: the top passed through calls,
-no check), the same benchmark runs in **200 ms with GCC, 25% faster than Goose** (266 ms
-in the same run). With Clang it takes 372 ms, because Clang doesn't inline the recursive
+no check), the same benchmark runs in **216 ms with GCC, 23% faster than Goose** (281 ms
+in the same run). With Clang it takes 396 ms, because Clang doesn't inline the recursive
 calls. Removing only the check from topstack, as an experiment, gained 0 to 9% with GCC
 and up to 22% with Clang, so the check is only part of the gap; the rest is still under
 investigation. Getting this automatically needs compiler support; see the roadmap.
@@ -923,12 +1008,13 @@ scripts are `compare.sh` (bintrees, push, std::pmr, Goose's C++ and Rust),
 sudo to switch the setting and puts it back) and `compare_json.sh` (cJSON and RapidJSON;
 it downloads cJSON and its three JSON files). Two more run on their own, not from
 `report.sh`: `compare_arenas.sh` (Folly, BDE, Boost and mimalloc on bintrees; it
-downloads and builds Folly and BDE, and needs the packages listed at its top) and
-`compare_arenas_more.sh` (tree, interp, sexp, calc and scene on BDE and `std::pmr`).
+downloads and builds Folly and BDE, and needs the packages listed at its top),
+`compare_arenas_more.sh` (tree, interp, sexp, calc and scene on BDE and `std::pmr`) and
+`compare_prefault.sh` (`TOPSTACK_PREFAULT` off and on; it needs liburing).
 Requirements beyond GCC and Clang:
 
 ```sh
-sudo apt install llvm-18-dev libmimalloc2.0 libjemalloc2 libtcmalloc-minimal4t64 libprotobuf-dev rapidjson-dev
+sudo apt install llvm-18-dev libmimalloc2.0 libjemalloc2 libtcmalloc-minimal4t64 libprotobuf-dev rapidjson-dev liburing-dev
 git clone https://github.com/mknejp/vmcontainer.git ~/programming/vmcontainer
 curl --proto '=https' -sSf https://sh.rustup.rs | sh        # for the Rust rows
 ```
@@ -943,15 +1029,23 @@ and the C++ versions with both GCC and Clang, and Goose's tree benchmarks also w
 ## How it works
 
 - **Every stack is a 16 GB block of address space aligned to 16 GB:** up to 2 GB of
-  data at the start, and room for `Ref16` relay tables after it. Because of the
+  data near the start, and room for `Ref16` relay tables after it. Because of the
   alignment, any address inside a stack finds its block's start by masking off the low
   bits. Only address space is reserved; nothing uses memory until it is written.
+- **Stack coloring:** each stack's data starts 0 to 1 MB into its block, a different
+  number of pages for each stack, so two stacks used side by side don't compete for the
+  same cache slots. The relay tables cover that extra 1 MB.
 - **Committing** happens in steps that start at 64 KB and double, up to 64 MB at a
   time, so a big stack needs few system calls and a small one stays small. Committed
   memory only uses RAM once it is written.
 - **Allocation** is an aligned bump of the top, compared against a limit. Everything
   rare (committing, alignment above 4 KB, huge requests) is in a separate cold
   function, so the fast path stays a few instructions.
+- **Prefaulting** (`TOPSTACK_PREFAULT`) doesn't touch the fast path: the limit it
+  compares against stops at a watermark half a window ahead, so crossing it takes the
+  slow path, which sends the next window's request (one `madvise(MADV_POPULATE_WRITE)`
+  through a per-thread io_uring) and moves the watermark on. Memory freed by a `Scope`
+  and used again isn't requested again.
 - **Freeing** moves the top back to a mark. Objects with destructors are recorded in a
   small list of cleanup notes, run newest first. Relay tables of the 64 KB regions that
   were freed completely are cleared at the same time.
@@ -993,9 +1087,10 @@ and the C++ versions with both GCC and Clang, and Goose's tree benchmarks also w
 - **Strings and containers inside nodes** use `malloc` for their contents unless they
   are `std::pmr` containers given a `StackResource`.
 - **One machine, one OS** for the performance numbers so far, and results differ between
-  machines (`Link8` against `Ref16` on tree, topstack's blur against C++). GCC and Clang
-  also differ a lot on some benchmarks, up to 5x where one vectorizes a loop and the
-  other doesn't; the tables show the faster of the two.
+  machines (`Link8` against `Ref16` on tree; stack coloring's gain on blur showed on
+  AMD, not on an Intel Xeon). GCC and Clang also differ a lot on some benchmarks, up to
+  5x where one vectorizes a loop and the other doesn't; the tables show the faster of
+  the two.
 
 ## Roadmap
 
@@ -1005,8 +1100,8 @@ and the C++ versions with both GCC and Clang, and Goose's tree benchmarks also w
   passes the stack's top through calls in registers, as Goose does.
 - **Safety:** tell AddressSanitizer about rewinds, so use after a `Scope` is caught
   like use after `free`.
-- **Speed:** find why topstack's blur is slower than the same loop in C++ on some machines;
-  ports of the designs Goose is faster with (a CSR graph, a streaming respond).
+- **Speed:** ports of the designs Goose is faster with (a CSR graph, a streaming
+  respond).
 - **Library:** `GrowBuf::pop` and `resize`, slot and slice pools, `trim()`, and
   `RecordBuf` on C++26 reflection where compilers have it (any struct, any number of
   fields).
