@@ -1,5 +1,9 @@
-# Runs ./test.sh (every test, normally and with AddressSanitizer and
-# UndefinedBehaviorSanitizer) on every push and pull request.
+# Runs the tests on every push and pull request:
+#   Linux: ./test.sh (every test, normally and with AddressSanitizer and
+#          UndefinedBehaviorSanitizer) with GCC, Clang 16 (the oldest supported) and Clang 18.
+#   macOS: ./test.sh with Apple Clang, on ARM64 with 16 KB pages.
+#   Windows: the tests that don't need fork(), built with MSVC through CMake.
+# macOS and Windows are new: their jobs may fail without failing the run, until they pass.
 name: tests
 
 on:
@@ -8,12 +12,43 @@ on:
 
 jobs:
   linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cxx: g++
+          - cxx: clang++-16
+            pkg: clang-16
+          - cxx: clang++-18
+            pkg: clang-18
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Install liburing and the compiler
+        run: sudo apt-get update && sudo apt-get install -y liburing-dev ${{ matrix.pkg }}
       - name: Compiler version
-        run: g++ --version
-      - name: Install liburing
-        run: sudo apt-get install -y liburing-dev
+        run: ${{ matrix.cxx }} --version
       - name: Run tests
-        run: ./test.sh
+        run: CXX=${{ matrix.cxx }} ./test.sh
+
+  macos:
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compiler version
+        run: clang++ --version
+      - name: Run tests
+        run: CXX=clang++ ./test.sh
+
+  windows:
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build
+      - name: Build
+        run: cmake --build build --config Debug
+      - name: Run tests
+        run: ctest --test-dir build -C Debug --output-on-failure

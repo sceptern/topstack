@@ -14,8 +14,12 @@
 #include <utility>
 
 #if defined(_WIN32)
-#  define WIN32_LEAN_AND_MEAN
-#  define NOMINMAX
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
 #  include <windows.h>
 #else
 #  include <sys/mman.h>
@@ -28,7 +32,7 @@
 
 #if defined(_MSC_VER)
 #  define TOPSTACK_SLOW_PATH __declspec(noinline)
-#elif defined(__clang__) && defined(__x86_64__)
+#elif defined(__clang__) && defined(__x86_64__) && __clang_major__ >= 17
 #  define TOPSTACK_SLOW_PATH [[gnu::noinline, gnu::cold, clang::preserve_all]]
 #else
 #  define TOPSTACK_SLOW_PATH [[gnu::noinline, gnu::cold]]

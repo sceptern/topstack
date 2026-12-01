@@ -4,12 +4,14 @@
 # the first failure, so CI notices.
 set -e
 mkdir -p build
+CXX=${CXX:-g++}                  # CXX=clang++-16 ./test.sh to use another compiler
 F="-std=c++20 -Wall -Wextra -I include"
 SAN="-O1 -g -fsanitize=address,undefined"
 
 run() {
-    # $1: program. Show only the last line, unless it failed: then show all of it.
-    if ./"$1" > "$1.log" 2>&1; then
+    # $1: program, $2: environment settings for it (optional). Show only the last line,
+    # unless it failed: then show all of it.
+    if env $2 ./"$1" > "$1.log" 2>&1; then
         tail -1 "$1.log"
     else
         cat "$1.log"
@@ -20,29 +22,32 @@ run() {
 
 for t in stack_test grow_buf_test stack_set_test ref_test ref16_test link8_test pmr_test records_test fail_test prefault_test color_test; do
     echo "== $t"
-    g++ $F tests/$t.cpp -o build/$t
+    $CXX $F tests/$t.cpp -o build/$t
     run build/$t
-    g++ $F $SAN tests/$t.cpp -o build/${t}_asan
-    run build/${t}_asan
+    $CXX $F $SAN tests/$t.cpp -o build/${t}_asan
+    # catch_from's frames must be on the real stack. Clang 18's ASan moves locals to
+    # "fake stacks" on the heap by default, so it's turned off for fail()'s test.
+    opts=""; [ $t = fail_test ] && opts="ASAN_OPTIONS=detect_stack_use_after_return=0"
+    run build/${t}_asan "$opts"
 done
 # The rest of the library with fail()/catch_from turned off (TOPSTACK_NO_FAIL).
 for t in stack_test grow_buf_test records_test; do
-    g++ $F -DTOPSTACK_NO_FAIL tests/$t.cpp -o build/${t}_nofail
+    $CXX $F -DTOPSTACK_NO_FAIL tests/$t.cpp -o build/${t}_nofail
     run build/${t}_nofail
 done
 echo "== TOPSTACK_NO_FAIL ok"
 # Prefaulting (TOPSTACK_PREFAULT) needs liburing: built only where it's installed.
-if echo 'int main() { return 0; }' | g++ -x c++ - -o build/uring_probe -luring 2>/dev/null &&
+if echo 'int main() { return 0; }' | $CXX -x c++ - -o build/uring_probe -luring 2>/dev/null &&
    [ -f /usr/include/liburing.h ]; then
     for t in prefault_test stack_test grow_buf_test stack_set_test; do
-        g++ $F -DTOPSTACK_PREFAULT -DTOPSTACK_NO_HUGE_PAGES tests/$t.cpp -o build/${t}_prefault -luring
+        $CXX $F -DTOPSTACK_PREFAULT -DTOPSTACK_NO_HUGE_PAGES tests/$t.cpp -o build/${t}_prefault -luring
         run build/${t}_prefault
-        g++ $F $SAN -DTOPSTACK_PREFAULT -DTOPSTACK_NO_HUGE_PAGES tests/$t.cpp -o build/${t}_prefault_asan -luring
+        $CXX $F $SAN -DTOPSTACK_PREFAULT -DTOPSTACK_NO_HUGE_PAGES tests/$t.cpp -o build/${t}_prefault_asan -luring
         run build/${t}_prefault_asan
     done
     echo "== TOPSTACK_PREFAULT ok"
 else
     echo "== TOPSTACK_PREFAULT skipped (needs liburing: apt install liburing-dev)"
 fi
-g++ $F tests/plain_only.cpp -o build/plain_only && ./build/plain_only && echo "== plain_only ok"
-g++ $F tests/global_buf.cpp -o build/global_buf && ./build/global_buf && echo "== global_buf ok"
+$CXX $F tests/plain_only.cpp -o build/plain_only && ./build/plain_only && echo "== plain_only ok"
+$CXX $F tests/global_buf.cpp -o build/global_buf && ./build/global_buf && echo "== global_buf ok"

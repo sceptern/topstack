@@ -5,9 +5,10 @@ arrays that grow in place without ever moving, 4-, 2- and 1-byte links between
 objects, and records of different kinds stored back to back, each at its own size.
 Header-only.
 
-> **Status: v0.1, experimental.** Tested on Linux (x86-64) with GCC 13 and Clang 18,
-> including AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer builds.
-> The Windows code paths are written but have not been compiled yet. The API may change.
+> **Status: v0.2, experimental.** Tested on Linux (x86-64) with GCC 11 to 13 and Clang 16
+> and 18, including AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer builds
+> (GCC 13, Clang 18). The Windows code paths are written but have not been compiled yet.
+> The API may change.
 
 topstack brings the memory model of [Goose](https://github.com/aardappel/goose) to C++ as a library.
 Goose is a language whose values live on a few *data stacks* instead of a general heap:

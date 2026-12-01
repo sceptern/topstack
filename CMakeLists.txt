@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(topstack VERSION 0.1.0 LANGUAGES CXX)
+project(topstack VERSION 0.2.0 LANGUAGES CXX)
 
 # Header-only: other projects use it with
 #   add_subdirectory(path/to/topstack)
@@ -25,7 +25,14 @@ option(TOPSTACK_BUILD_TESTS "Build topstack's tests" ${PROJECT_IS_TOP_LEVEL})
 if(TOPSTACK_BUILD_TESTS)
     enable_testing()
     find_package(Threads REQUIRED)
-    foreach(t stack_test grow_buf_test stack_set_test ref_test ref16_test link8_test pmr_test records_test fail_test prefault_test color_test plain_only global_buf)
+    # These check that rule violations stop the program by running them in a fork()ed
+    # child, which Windows doesn't have.
+    set(posix_tests stack_test grow_buf_test stack_set_test ref_test ref16_test link8_test records_test fail_test)
+    set(tests pmr_test prefault_test color_test plain_only global_buf)
+    if(NOT WIN32)
+        list(PREPEND tests ${posix_tests})
+    endif()
+    foreach(t ${tests})
         add_executable(${t} tests/${t}.cpp)
         target_link_libraries(${t} PRIVATE topstack Threads::Threads)
         if(NOT MSVC)
