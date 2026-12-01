@@ -3,7 +3,6 @@
 #          UndefinedBehaviorSanitizer) with GCC, Clang 16 (the oldest supported) and Clang 18.
 #   macOS: ./test.sh with Apple Clang, on ARM64 with 16 KB pages.
 #   Windows: the tests that don't need fork(), built with MSVC through CMake.
-# macOS and Windows are new: their jobs may fail without failing the run, until they pass.
 name: tests
 
 on:

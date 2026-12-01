@@ -7,8 +7,8 @@ Header-only.
 
 > **Status: v0.2, experimental.** Tested on Linux (x86-64) with GCC 11 to 13 and Clang 16
 > and 18, including AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer builds
-> (GCC 13, Clang 18). The Windows code paths are written but have not been compiled yet.
-> The API may change.
+> (GCC 13, Clang 18). CI also runs the tests on macOS (ARM64, Apple Clang) and Windows
+> (x86-64, MSVC). The benchmarks are from Linux. The API may change.
 
 topstack brings the memory model of [Goose](https://github.com/aardappel/goose) to C++ as a library.
 Goose is a language whose values live on a few *data stacks* instead of a general heap:
@@ -1063,8 +1063,10 @@ and the C++ versions with both GCC and Clang, and Goose's tree benchmarks also w
 
 ## Limitations
 
-- **Windows is untested.** The code paths exist, including the aligned reservation;
-  they have never been compiled.
+- **Benchmarked on Linux only.** macOS and Windows pass the tests in CI, but nothing
+  has been timed there. On Windows the tests that check that rule violations stop the
+  program don't run yet (they use `fork()`). Stack sizes are rounded up to whole pages,
+  which are 16 KB on Apple Silicon; `reserved()` gives the actual size.
 - **A stack holds at most 2 GB**, and reserves 16 GB of address space. That is
   per-process virtual address space, not memory, and it doesn't affect other programs,
   but tools that cap a process's address space (Valgrind, `ulimit -v`, some containers)
@@ -1108,7 +1110,7 @@ and the C++ versions with both GCC and Clang, and Goose's tree benchmarks also w
   fields).
 - **Real programs:** cJSON is ported (see "A real library: cJSON"); next, a small C
   compiler (chibicc).
-- **Windows** builds and tests.
+- **Windows:** the rule-violation tests, without `fork()`.
 
 ## Credits and license
 
