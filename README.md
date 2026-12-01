@@ -1,24 +1,24 @@
 # topstack
-
+ 
 Goose-style data stacks for C++20: memory that is freed a whole scope at a time,
 arrays that grow in place without ever moving, 4-, 2- and 1-byte links between
 objects, and records of different kinds stored back to back, each at its own size.
 Header-only.
-
+ 
 > **Status: v0.2, experimental.** Tested on Linux (x86-64) with GCC 11 to 13 and Clang 16
 > and 18, including AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer builds
 > (GCC 13, Clang 18). CI also runs the tests on macOS (ARM64, Apple Clang) and Windows
 > (x86-64, MSVC). The benchmarks are from Linux. The API may change.
-
+ 
 topstack brings the memory model of [Goose](https://github.com/aardappel/goose) to C++ as a library.
 Goose is a language whose values live on a few *data stacks* instead of a general heap:
 allocation is a pointer bump, a scope frees everything it allocated by moving the
 top back, and arrays grow in place because **only the topmost value on a stack may
 grow**. Goose enforces that rule in its compiler; topstack enforces it at runtime and
 hands out stacks automatically so you rarely have to think about it.
-
+ 
 ## Contents
-
+ 
 - [Why](#why)
 - [A first example](#a-first-example)
 - [The rules](#the-rules)
@@ -30,15 +30,14 @@ hands out stacks automatically so you rarely have to think about it.
 - [Limitations](#limitations)
 - [Roadmap](#roadmap)
 - [Credits and license](#credits-and-license)
-
 ## Why
-
+ 
 Programs that build a lot of linked data and then throw it away at once (parsers,
 compilers, interpreters, per-frame game state) spend much of their time in `malloc`
 and `free`: a call per node to create it, a walk over the whole structure to destroy
 it, and a header plus size-class rounding on every node. Arenas fix the allocation
 side, but the usual C++ arenas still leave you with:
-
+ 
 - **growable arrays that move.** A `std::vector` copies its elements when it grows,
   so pointers into it break. topstack's `GrowBuf` grows in place: pointers to its
   elements stay valid for its whole life, with no `reserve` and no size known in advance.
@@ -51,36 +50,35 @@ side, but the usual C++ arenas still leave you with:
 - **manual plumbing.** Which arena does this array go in? When is it freed? topstack
   gives each growing array its own stack automatically, and a `Scope` frees
   everything made inside it, running destructors where needed.
-
 ## A first example
-
+ 
 ```cpp
 #include <topstack/grow_buf.hpp>
 #include <topstack/ref.hpp>
 #include <cstdio>
-
+ 
 struct Node {
     int value;
     topstack::OptRef<Node> left, right;   // 4-byte links that may be null: the node is 12 bytes
 };
-
+ 
 Node* build(int depth) {
     if (depth == 0) return topstack::make<Node>(1, nullptr, nullptr);
     Node* l = build(depth - 1);
     Node* r = build(depth - 1);
     return topstack::make<Node>(depth, l, r);
 }
-
+ 
 long sum(const Node* n) {
     return n ? n->value + sum(n->left.get()) + sum(n->right.get()) : 0;
 }
-
+ 
 int main() {
     {
         topstack::Scope scope;              // everything made below is freed at the }
         Node* root = build(20);             // two million nodes, no malloc
         std::printf("%ld\n", sum(root));
-
+ 
         topstack::GrowBuf<long> squares;    // gets its own stack automatically
         long* first = squares.push(0L);
         for (long i = 1; i < 1'000'000; ++i) {
@@ -90,16 +88,16 @@ int main() {
     }                                       // one rewind frees all of it
 }
 ```
-
+ 
 No stack was created by hand: the calling thread has a default set of stacks,
 created on first use. You can also create and pass stacks explicitly (see below).
-
+ 
 ## The rules
-
+ 
 topstack is fast because it doesn't track objects individually. In return, there are
 a few rules. Breaking one stops the program with a message that says what happened,
 instead of corrupting memory.
-
+ 
 1. **Only the top of a stack grows.** A `GrowBuf` owns the top of its stack while it
    grows. If something else is allocated on the same stack afterwards, the buffer is
    *sealed*; pushing to it again before that allocation is freed is an error. Buffers
@@ -113,16 +111,15 @@ instead of corrupting memory.
    `OptRef16`) stores the distance from itself to its target, so it must live near its
    target, on the same stack. Make such objects with `make` or `push(args...)`, not as
    local variables or temporaries:
-   ```cpp
-   topstack::make<Node>(1, l, r);   // fine: built on the stack
-   buf.push(1, l, r);               // fine
-   buf.push(Node{1, l, r});         // stops (debug): the temporary is on the native stack
-   ```
+```cpp
+topstack::make<Node>(1, l, r);   // fine: built on the stack
+buf.push(1, l, r);               // fine
+buf.push(Node{1, l, r});         // stops (debug): the temporary is on the native stack
+```
 4. **Don't link across stacks or threads.** Each thread has its own stacks, and they
    are released when the thread ends. Don't hand pointers into them to other threads.
-
 ## The pieces
-
+ 
 | Header | What it gives you |
 |---|---|
 | `topstack/stack.hpp` | `Stack`, `Scope`, and `make` / `alloc` on the thread's default stack |
@@ -134,24 +131,24 @@ instead of corrupting memory.
 | `topstack/pmr.hpp` | `StackResource`, for the standard `std::pmr` containers |
 | `topstack/records.hpp` | `RecordBuf<Kinds...>`, `Text`, `Array`: records of different sizes |
 | `topstack/fail.hpp` | `fail`, `catch_from`: return an error from any depth |
-
+ 
 ### `Stack`: one data stack
-
+ 
 A `Stack` reserves a range of address space (2 GB by default, which is also the
 maximum) and commits memory as it is used, so a large reservation costs nothing until
 it is touched.
-
+ 
 ```cpp
 auto [stack, err] = topstack::Stack::create();          // or create(reserve, commit_step)
 if (!stack) std::puts(topstack::to_string(err));
-
+ 
 int*    one  = stack->make<int>(42);                    // constructs in place
 double* many = stack->make_array<double>(1000);
 void*   raw  = stack->alloc(256, 64);                   // bytes, alignment
-
+ 
 auto [p, e] = stack->try_make<std::string>("hello");    // try_: returns the error too
 ```
-
+ 
 - `make` and `alloc` return `nullptr` if the stack is out of space; the `try_` versions
   return `{pointer, error}` so you can tell *why* (`OutOfReserve` or `CommitFailed`).
 - Objects with destructors (like `std::string`) get a cleanup note, and their
@@ -162,35 +159,34 @@ auto [p, e] = stack->try_make<std::string>("hello");    // try_: returns the err
   allocation, like temporaries, can be given back early this way.
 - On Linux, building with `TOPSTACK_PREFAULT` has the kernel get new memory ready ahead
   of the top on another core; see [Prefaulting](#prefaulting).
-
 ### `Scope`: free everything made since it opened
-
+ 
 ```cpp
 {
     topstack::Scope scope(*stack);      // or Scope scope; for the thread's plain stack
     ...                                 // allocate freely
 }                                       // destructors run, then the top moves back
 ```
-
+ 
 Underneath, a scope is `stack.mark()` when it opens and `stack.rewind(mark)` when it
 closes; you can call those yourself. In debug builds, freed memory is overwritten with
 `0xDD` so use-after-free bugs show up quickly.
-
+ 
 ### `GrowBuf<T>`: an array that grows in place
-
+ 
 ```cpp
 topstack::GrowBuf<Token> tokens;              // on a stack lent by the thread's set
 topstack::GrowBuf<Token> mine(*stack);        // or on a stack you choose
-
+ 
 Token* t = tokens.push(kind, start, length);  // constructs in place; nullptr if out of space
 tokens.size(); tokens[3]; for (Token& t : tokens) { ... }
-
+ 
 topstack::GrowBuf<char> text;
 char* p = text.extend(n);                     // n more elements at once, uninitialized
 text.truncate(10);                            // keep the first 10 elements
 text.clear();                                 // empty it; refills from the same place
 ```
-
+ 
 - Elements never move, so pointers and references to them stay valid until the buffer
   is destroyed.
 - Destroying the buffer destroys its elements and gives its space back.
@@ -204,31 +200,30 @@ text.clear();                                 // empty it; refills from the same
 - `truncate(n)` keeps the first `n` elements and destroys the rest; `clear()` destroys
   them all. Either way the buffer keeps its place, so it can be refilled without giving
   its stack back.
-
 ### `StackSet` and the default stacks
-
+ 
 A `StackSet` owns up to 64 stacks. Stack 0 is for plain allocations; stacks 1 to 63 are
 lent to growing buffers, the lowest free one first, and taken back when the buffer is
 destroyed. Freed stacks keep their memory for the next buffer.
-
+ 
 Every thread gets its own set the first time it needs one (`topstack::default_set()`),
 and the stack-free forms use it: `GrowBuf<T> buf;`, `topstack::make<T>(...)`,
 `topstack::alloc(...)`, `topstack::Scope scope;`. You can create your own set too:
-
+ 
 ```cpp
 topstack::StackSet set(std::size_t(1) << 30, std::size_t(256) << 20);   // 1 GB plain, 256 MB buffers
 topstack::GrowBuf<int> xs(set);
 ```
-
+ 
 More than 63 buffers growing at once on one set is treated as a bug (most likely
 buffers that are never destroyed) and stops the program. If the operating system
 refuses to reserve a stack, the buffer has no stack and every push returns `nullptr`.
-
+ 
 ### `StackResource`: the standard containers on a stack
-
+ 
 `StackResource` (in `topstack/pmr.hpp`) is a `std::pmr::memory_resource`, so the
 standard `std::pmr` containers can keep their memory on a stack:
-
+ 
 ```cpp
 {
     topstack::Scope scope;
@@ -238,44 +233,43 @@ standard `std::pmr` containers can keep their memory on a stack:
     ...                                             // allocations are bumps of the top
 }                                                   // the scope frees it all at once
 ```
-
+ 
 It works like `std::pmr::monotonic_buffer_resource`, but grows in place instead of in
 chunks, and frees back to any scope instead of only all at once. Freeing gives memory
 back when it is the newest thing on the stack (`Stack::free_top`); everything else
 waits for the scope. Three rules:
-
+ 
 - **Destroy the containers before the scope that frees their memory ends**: declare
   them after the `Scope`, not before.
 - **A growing vector leaves its old buffers behind** until the scope ends, because they
   aren't at the top any more: `reserve()` up front, or use a `GrowBuf` for big arrays.
 - **One thread**, like the stack it uses. It throws `std::bad_alloc` when the stack runs
   out, as `memory_resource` requires.
-
 This keeps ordinary C++ layout (8-byte pointers, the containers' own node formats), so
 it gives topstack's allocation speed, not its smaller layouts. It is the easiest way to
 move existing code onto a stack, and lets strings and vectors inside topstack nodes
 live on a stack too.
-
+ 
 ### `RecordBuf`: records of different sizes, back to back
-
+ 
 `RecordBuf` (in `topstack/records.hpp`) stores records of several kinds in one buffer,
 each at its own size, like Goose's variable-size enums. Each kind is a plain struct; a
 `Text` or `Array` field holds a run of chars or elements whose length is stored in the
 record:
-
+ 
 ```cpp
 struct Tick {};
 struct Move { int32_t id; int16_t dx, dy; };
 struct Say  { int32_t id; topstack::Text<uint8_t> text; };   // up to 255 chars
 struct Quit { int32_t id; uint8_t code = 0; };
-
+ 
 topstack::RecordBuf<Tick, Move, Say, Quit> log;   // its own stack, grows in place
-
+ 
 log.push(Move{7, 1, -1});                         // 9 bytes: a tag and the fields
 log.push(Say{7, "hello"});                        // 11 bytes: 1 + 4 + 1 + 5
 Say s = log.push(Say{8, topstack::room(3)});      // room for 3 chars, filled after
 s.text[0] = 'h'; s.text[1] = 'e'; s.text[2] = 'y';
-
+ 
 log.for_each(topstack::overload{                  // one lambda per kind, like a match
     [&](const Tick&)   { ... },
     [&](const Move& m) { ... m.dx ... },
@@ -283,7 +277,7 @@ log.for_each(topstack::overload{                  // one lambda per kind, like a
     [&](const Quit& q) { ... },
 });
 ```
-
+ 
 - **Layout:** a one-byte tag (the kind's position in the list), then the fields in
   declaration order with no padding between them. A `Text<Len>` or `Array<T, Len>` is its
   length, stored as `Len`, then its elements. `Move` takes 9 bytes where a
@@ -306,18 +300,17 @@ log.for_each(topstack::overload{                  // one lambda per kind, like a
 - **Checks:** a `Text` longer than its length type holds stops the program, in release
   builds too; using a mark another `truncate` went past, or reading while a record is
   open, is caught in debug builds.
-
 On Goose's records benchmark (`bench/records_topstack_api.cpp`), it is as fast as the
 hand-packed version, with the same 143 MB. From `bench/results/2026-11-28_records_api.txt`,
 GCC / Clang: `RecordBuf` 583 / 595 ms, hand-packed 653 / 579 ms, Goose 567 / 662 ms,
 Goose's expert C++ 1293 / 1207 ms (386 MB).
-
+ 
 ### `fail` and `catch_from`: return an error from any depth
-
+ 
 `fail` (in `topstack/fail.hpp`) sends an error straight back to a caller any number of
 calls up, like Goose's `return ... from`. The functions in between keep plain
 signatures and check nothing:
-
+ 
 ```cpp
 int parse_age(std::string_view s) {
     int v = 0;
@@ -326,12 +319,12 @@ int parse_age(std::string_view s) {
     return v;
 }
 int load(std::string_view s) { return parse_age(s) + 1; }    // nothing about errors
-
+ 
 auto r = topstack::catch_from<const char*>(load, "forty");   // or a lambda
 if (r.failed) ... r.error ...                                // "bad age"
 else          ... r.value ...
 ```
-
+ 
 - **Which `catch_from`:** `fail(e)` goes to the innermost running `catch_from` of `e`'s
   type and skips the others, so catches of different error types can be nested. With
   none, the program stops.
@@ -351,24 +344,23 @@ else          ... r.value ...
 - **Against Goose:** Goose names the function to return from (`from load`) where
   topstack picks the `catch_from` by error type, and its compiler checks a flag after
   each call on the way instead of jumping, so it needs no bookkeeping in objects.
-
 On Goose's calc benchmark (`bench/calc_topstack_fail.cpp`), where a quarter of the
 inputs fail, it is as fast as the same parser returning error codes through every
 level. From `bench/results/2026-11-29_calc_fail.txt`, GCC / Clang: `fail` 726 / 684 ms,
 error codes 726 / 679 ms, Goose 664 / 682 ms, Goose's expert C++ (arena and error
 codes) 721 / 695 ms, all 8.3 MB.
-
+ 
 ### `Ref<T>`, `OptRef<T>` and `Packed<T>`: 4-byte links, packed nodes
-
+ 
 ```cpp
 struct Expr { std::uint8_t tag; };
 struct Bin  : Expr { topstack::Ref<Expr> l, r; };            // 9 bytes
 struct Num  : Expr { topstack::Packed<std::int32_t> v; };    // 5 bytes
-
+ 
 Bin* b = topstack::make<Bin>(Expr{1}, left, right);
 Expr* l = b->l.get();                 // also b->l->..., *b->l, b->l == p
 ```
-
+ 
 - A `Ref<T>` is 4 bytes: the signed distance from the link to its target, as in Goose's
   self-relative references. Following it is one addition.
 - **`Ref<T>` is never null, `OptRef<T>` may be,** like Goose's `T&` and `T&?`. Use
@@ -386,16 +378,15 @@ Expr* l = b->l.get();                 // also b->l->..., *b->l, b->l == p
   checked in debug builds, like `assert`. Define `TOPSTACK_CHECKED_REFS` to keep the
   checks in release builds too. On the benchmarks they cost 0 to 10% (tree, with GCC), and
   24% on bintrees with Clang, where storing links is almost all the work.
-
 ### `Ref16<T>` and `OptRef16<T>`: 2-byte links for big structures
-
+ 
 ```cpp
 struct Bin : Expr { topstack::Ref16<Expr> l, r; };          // 5 bytes instead of 9
 ```
-
+ 
 `Ref16<T>` is used exactly like `Ref<T>`, in half the space, and `OptRef16<T>` like
 `OptRef<T>`:
-
+ 
 - A target within 16 KB of the link is stored directly in the 2 bytes.
 - A farther target gets a *relay*: a 4-byte slot that holds the real offset. Each 64 KB
   region of a stack has its own relay table, found from the link's own address, so a
@@ -404,15 +395,14 @@ struct Bin : Expr { topstack::Ref16<Expr> l, r; };          // 5 bytes instead o
 - In structures built bottom-up, like trees whose children are made before their
   parent, almost every link is near; the benchmark trees end up with a few hundred
   relays among millions of links.
-
 ### `Link8<T>` and `OptLink8<T>`: 1-byte links, set once
-
+ 
 ```cpp
 struct Tree { topstack::Packed<std::int32_t> v; topstack::OptLink8<Tree> left, right; };  // 6 bytes
 Tree* t = topstack::make<Tree>(7, l, r);
 t->left->v;                                     // read like a Ref
 ```
-
+ 
 - A target within 64 bytes of the link is stored directly in its one byte.
 - A farther target gets an *anchor*: a 4-byte `Ref` to the target, made on the stack
   right after the node, and the link's byte points at the anchor. A `Scope` frees
@@ -424,44 +414,43 @@ t->left->v;                                     // read like a Ref
   bytes of its link), and don't put far links in `GrowBuf` elements; each of these is
   checked, and breaking it stops the program with a message.
 - `Link8<T>` is never null, `OptLink8<T>` may be, as with `Ref` and `OptRef`.
-
 Use it for data that is built once, bottom-up, and then read: trees, parsed
 expressions, syntax trees. Children made just before their parent are almost always
 within 64 bytes, so nearly every link takes one byte.
-
+ 
 ### Which link to use
-
+ 
 Smaller links take a few more instructions to store and follow. When the data fits in
 the CPU's cache, that shows and wider links are faster; when it doesn't, smaller nodes
 mean fewer cache misses and can be faster too. Measured on this machine (faster
 compiler of the two):
-
+ 
 | Benchmark | Data | `Ref` (4 bytes) | `Ref16` (2 bytes) | `Link8` (1 byte) |
 |---|---|---|---|---|
 | bintrees | trees of at most a few MB, rebuilt millions of times | **370 ms**, 17.9 MB | 404 ms, 9.9 MB | 462 ms, **8.3 MB** |
 | tree | one tree of 33 million nodes | 1120 ms, 386 MB | **872 ms**, 259 MB | 1110 ms, **202 MB** |
 | interp | one expression tree, about 22 MB | 101 ms, 21.6 MB | 96 ms, 15.8 MB | **90 ms, 13.2 MB** |
 | sexp | a parsed text, about 380 MB, much of it the text | **1677 ms**, 379 MB | 1725 ms, **323 MB** | (not ported) |
-
+ 
 So: `Ref` for small, hot data or data that changes; `Ref16` for big structures;
 `Link8` for the least memory on data that is built once, where it is also the fastest
 on interp. On tree, `Link8` uses 22% less memory than `Ref16` but is 27% slower here
 (on another machine it was faster), so measure on yours.
-
+ 
 ## Building and testing
-
+ 
 topstack is header-only: add `include/` to your include path. It needs C++20.
-
+ 
 ```sh
 ./test.sh
 ```
-
+ 
 builds each test twice, once normally and once with AddressSanitizer and
 UndefinedBehaviorSanitizer, builds three of them again with `TOPSTACK_NO_FAIL` and,
 where liburing is installed, four with `TOPSTACK_PREFAULT` (normally and with the
 sanitizers), then builds two small programs that check plain-stack-only use and a
 GrowBuf in a global variable, and runs them all, stopping at the first failure:
-
+ 
 ```
 tests/stack_test.cpp       Stack, alloc, marks, Scope, make, cleanups
 tests/grow_buf_test.cpp    GrowBuf: growth, sealing, ownership, moving, truncate
@@ -477,42 +466,42 @@ tests/color_test.cpp       stack coloring: offsets, and Ref16 relays at a stack'
 tests/plain_only.cpp       Scope() and make() with only stack.hpp included
 tests/global_buf.cpp       a GrowBuf in a global variable exits cleanly
 ```
-
+ 
 The tests that check that rule violations stop the program use `fork`, so they are
 POSIX-only. GitHub Actions runs `./test.sh` on every push. With CMake,
 `-DTOPSTACK_PREFAULT=ON` turns on [prefaulting](#prefaulting) for everything that links
 `topstack::topstack`.
-
+ 
 ## Finding where Scopes go: topstack-scopes
-
+ 
 A `Scope` frees everything made since it opened, so it's safe in a function only when
 nothing the function makes, or anything it calls makes, is still used after it returns.
 `tools/topstack-scopes` checks that across a whole project and writes the Scopes in.
 Your code doesn't change apart from the lines it adds.
-
+ 
 It's a Clang tool, built on its own (Ubuntu: `apt install llvm-18-dev libclang-18-dev`):
-
+ 
 ```sh
 cmake -S tools/topstack-scopes -B tools/topstack-scopes/build
 cmake --build tools/topstack-scopes/build
 tools/topstack-scopes/tests/check.sh
 ```
-
+ 
 It reads your project from `compile_commands.json` (CMake writes one with
 `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`):
-
+ 
 ```sh
 topstack-scopes -p build --project             # where Scopes can go
 topstack-scopes -p build --project --explain   # and why each other function gets none
 topstack-scopes -p build --project --fix       # write them in
 ```
-
+ 
 ```
 tree.cpp:14: warning: nothing 'tree_local' allocates outlives it; add `topstack::Scope scope;`
 use.cpp:5: warning: nothing 'use_add' allocates outlives it; add `topstack::Scope scope;`
 loops.cpp:15: warning: nothing one iteration of this loop in 'many_trees' allocates outlives the iteration; add `topstack::Scope scope;`
 ```
-
+ 
 A Scope goes at the start of a function body, or of a loop body when each iteration's
 memory is done with by the end of the iteration. It names the stack the memory is on:
 `Scope scope;` for the plain stack, `Scope scope(s);` for a `Stack&` parameter or a
@@ -521,11 +510,11 @@ they include) while still reading the whole project. Files named without `--proj
 are read alone: calls into other files count as unknown code, and templates from
 headers get no Scope, since other files may use them with other types. `--low-memory`
 keeps one file parsed at a time: slower, same answers.
-
+ 
 To see suggestions while building, set it as CMake's clang-tidy:
 `set(CMAKE_CXX_CLANG_TIDY /path/to/topstack-scopes)`. Each file is then read alone, as
 above, so it suggests fewer; `--project` is the full answer.
-
+ 
 How it decides: for every function it works out which stacks it leaves memory on, and
 whether that memory can leave it — returned, stored through a parameter or `this`, kept
 in a global, passed to code it can't see. Callers get the callee's answers, round after
@@ -535,27 +524,27 @@ function pointers (any function of that type whose address is taken), destructor
 templates (a Scope only where every instance agrees), and indices: a number made from a
 pointer difference counts as a pointer, as do numbers read from wherever such numbers
 are stored.
-
+ 
 It assumes no undefined behavior, that C library functions don't use topstack, that
 function pointers and virtual calls only reach code in the project, and one thread per
 stack. It doesn't yet look at `if` blocks or other plain blocks, or at stacks it can't
 name at the start of the function (a local `unique_ptr<Stack>`), and code outside
 `compile_commands.json` is unknown, so a function calling it gets no Scope. The Scope
 is named `scope`; a function that already has a `scope` needs it renamed.
-
+ 
 ## Performance
-
+ 
 All numbers are from one machine and one run: WSL2 (Linux 6.6) on a 16-core AMD Ryzen 9
 6900HX, GCC 13.3 and Clang 18.1, `-O2` (`bench/results/2026-11-30_1813.txt`; the
 bumpalo and protobuf rows from `2026-11-30_2037.txt`, run right after). Each program ran
 7 times; the first 2 runs are warm-ups and the tables show the fastest of the rest.
 Memory is peak resident memory. Every program printed exactly what Goose's own version
 prints.
-
+ 
 The benchmarks are all 16 of [Goose's own](https://github.com/aardappel/goose/tree/master/bench)
 (`bench/` in the Goose repository), at the largest sizes Goose's runner uses. To keep
 the comparison fair:
-
+ 
 - **Every side is built with both GCC and Clang**, Goose included, and the faster
   build counts. (Which compiler wins varies a lot: Goose's blur runs 5x faster with
   Clang, its bintrees 20% faster with GCC.)
@@ -569,12 +558,11 @@ the comparison fair:
 - **Huge pages are off** for everyone, topstack included (it asks for them by default;
   the benchmark scripts build it with `TOPSTACK_NO_HUGE_PAGES`). What they add is in
   [Huge pages](#huge-pages) below.
-
 ### Summary
-
+ 
 How many times faster topstack is / how many times less memory it uses. Above 1.00x,
 topstack wins.
-
+ 
 | Benchmark | vs Goose | vs expert C++ | vs Rust |
 |---|---|---|---|
 | bintrees | 0.71x / 1.00x | 1.11x / **4.04x** | **1.23x / 3.12x** |
@@ -594,15 +582,15 @@ topstack wins.
 | respond | 0.80x / 1.00x | 1.01x / 1.00x | **1.20x** / 1.00x |
 | blur | 0.81x / 1.00x | 1.01x / 1.00x | 0.87x / 1.00x |
 | **geometric mean** | **0.88x / 0.99x** | **1.11x / 1.44x** | **1.12x / 1.40x** |
-
+ 
 What it shows:
-
+ 
 - **Against Goose, Goose is ahead overall** when each side brings its best: topstack
   runs at 0.88x Goose's speed with the same memory. Most of the gap is in three places:
   - **Designs topstack has no port of:** Goose's CSR graph (more than 4x faster than
     the linked graph that topstack, like Goose's main version, builds), its streaming
     respond, and its dictionary for words. Comparing only the same data structures,
-    topstack is within 2% of Goose's speed (**0.98x**) with 1.01x its memory.
+    topstack is within 2% of Goose's speed (**0.98x**) and uses 1% less memory (1.01x).
   - **bintrees** (0.71x): how the allocation compiles inside the recursion, below.
   - **blur** (0.81x): Goose's loop, built with Clang, is faster than the same loop in
     C++ and Rust too. topstack's version uses the expert C++ loop and now runs even
@@ -615,7 +603,11 @@ What it shows:
 - **Against expert C++ and Rust: about 1.1x faster with 1.4x less memory**, and up to
   2.4x faster (records against Rust) and 4.3x less memory (records against Rust).
   topstack loses where they use a different design (CSR graph; structure-of-arrays
-  particles), and by a few percent on sum, calc and, against Rust, blur.
+  particles), and by a few percent on sum, calc and, against Rust, blur. Comparing only
+  the same data structures (leaving out their CSR and nested-vector graphs, their
+  streaming responds and C++'s structure-of-arrays particles), topstack is **1.24x
+  faster than expert C++ and 1.25x faster than Rust**, with the same 1.44x and 1.40x
+  less memory.
 - **With [prefaulting](#prefaulting)** (opt-in, Linux), topstack is 14% faster on these
   benchmarks for 7% more memory: about 1.02x Goose's speed overall and 1.13x on the
   same data structures.
@@ -626,11 +618,10 @@ What it shows:
   allocator with the same 8-byte pointers, topstack is about even with the best of them,
   and ahead where small trees are made and thrown away. See
   [Other allocators](#other-allocators-on-bintrees-depth-19).
-
 ### Times and memory
-
+ 
 Each cell: time, peak memory, and which version. **Bold** marks the best in a row.
-
+ 
 | Benchmark | Goose | topstack | Expert C++ | Rust |
 |---|---|---|---|---|
 | **bintrees**, depth 19 | **281 ms**, 25.5 MB; `&<varint>`: 480 ms, **8.3 MB** | 396 ms, 17.9 MB (`OptRef`); 499 ms, **8.3 MB** (`OptLink8`) | 439 ms, 33.5 MB (vector arena) | 489 ms, 25.9 MB (Vec arena) |
@@ -649,13 +640,13 @@ Each cell: time, peak memory, and which version. **Bold** marks the best in a ro
 | **calc**, 1.6M inputs | 636 ms | 662 ms (`Ref16`) | 671 ms (arena + error codes) | **593 ms** (arena + Result) |
 | **respond**, 1.6M requests | DTO: 651 ms; streaming: **511 ms** | DTO: 641 ms | streaming: 650 ms | streaming: 766 ms |
 | **blur**, 8192×8192 | **430 ms** | 533 ms | 537 ms (row pointers) | 464 ms |
-
+ 
 calc and respond use 8.4 MB in every version, blur 130 MB. words' C++ and Rust
 versions hash with FNV-1a, one byte at a time; Goose and topstack use Goose's own hash,
 8 bytes at a time.
-
+ 
 ### Stack coloring
-
+ 
 Every stack lives in a 16 GB block aligned to 16 GB, which is how a `Ref16` finds its
 relay tables. Each stack's data used to start exactly at its block's start, so the same
 offset in two stacks had the same low 34 address bits. Code that goes through two
@@ -664,29 +655,29 @@ is because AMD's Zen cores predict an L1 cache way from a hash of address bits 1
 and with huge pages even the physical addresses line up. blur's two images are two growing buffers
 on two stacks, read and written at the same offsets; that is why it was 24% slower than
 the same loop in C++.
-
+ 
 Now each stack's data starts a different number of pages into its block, 0 to 1 MB,
 spread so that stacks made one after another land far apart. On this machine blur's 16
 passes got 20 to 25% faster, and building its two images 1.4x faster with 4 KB pages and
 4x faster with huge pages (the default build); in the tables, blur went from 714 to
 533 ms. The other benchmarks don't go through two stacks in lockstep and didn't change
 beyond run-to-run noise. An Intel Xeon showed no effect either way.
-
+ 
 ### Huge pages
-
+ 
 topstack asks the system for huge pages (2 MB instead of 4 KB) for each stack's memory
 beyond its first 2 MB, so big data needs far fewer TLB entries, and turns them off for
 the first 2 MB, so small stacks stay small. `TOPSTACK_NO_HUGE_PAGES` turns this off.
 Goose turns them off for the first 2 MB too, but never asks for them beyond it, and
 glibc's `malloc` only asks when told to (`GLIBC_TUNABLES=glibc.malloc.hugetlb=1`).
-
+ 
 What a program gets depends on the system setting
 (`/sys/kernel/mm/transparent_hugepage/enabled`). `bench/compare_hugepages.sh` runs
 everything under both (`bench/results/2026-11-30_1813.txt`); best of GCC and Clang.
-
+ 
 **`madvise`** (Ubuntu's default): only programs that ask get huge pages, so Goose runs
 without them. Huge pages off → on:
-
+ 
 | Benchmark | topstack | expert C++ (with the tunable) | Goose |
 |---|---|---|---|
 | tree | 873 → **721 ms** (−17%) | 1227 → 902 ms (−27%) | 1222 ms |
@@ -696,10 +687,10 @@ without them. Huge pages off → on:
 | words | 2361 → **1827 ms** (−23%) | 3473 → 2421 ms (−30%) | 2126 ms |
 | lru | 3280 → 2901 ms (−12%) | 3168 → **2812 ms** (−11%) | 3002 ms |
 | scene | 744 → **592 ms** (−20%) | 978 → 671 ms (−31%) | 718 ms |
-
+ 
 **`always`**: every program gets huge pages beyond the first 2 MB without asking, Goose
 and plain C++ included, so this is like for like:
-
+ 
 | Benchmark | topstack | expert C++ | Goose |
 |---|---|---|---|
 | tree | **728 ms** | 883 ms | 895 ms |
@@ -709,7 +700,7 @@ and plain C++ included, so this is like for like:
 | words | 1642 ms | 2122 ms | **1580 ms** |
 | lru | 2842 ms | 2728 ms | **2649 ms** |
 | scene | **592 ms** | 638 ms | 606 ms |
-
+ 
 - **topstack's default is 10 to 23% faster** on these benchmarks, for 0 to 1.0% more
   memory (each stack's last huge page is backed in full), with nothing to set.
 - **Under `madvise`, topstack is the fastest on five of the seven;** C++ with the
@@ -722,9 +713,8 @@ and plain C++ included, so this is like for like:
 - The main tables keep huge pages off for everyone. (With `defrag` at `madvise`, as
   here, a program that doesn't ask only gets huge pages when they're free at once; one
   that asks may wait for the system to make them.)
-
 ### Prefaulting
-
+ 
 The first write to each new 4 KB page stops the program while the kernel finds, zeroes
 and maps the page. For a program that fills hundreds of MB, that is a large part of its
 time, and no allocator can avoid it. With `TOPSTACK_PREFAULT` (opt-in; Linux 5.14 or
@@ -734,17 +724,17 @@ kernel worker does it on another core while the program goes on. It only acts wh
 pages are 4 KB: built with `TOPSTACK_NO_HUGE_PAGES`, or on a system with transparent huge
 pages set to `never`. With huge pages there are 512 times fewer faults, and it would only
 use more memory.
-
+ 
 Turn it on for the whole program: `-DTOPSTACK_PREFAULT=ON` with CMake, which also links
 liburing, or `-DTOPSTACK_PREFAULT` on every file's command line plus `-luring` (Ubuntu:
 `apt install liburing-dev`). It adds two members to `Stack`, so it must be the same in
 every file. Where io_uring isn't allowed (Docker's default profile, old kernels), the
 program runs as without it.
-
+ 
 From `bench/results/2026-11-30_prefault.txt` (`bench/compare_prefault.sh`), huge pages
 off as in the tables above; topstack's fastest version (best of GCC and Clang) and
 smallest memory, without and with prefaulting:
-
+ 
 | Benchmark | Time | Ratio | Memory |
 |---|---|---|---|
 | bintrees | 344 → 341 ms | 0.99x | 5.5 → 6.5 MB |
@@ -764,7 +754,7 @@ smallest memory, without and with prefaulting:
 | respond | 626 → 631 ms | 1.01x | 1.6 → 1.8 MB |
 | blur | 521 → 450 ms | 0.86x | 130 → 143 MB |
 | **geometric mean** | | **0.86x** | **1.07x** |
-
+ 
 - **14% faster overall, for 7% more memory.** Programs that write a lot of fresh
   memory gain most: push 1.9x, sum 1.5x, strlist 1.35x, tree, records, sexp and blur
   1.16 to 1.2x. Programs that keep reusing the same memory (bintrees, graph, particles,
@@ -779,13 +769,12 @@ smallest memory, without and with prefaulting:
 - A stack should be destroyed on the thread that grew it, as topstack's rules already
   ask; otherwise a request may still be running when its memory is unmapped, which the
   kernel handles safely but can cost a little memory.
-
 ### A real library: cJSON
-
+ 
 [cJSON](https://github.com/DaveGamble/cJSON) ported three ways, on the three files of
 the nativejson-benchmark (`bench/compare_json.sh`), against cJSON itself and
 [RapidJSON](https://rapidjson.org/) 1.1.0:
-
+ 
 - **Level 1, allocator hooks** (`bench/json/cjson.cpp -DHOOKS=1`): cJSON's own
   `cJSON.c`, unchanged, given a topstack stack through `cJSON_InitHooks`. `free` only
   takes back the newest allocation, and a `Scope` frees each document without
@@ -805,11 +794,10 @@ the nativejson-benchmark (`bench/compare_json.sh`), against cJSON itself and
   reads 13% of canada's numbers one or two steps off the nearest double (a 64-bit
   integer times a power of ten, rounded twice). Every other version reads numbers
   exactly; the script checks that all of them agree.
-
 From `bench/results/2026-11-30_1813.txt`; best of GCC and Clang;
 200, 100 and 10 rounds. **Parse and walk**, time and peak memory (the peak includes the
 input text and about 1.2 MB for the program itself):
-
+ 
 | | twitter (632 KB) | citm_catalog (1.7 MB) | canada (2.3 MB) |
 |---|---|---|---|
 | cJSON | 324 ms, 3.9 MB | 358 ms, 6.9 MB | 210 ms, 16.5 MB |
@@ -821,10 +809,10 @@ input text and about 1.2 MB for the program itself):
 | RapidJSON `Parse` | 334 ms, 3.5 MB | 281 ms, 5.8 MB | 114 ms, 8.7 MB |
 | RapidJSON `ParseInsitu` | 168 ms, 3.1 MB | 204 ms, 5.8 MB | 107 ms, 8.6 MB |
 | RapidJSON, inexact numbers | 174 ms, 3.1 MB | 198 ms, 5.8 MB | 63 ms, 8.7 MB |
-
+ 
 **The tree itself**, the bytes one parsed document uses (the same on any machine, and
 for the fast builds):
-
+ 
 | | twitter | citm_catalog | canada |
 |---|---|---|---|
 | cJSON | 1.87 MB | 3.88 MB | 13.4 MB |
@@ -833,11 +821,11 @@ for the fast builds):
 | **level 3** | **0.44 MB** | **0.47 MB** | **1.28 MB** |
 | RapidJSON `Parse` | 0.76 MB | 1.09 MB | 2.68 MB |
 | RapidJSON `ParseInsitu` | 0.44 MB + input | 1.02 MB + input | 2.68 MB + input |
-
+ 
 (In situ, the strings stay in the input text, which has to be kept as long as the tree.)
-
+ 
 **Parse, walk and print:**
-
+ 
 | | twitter | citm_catalog | canada |
 |---|---|---|---|
 | cJSON | 640 ms | 595 ms | 915 ms |
@@ -848,7 +836,7 @@ for the fast builds):
 | level 3, fast | 234 ms | 184 ms | 209 ms |
 | RapidJSON, best exact | 284 ms | 257 ms | 180 ms |
 | RapidJSON, inexact numbers | 273 ms | 246 ms | **137 ms** |
-
+ 
 - **Hooks alone make cJSON 1.2 to 1.5x faster**, with no change to cJSON: allocation
   becomes a bump and freeing a document a single step. The tree also shrinks by 20 to
   26% (no `malloc` headers). Printing can use a bit more memory than with `malloc`, because
@@ -870,14 +858,13 @@ for the fast builds):
   with the fast code; building bottom-up looks at each key twice).
 - The fast builds' peak memory is 0.2 to 0.4 MB higher: the code for `from_chars` and
   `to_chars`, linked in statically. Their trees are the same size.
-
 ### Other allocators, on bintrees (depth 19)
-
+ 
 The well-known C++ arenas on the same program, each node allocated before its children,
 16-byte pointer nodes, and every library used both its usual way and its fastest way
 (`bench/compare_arenas.sh`: Folly v2026.11.23.00, BDE 4.39.0.0, Boost 1.83, mimalloc
 2.1.2). From `bench/results/2026-11-28_arenas.txt`, best of GCC and Clang:
-
+ 
 | | Time | Memory |
 |---|---|---|
 | **topstack `StackResource`** (`std::pmr`) | **362 ms** | 33.6 MB |
@@ -895,26 +882,26 @@ The well-known C++ arenas on the same program, each node allocated before its ch
 | Boost `pmr::monotonic_buffer_resource`, reused buffer / one per tree | 648 / 689 ms | 49.5 / 33.2 MB |
 | Folly `SysArena`, one per tree | 1045 ms | 33.6 MB |
 | mimalloc heap per tree (`mi_heap_destroy`) | 1046 ms | 33.6 MB |
-
+ 
 The rest, from the first bintrees section of `bench/results/2026-11-30_1813.txt`
 (Goose 281 ms; topstack `OptRef` 396 ms and the vector arena 439 ms in that run):
-
+ 
 | | Time | Memory |
 |---|---|---|
 | Rust `Vec` arena | 489 ms | 25.9 MB |
 | LLVM `BumpPtrAllocator` | 925 to 1085 ms | 33.8 MB |
 | C++ new/delete | 2496 ms | 65.5 MB |
 | Rust `Box` | 3039 ms | 65.9 MB |
-
+ 
 Per-node allocation with faster `malloc`s, from the malloc section of
 `bench/results/2026-11-30_1813.txt` (Goose: 269 ms):
-
+ 
 | | Time | Memory |
 |---|---|---|
 | C++ new/delete with mimalloc / tcmalloc / jemalloc / glibc | 1312 / 1673 / 2110 / 2340 ms | 34 / 41 / 42 / 66 MB |
 | Rust `Box` with mimalloc | 1572 ms | 34.2 MB |
 | LLVM `BumpPtrAllocator` with tcmalloc / mimalloc | 451 / 475 ms | 40.5 / 42.1 MB |
-
+ 
 - **topstack's `OptRef` is 1.11x faster than the fastest other arena** (the vector
   arena) with half its memory, and `OptLink8` uses 6 to 9x less memory than any of
   them. This comes from 4-, 2- and 1-byte links, which only work because a stack's
@@ -941,9 +928,8 @@ Per-node allocation with faster `malloc`s, from the malloc section of
 - Google's protobuf `Arena`, from the same file (Goose 263 ms, topstack `OptRef`
   367 ms): 617 ms and 50 MB with one arena reused for every tree, and 1916 to 2063 ms
   (34 MB) with a new arena or a `Reset()` per tree, about as slow as plain new/delete. (`bench/compare_protobuf.sh` runs it; it needs `libprotobuf-dev`.)
-
 ### More tree benchmarks on the best arenas
-
+ 
 tree, interp, sexp, calc and scene on BDE's `SequentialPool` and
 `std::pmr::monotonic_buffer_resource`, the fastest other arenas above. Each benchmark
 is one program (`bench/*_arena.cpp`) built once per arena with 8-byte pointers, so the
@@ -952,7 +938,7 @@ allocator is the only difference (`bench/arena.h`): Goose's idiomatic C++ versio
 From `bench/results/2026-11-28_arenas_more.txt` (`bench/compare_arenas_more.sh`), and
 for tree and interp from `bench/results/2026-11-28_arenas_more_tree_interp.txt`, a rerun
 with topstack's fastest versions of those two added; best of GCC and Clang:
-
+ 
 | | topstack, 8-byte pointers | BDE `SequentialPool` | `std::pmr` | topstack's own version |
 |---|---|---|---|---|
 | tree | 1216 ms, 770 MB | 1104 ms, 770 MB | 1077 ms, 770 MB | **920 ms, 259 MB** (`OptRef16`) |
@@ -960,7 +946,7 @@ with topstack's fastest versions of those two added; best of GCC and Clang:
 | sexp | 2888 ms, 635 MB | 2863 ms, 664 MB | 2801 ms, 635 MB | **1741 ms, 379 MB** (`OptRef`) |
 | calc | **653 ms** | 690 ms | 693 ms (reused buffer), 749 ms | 685 ms (`Ref16`) |
 | scene | 961 ms, 220 MB | 954 ms, 220 MB | 957 ms, 221 MB | **741 ms, 184 MB** (`Ref`, one array) |
-
+ 
 - **As a plain allocator, topstack is about even with both.** On sexp and scene the
   three are within 3% of each other. On tree they swapped places between the two runs:
   topstack with pointers was the fastest in the first (1096 ms against BDE's 1104 and
@@ -973,31 +959,30 @@ with topstack's fastest versions of those two added; best of GCC and Clang:
   links on interp.
 - calc's trees are small enough to stay in the CPU's cache, so smaller links don't help
   there: topstack's own version, with 2-byte links, is 5% slower than with pointers.
-
 ### Where the rest of Goose's speed comes from
-
+ 
 On `bintrees`, the remaining gap is how the allocation compiles inside the recursion,
 not the allocator's design. Goose's allocation is a plain bump: each stack has a guard
 region after it and the kernel backs pages as they are first touched, so there is no
 limit check, and Goose passes the stack's top into each function and returns it, so it
 stays in a CPU register for the whole recursion. topstack's `alloc` keeps the top in
 memory and checks the limit, so a full stack returns null instead of crashing.
-
+ 
 Written Goose's way by hand (`bench/bintrees_thread.cpp`: the top passed through calls,
 no check), the same benchmark runs in **216 ms with GCC, 23% faster than Goose** (281 ms
 in the same run). With Clang it takes 396 ms, because Clang doesn't inline the recursive
 calls. Removing only the check from topstack, as an experiment, gained 0 to 9% with GCC
 and up to 22% with Clang, so the check is only part of the gap; the rest is still under
 investigation. Getting this automatically needs compiler support; see the roadmap.
-
+ 
 ### Reproducing
-
+ 
 From `bench/`, with Goose built at `~/programming/goose/build/goose` (or set `GOOSE=`):
-
+ 
 ```sh
 ./report.sh
 ```
-
+ 
 runs everything (about an hour and a half) and saves the output in `bench/results/`;
 `./report.sh hugepages json` runs just those two scripts, and so on. The individual
 scripts are `compare.sh` (bintrees, push, std::pmr, Goose's C++ and Rust),
@@ -1013,22 +998,22 @@ downloads and builds Folly and BDE, and needs the packages listed at its top),
 `compare_arenas_more.sh` (tree, interp, sexp, calc and scene on BDE and `std::pmr`) and
 `compare_prefault.sh` (`TOPSTACK_PREFAULT` off and on; it needs liburing).
 Requirements beyond GCC and Clang:
-
+ 
 ```sh
 sudo apt install llvm-18-dev libmimalloc2.0 libjemalloc2 libtcmalloc-minimal4t64 libprotobuf-dev rapidjson-dev liburing-dev
 git clone https://github.com/mknejp/vmcontainer.git ~/programming/vmcontainer
 curl --proto '=https' -sSf https://sh.rustup.rs | sh        # for the Rust rows
 ```
-
+ 
 C++ programs are linked with `-static-libstdc++` so that loading the C++ standard
 library (about 2.4 MB) doesn't count against them; Goose and Rust programs don't pay
 it either. Each section of a run measures Goose again, and the machine's speed drifts
 by up to 10% over a run, so compare rows within one section. Every script builds Goose
 and the C++ versions with both GCC and Clang, and Goose's tree benchmarks also with
 `&<varint>` links (`*_goose_varint`).
-
+ 
 ## How it works
-
+ 
 - **Every stack is a 16 GB block of address space aligned to 16 GB:** up to 2 GB of
   data near the start, and room for `Ref16` relay tables after it. Because of the
   alignment, any address inside a stack finds its block's start by masking off the low
@@ -1060,9 +1045,8 @@ and the C++ versions with both GCC and Clang, and Goose's tree benchmarks also w
   the 64 KB region the *link* is in. The first 32 slots of every region are packed
   together (256 bytes per region); a region that needs more gets its own table. When a
   region's table is full, a slot whose link no longer refers to it is reused.
-
 ## Limitations
-
+ 
 - **Benchmarked on Linux only.** macOS and Windows pass the tests in CI, but nothing
   has been timed there. On Windows the tests that check that rule violations stop the
   program don't run yet (they use `fork()`). Stack sizes are rounded up to whole pages,
@@ -1094,9 +1078,8 @@ and the C++ versions with both GCC and Clang, and Goose's tree benchmarks also w
   AMD, not on an Intel Xeon). GCC and Clang also differ a lot on some benchmarks, up to
   5x where one vectorizes a loop and the other doesn't; the tables show the faster of
   the two.
-
 ## Roadmap
-
+ 
 - **Compiler tools.** `topstack-scopes` finds where Scopes go (see above). Next, a Clang plugin that checks topstack's rules at compile time,
   starting with links in local variables and temporaries, then "only the top grows",
   then narrow links where they can be proven to stay near. After that, an LLVM pass that
@@ -1111,13 +1094,12 @@ and the C++ versions with both GCC and Clang, and Goose's tree benchmarks also w
 - **Real programs:** cJSON is ported (see "A real library: cJSON"); next, a small C
   compiler (chibicc).
 - **Windows:** the rule-violation tests, without `fork()`.
-
 ## Credits and license
-
+ 
 topstack's design follows [Goose](https://github.com/aardappel/goose)'s data stacks,
 relative references and stack assignment; the benchmark programs and their checksums
 come from Goose's benchmark suite. Files copied from Goose (`bench/bench.h`, the
 `.goose` programs and the C++ benchmark sources) are under the Apache License 2.0;
 `NOTICE` lists them and the files based on them. See `bench/LICENSE-goose`.
-
+ 
 topstack itself is released under the Apache License 2.0; see `LICENSE` and `NOTICE`.
