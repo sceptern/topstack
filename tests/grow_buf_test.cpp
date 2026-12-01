@@ -158,8 +158,8 @@ int main() {
         GrowBuf<std::uint64_t> buf(*s);
         std::size_t pushed = 0;
         while (buf.push(pushed)) ++pushed;
-        CHECK(pushed == 4096 / sizeof(std::uint64_t));
         CHECK(pushed == s->reserved() / sizeof(std::uint64_t));
+        CHECK(buf.size() == pushed);
     }
 
     // extend: adds n elements at once, contiguous with what was there.
