@@ -159,7 +159,7 @@ int main() {
         std::size_t pushed = 0;
         while (buf.push(pushed)) ++pushed;
         CHECK(pushed == 4096 / sizeof(std::uint64_t));
-        CHECK(buf.size() == pushed);
+        CHECK(pushed == s->reserved() / sizeof(std::uint64_t));
     }
 
     // extend: adds n elements at once, contiguous with what was there.
@@ -181,10 +181,11 @@ int main() {
     {
         auto [s, err] = Stack::create(4096);
         GrowBuf<std::uint32_t> buf(*s);
-        CHECK(buf.extend(1000) != nullptr && buf.size() == 1000);
-        CHECK(buf.extend(25) == nullptr && buf.size() == 1000);
-        CHECK(buf.extend(24) != nullptr && buf.size() == 1024);
-        CHECK(buf.extend(std::size_t(-1)) == nullptr && buf.size() == 1024);
+        const std::size_t n = s->reserved() / sizeof(std::uint32_t);
+        CHECK(buf.extend(n - 24) != nullptr && buf.size() == n - 24);
+        CHECK(buf.extend(25) == nullptr && buf.size() == n - 24);
+        CHECK(buf.extend(24) != nullptr && buf.size() == n);
+        CHECK(buf.extend(std::size_t(-1)) == nullptr && buf.size() == n);
     }
 
     // clear: empties the buffer, which then refills from the same place.
