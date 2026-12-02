@@ -1,0 +1,159 @@
+#pragma once
+#include <topstack/grow_buf.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+#include <utility>
+
+#ifndef TOPSTACK_POOL_CHECKS
+#  ifdef NDEBUG
+#    define TOPSTACK_POOL_CHECKS 0
+#  else
+#    define TOPSTACK_POOL_CHECKS 1
+#  endif
+#endif
+
+namespace topstack {
+
+template <class T>
+class SlotPool {
+    static_assert(std::is_default_constructible_v<T> && std::is_move_assignable_v<T>,
+                  "SlotPool<T> needs T{} (what a freed slot holds) and move assignment "
+                  "(how a slot is reused)");
+
+public:
+    SlotPool() : SlotPool(default_set()) {}
+    explicit SlotPool(StackSet& set)
+        : items_(set), free_(set)
+        #if TOPSTACK_POOL_CHECKS
+        , freed_(set)
+        #endif
+        {}
+
+    SlotPool(const SlotPool&) = delete;
+    SlotPool& operator=(const SlotPool&) = delete;
+    SlotPool(SlotPool&& other) noexcept
+        : items_(std::move(other.items_)), free_(std::move(other.free_)),
+        #if TOPSTACK_POOL_CHECKS
+          freed_(std::move(other.freed_)),
+          #endif
+          free_top_(std::exchange(other.free_top_, other.free_.data())) {}
+    SlotPool& operator=(SlotPool&& other) noexcept {
+        items_ = std::move(other.items_);
+        free_ = std::move(other.free_);
+#if TOPSTACK_POOL_CHECKS
+        freed_ = std::move(other.freed_);
+#endif
+        free_top_ = std::exchange(other.free_top_, other.free_.data());
+        return *this;
+    }
+
+    template <class... Args>
+    T* make(Args&&... args) {
+        if (free_top_ != free_.data()) {
+            std::uint32_t i = free_top_[-1];
+            items_[i] = T(std::forward<Args>(args)...);
+            --free_top_;
+            #if TOPSTACK_POOL_CHECKS
+            set_freed(i, false);
+            #endif
+            return &items_[i];
+        }
+        if (items_.size() >= max_slots) {
+            return nullptr;
+        }
+        #if TOPSTACK_POOL_CHECKS
+        if (items_.size() % 64 == 0 && !freed_.push(std::uint64_t(0))) {
+            return nullptr;
+        }
+        #endif
+        return items_.push(std::forward<Args>(args)...);
+    }
+
+    void free(T* p) { free_index(index_of(p)); }
+
+    void free_index(std::size_t i) {
+        if (i >= items_.size()) {
+            rule_violation("SlotPool::free_index: not a slot of this pool");
+        }
+        #if TOPSTACK_POOL_CHECKS
+        if (is_freed(i)) {
+            rule_violation("SlotPool: a slot was freed twice");
+        }
+        #endif
+        if constexpr (!std::is_trivially_destructible_v<T>) {
+            items_[i] = T{};
+        }
+        push_free(i);
+        #if TOPSTACK_POOL_CHECKS
+        set_freed(i, true);
+        #endif
+    }
+
+    void recycle_all() {
+        free_top_ = free_.data();
+        for (std::size_t i = items_.size(); i > 0;) {
+            --i;
+            if constexpr (!std::is_trivially_destructible_v<T>) {
+                items_[i] = T{};
+            }
+            push_free(i);
+        }
+        #if TOPSTACK_POOL_CHECKS
+        for (std::uint64_t& w : freed_) {
+            w = ~std::uint64_t(0);
+        }
+        #endif
+    }
+
+    std::size_t index_of(const T* p) const {
+        std::uintptr_t a = reinterpret_cast<std::uintptr_t>(p);
+        std::uintptr_t first = reinterpret_cast<std::uintptr_t>(items_.begin());
+        std::uintptr_t last = reinterpret_cast<std::uintptr_t>(items_.end());
+        if (a < first || a >= last || (a - first) % sizeof(T) != 0) {
+            rule_violation("SlotPool: the pointer is not to a slot of this pool");
+        }
+        return (a - first) / sizeof(T);
+    }
+
+    T& operator[](std::size_t i)             { return items_[i]; }
+    const T& operator[](std::size_t i) const { return items_[i]; }
+
+    std::size_t slots() const { return items_.size(); }
+    std::size_t live() const  { return items_.size() - free_count(); }
+
+private:
+    static constexpr std::size_t max_slots = std::uint32_t(-1);
+
+    GrowBuf<T> items_;
+    GrowBuf<std::uint32_t> free_;
+    #if TOPSTACK_POOL_CHECKS
+    GrowBuf<std::uint64_t> freed_;
+    #endif
+    std::uint32_t* free_top_ = free_.data();
+
+    std::size_t free_count() const {
+        return static_cast<std::size_t>(free_top_ - free_.begin());
+    }
+    void push_free(std::size_t i) {
+        if (free_top_ != free_.end()) {
+            *free_top_++ = static_cast<std::uint32_t>(i);
+        } else if (free_.push(static_cast<std::uint32_t>(i))) {
+            free_top_ = free_.data() + free_.size();
+        } else {
+            rule_violation("SlotPool: no room left for its list of free slots");
+        }
+    }
+    #if TOPSTACK_POOL_CHECKS
+
+    bool is_freed(std::size_t i) const { return freed_[i / 64] >> (i % 64) & 1; }
+    void set_freed(std::size_t i, bool on) {
+        std::uint64_t bit = std::uint64_t(1) << (i % 64);
+        if (on) freed_[i / 64] |= bit;
+        else    freed_[i / 64] &= ~bit;
+    }
+    #endif
+};
+
+} // namespace topstack
