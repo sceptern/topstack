@@ -131,6 +131,7 @@ buf.push(Node{1, l, r});         // stops (debug): the temporary is on the nativ
 | `topstack/pmr.hpp` | `StackResource`, for the standard `std::pmr` containers |
 | `topstack/records.hpp` | `RecordBuf<Kinds...>`, `Text`, `Array`: records of different sizes |
 | `topstack/fail.hpp` | `fail`, `catch_from`: return an error from any depth |
+| `topstack/scratch.hpp` | `Scratch`: temporaries freed at the end of a block, results kept in place |
  
 ### `Stack`: one data stack
  
@@ -171,6 +172,37 @@ auto [p, e] = stack->try_make<std::string>("hello");    // try_: returns the err
 Underneath, a scope is `stack.mark()` when it opens and `stack.rewind(mark)` when it
 closes; you can call those yourself. In debug builds, freed memory is overwritten with
 `0xDD` so use-after-free bugs show up quickly.
+ 
+### `Scratch`: temporaries by name, results kept in place
+ 
+A `Scope` frees everything made since it opened, so a result made inside it is freed
+too. `Scratch` turns this around: it is a temporary area you allocate into by name, and
+everything else is kept. What plain `make` makes, in your code or in helpers that know
+nothing about `Scratch`, is made where it will stay.
+ 
+```cpp
+#include <topstack/scratch.hpp>
+ 
+Tree* build(const Input& in) {
+    topstack::Scratch tmp;
+    auto* work = tmp.make<Work>(in);          // temporary: freed with tmp
+    Tree* t = topstack::make<Tree>(in.size()); // kept, never moves
+    fill(*t, *work);                          // what fill makes with make: kept too
+    return t;
+}                                             // work freed here; the tree stays
+```
+ 
+- `tmp` has the same calls as a `Stack` (`make`, `alloc`, `make_array`, the `try_`
+  versions), and `tmp.stack()` for code that takes a `Stack&`. What is made on it is
+  freed at its closing brace, destructors and all, like a `Scope`, including by `fail`.
+- Each thread has two scratch stacks, made on its first `Scratch`. Nested Scratches take
+  turns between them, so they work at any depth of nesting or recursion, and a function
+  can put its results on its caller's scratch stack (pass `tmp.stack()` down).
+- Use the innermost `Scratch`: allocating on an outer one while a newer one on the same
+  stack is open would have the newer one free it. Debug builds stop the program.
+- Small links can't cross stacks: a `Ref` in `tmp`'s data can't point at kept data on
+  the plain stack, or the other way. Link temporaries to kept data with raw pointers.
+- Kept results are freed by whatever `Scope` is around the call.
  
 ### `GrowBuf<T>`: an array that grows in place
  
@@ -461,6 +493,7 @@ tests/link8_test.cpp       Link8: near links, anchors, freeing, the rules
 tests/pmr_test.cpp         StackResource with the standard pmr containers
 tests/records_test.cpp     RecordBuf: layout, Text and Array, open, edit, mark and truncate
 tests/fail_test.cpp        fail and catch_from: depths, freeing, nesting, the rules
+tests/scratch_test.cpp     Scratch: what is kept, nesting, recursion, fail, threads, the rules
 tests/prefault_test.cpp    TOPSTACK_PREFAULT: contents while the kernel populates ahead
 tests/color_test.cpp       stack coloring: offsets, and Ref16 relays at a stack's far end
 tests/plain_only.cpp       Scope() and make() with only stack.hpp included

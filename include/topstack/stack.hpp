@@ -321,64 +321,9 @@ struct MakeResult {
 
 template <class T, bool Nullable> class BasicLink8;
 
-class Scope;
-template <class T> class Escape;
-namespace detail {
-
-struct EscapeEntry {
-    Scope* scope;
-    char* at;
-    std::size_t size, align;
-    std::size_t final;
-    void (*move)(void* to, void* from);
-    void (*destroy)(void*);
-};
-inline thread_local std::size_t escape_count = 0;
-inline std::vector<EscapeEntry>& escape_list() {
-    static thread_local std::vector<EscapeEntry> list;
-    return list;
-}
-inline thread_local Scope* innermost_scope = nullptr;
-
-struct Relocation {
-    std::uintptr_t lo, hi;
-    const EscapeEntry* first;
-    const EscapeEntry* last;
-    char* base;
-};
-inline thread_local const Relocation* relocating = nullptr;
-
-inline const void* relocate_target(const void* t) {
-    const Relocation& r = *relocating;
-    std::uintptr_t p = reinterpret_cast<std::uintptr_t>(t);
-    if (!t || p < r.lo || p >= r.hi) {
-        return t;
-    }
-    for (const EscapeEntry* e = r.first; e != r.last; ++e) {
-        std::uintptr_t at = reinterpret_cast<std::uintptr_t>(e->at);
-        if (p >= at && p - at < e->size) {
-            return r.base + e->final + (p - at);
-        }
-    }
-    rule_violation("an escaping link points at something its Scope frees: let its target "
-                   "escape too, or link to something made before the Scope");
-}
-
-template <class T>
-inline T* relocated(T* t) {
-    if (relocating) [[unlikely]] {
-        return static_cast<T*>(const_cast<void*>(relocate_target(t)));
-    }
-    return t;
-}
-
-} // namespace detail
-
 class Stack {
     template <class T> friend class GrowBuf;
     template <class T, bool Nullable> friend class BasicLink8;
-    friend class Scope;
-    template <class T> friend class Escape;
     public:
         struct Mark {
             std::size_t top_;
@@ -631,93 +576,15 @@ class Scope {
     private:
         Stack& stack_;
         Stack::Mark mark_;
-        Scope* outer_;
-        std::size_t escapes_at_;
-        std::size_t escapes_end_;
         TOPSTACK_NO_UNIQUE_ADDRESS detail::Unwind unwind_;
-        template <class T> friend class Escape;
-
-        TOPSTACK_SLOW_PATH void end_with_escapes() {
-            std::vector<detail::EscapeEntry>& list = detail::escape_list();
-            std::vector<detail::EscapeEntry> mine;
-            std::size_t keep = escapes_at_;
-            for (std::size_t i = escapes_at_; i < list.size(); ++i) {
-                if (list[i].scope == this) {
-                    mine.push_back(list[i]);
-                } else {
-                    list[keep++] = list[i];
-                }
-            }
-            list.resize(keep);
-            detail::escape_count = keep;
-            if (mine.empty()) {
-                stack_.rewind(mark_);
-                return;
-            }
-            Stack& s = stack_;
-            if (s.grower_ && static_cast<std::size_t>(s.grower_->end - s.base_) > mark_.top_) {
-                rule_violation("a Scope would free part of a GrowBuf that is still growing: the buffer "
-                            "grew after the Scope began. Create the buffer inside the Scope, or give "
-                            "the Scope's allocations a different stack.");
-
-            }
-            s.reclaim_top();
-            while (s.notes_.size() > mark_.notes) {
-                Note n = s.notes_.back();
-                s.notes_.pop_back();
-                n.destroy(n.object);
-            }
-
-            char* base = s.base_;
-            detail::Relocation r{reinterpret_cast<std::uintptr_t>(base + mark_.top_), reinterpret_cast<std::uintptr_t>(s.cur_), mine.data(), mine.data() + mine.size(), base};
-            for (const detail::EscapeEntry& e : mine) {
-                char* to = base + e.final;
-                if (!e.move) {
-                    if (to != e.at) {
-                        std::memmove(to, e.at, e.size);
-                    }
-                    continue;
-                }
-                if (to + e.size <= e.at) {
-                    detail::relocating = &r;
-                    e.move(to, e.at);
-                    detail::relocating = nullptr;
-                } else {
-                    void* spare = s.alloc(e.size, e.align);
-                    if (!spare) {
-                        rule_violation("out of memory while moving an Escape's value");
-                    }
-                    detail::relocating = &r;
-                    e.move(spare, e.at);
-                    detail::relocating = nullptr;
-                    e.move(to, spare);
-                }
-            }
-            const detail::EscapeEntry& last = mine.back();
-            s.rewind({last.final + last.size, mark_.notes, &s});
-            for (const detail::EscapeEntry& e : mine) {
-                if (e.destroy) {
-                    s.add_cleanup(base + e.final, e.destroy);
-                }
-            }
-        }
-
     public:
-        explicit Scope(Stack& s)
-            : stack_(s), mark_(s.mark()), outer_(detail::innermost_scope),
-                escapes_at_(detail::escape_count), escapes_end_(mark_.top_) {
-            detail::innermost_scope = this;
+        explicit Scope(Stack& s) : stack_(s), mark_(s.mark()) {
             detail::link_if_catching(unwind_, this);
         }
         inline Scope();
         ~Scope() {
             detail::unlink_if_linked(unwind_);
-            detail::innermost_scope = outer_;
-            if (detail::escape_count != escapes_at_) [[unlikely]] {
-                end_with_escapes();
-            } else {
-                stack_.rewind(mark_);
-            }
+            stack_.rewind(mark_);
         }
         Scope(const Scope&) = delete;
         Scope& operator=(const Scope&) = delete;

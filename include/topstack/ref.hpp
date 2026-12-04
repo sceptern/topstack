@@ -24,8 +24,8 @@ class BasicRef {
 public:
     BasicRef() = default;                          // OptRef: null. Ref: unset until assigned.
     BasicRef(T* target) { set(target); }
-    BasicRef(const BasicRef& other) { set(detail::relocated(other.get())); }
-    BasicRef& operator=(const BasicRef& other) { set(detail::relocated(other.get())); return *this; }
+    BasicRef(const BasicRef& other) { set(other.get()); }
+    BasicRef& operator=(const BasicRef& other) { set(other.get()); return *this; }
     BasicRef& operator=(T* target) { set(target); return *this; }
 
     // Only an OptRef can be null. For a Ref, writing nullptr doesn't compile.

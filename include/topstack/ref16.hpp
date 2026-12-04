@@ -12,8 +12,8 @@ class BasicRef16 {
     public:
         BasicRef16() = default;
         BasicRef16(T* target) { set(target); }
-        BasicRef16(const BasicRef16& other) { set(detail::relocated(other.get())); }
-        BasicRef16& operator=(const BasicRef16& other) { set(detail::relocated(other.get())); return *this; }
+        BasicRef16(const BasicRef16& other) { set(other.get()); }
+        BasicRef16& operator=(const BasicRef16& other) { set(other.get()); return *this; }
         BasicRef16& operator=(T* target) { set(target); return *this; }
 
         BasicRef16(std::nullptr_t) requires Nullable {}
