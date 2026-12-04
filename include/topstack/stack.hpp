@@ -681,6 +681,7 @@ class Scope {
                 if (to + e.size <= e.at) {
                     detail::relocating = &r;
                     e.move(to, e.at);
+                    detail::relocating = nullptr;
                 } else {
                     void* spare = s.alloc(e.size, e.align);
                     if (!spare) {

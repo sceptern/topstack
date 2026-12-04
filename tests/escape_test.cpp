@@ -320,6 +320,7 @@ int main() {
         Node* tmp = make<Node>(1, nullptr);
         Escape<Node16> e(2, tmp);
     }));
+    CHECK(topstack::detail::relocating == nullptr);
 
     std::printf(failures ? "\n%d check(s) failed\n" : "\nall checks passed\n", failures);
     return failures ? 1 : 0;
