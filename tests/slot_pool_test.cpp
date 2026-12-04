@@ -144,6 +144,8 @@ int main() {
         CHECK(pool.live() == 8);
         int* p = pool.make(-2);
         CHECK(pool.index_of(p) == 2 && pool[2] == -2);
+        CHECK(pool.make_index(-7) == 7 && pool[7] == -7);   // reuses the slot freed first
+        CHECK(pool.make_index(100) == 10 && pool[10] == 100 && pool.slots() == 11);
     }
 
     // recycle_all: everything free, memory kept, slots reused from 0 up.
@@ -214,7 +216,6 @@ int main() {
 
     // Rule violations stop the program.
     CHECK(aborts([] { SlotPool<int> pool; (void)pool.make(1); int x = 0; pool.free(&x); }));
-    CHECK(aborts([] { SlotPool<int> pool; (void)pool.make(1); pool.free_index(1); }));
     CHECK(aborts([] {
         SlotPool<Enemy> pool; Enemy* e = pool.make(1, 0.f, 0.f);
         pool.free(reinterpret_cast<Enemy*>(reinterpret_cast<char*>(e) + 4));   // inside a slot
@@ -223,6 +224,7 @@ int main() {
         SlotPool<int> a, b; (void)a.make(1); int* q = b.make(2); a.free(q);    // another pool's
     }));
 #if TOPSTACK_POOL_CHECKS
+    CHECK(aborts([] { SlotPool<int> pool; (void)pool.make(1); pool.free_index(1); }));
     CHECK(aborts([] { SlotPool<int> pool; int* p = pool.make(1); pool.free(p); pool.free(p); }));
     CHECK(aborts([] {
         SlotPool<int> pool; (void)pool.make(1); pool.recycle_all(); pool.free_index(0);

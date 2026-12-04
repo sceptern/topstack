@@ -42,9 +42,9 @@ public:
     SlotPool& operator=(SlotPool&& other) noexcept {
         items_ = std::move(other.items_);
         free_ = std::move(other.free_);
-#if TOPSTACK_POOL_CHECKS
+        #if TOPSTACK_POOL_CHECKS
         freed_ = std::move(other.freed_);
-#endif
+        #endif
         free_top_ = std::exchange(other.free_top_, other.free_.data());
         return *this;
     }
@@ -71,13 +71,20 @@ public:
         return items_.push(std::forward<Args>(args)...);
     }
 
+    // make, returning the slot's number (as Goose's alloc_index), or -1 if out of memory.
+    template <class... Args>
+    std::size_t make_index(Args&&... args) {
+        T* p = make(std::forward<Args>(args)...);
+        return p ? static_cast<std::size_t>(p - items_.data()) : std::size_t(-1);
+    }
+
     void free(T* p) { free_index(index_of(p)); }
 
     void free_index(std::size_t i) {
+        #if TOPSTACK_POOL_CHECKS
         if (i >= items_.size()) {
             rule_violation("SlotPool::free_index: not a slot of this pool");
         }
-        #if TOPSTACK_POOL_CHECKS
         if (is_freed(i)) {
             rule_violation("SlotPool: a slot was freed twice");
         }

@@ -11,25 +11,33 @@
 namespace topstack {
 
 namespace detail {
+
     struct ScratchState {
-        std::unique_ptr<Stack> stacks[2];
-        int depth = 0;
-        int open[2] = {0, 0};
+        Stack* stacks[2];
+        int depth;
+        int open[2];
     };
-    inline thread_local ScratchState scratch;
+    inline thread_local ScratchState scratch{};
+
+    struct ScratchOwner {
+        std::unique_ptr<Stack> stacks[2];
+        ~ScratchOwner() { scratch.stacks[0] = scratch.stacks[1] = nullptr; }
+    };
 
     TOPSTACK_SLOW_PATH inline Stack& make_scratch_stack(int which) {
+        static thread_local ScratchOwner owner;
         auto [s, err] = Stack::create();
         if (!s) {
             std::fprintf(stderr, "topstack: the OS refused to reserve this thread's scratch stack\n");
             std::abort();
         }
-        scratch.stacks[which] = std::move(s);
+        owner.stacks[which] = std::move(s);
+        scratch.stacks[which] = owner.stacks[which].get();
         return *scratch.stacks[which];
     }
 
     inline Stack& scratch_stack(int which) {
-        Stack* s = scratch.stacks[which].get();
+        Stack* s = scratch.stacks[which];
         if (s) [[likely]] {
             return *s;
         }
