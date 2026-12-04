@@ -20,7 +20,7 @@ run() {
     fi
 }
 
-for t in stack_test grow_buf_test stack_set_test ref_test ref16_test link8_test pmr_test records_test fail_test prefault_test color_test slot_pool_test inspect_test scratch_test; do
+for t in stack_test grow_buf_test stack_set_test ref_test ref16_test link8_test pmr_test records_test fail_test prefault_test color_test slot_pool_test inspect_test scratch_test safe_ptr_test; do
     echo "== $t"
     $CXX $F tests/$t.cpp -o build/$t
     run build/$t
