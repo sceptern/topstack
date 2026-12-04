@@ -46,6 +46,12 @@ public:
         return n;
     }
     int lent() const { return std::popcount(busy_); }
+    const Stack* find(int i) const {
+        return i >= 0 && i < max_stacks ? stacks_[i].get() : nullptr;
+    }
+    bool is_lent(int i) const {
+        return i > 0 && i < max_stacks && (busy_ >> i & 1);
+    }
 
 private:
     Stack* get(int i) {

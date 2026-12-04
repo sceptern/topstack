@@ -28,7 +28,7 @@ if(TOPSTACK_BUILD_TESTS)
     # These check that rule violations stop the program by running them in a fork()ed
     # child, which Windows doesn't have.
     set(posix_tests stack_test grow_buf_test stack_set_test ref_test ref16_test link8_test records_test fail_test slot_pool_test)
-    set(tests pmr_test prefault_test color_test plain_only global_buf)
+    set(tests pmr_test prefault_test color_test inspect_test escape_test plain_only global_buf)
     if(NOT WIN32)
         list(PREPEND tests ${posix_tests})
     endif()
