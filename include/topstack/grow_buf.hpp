@@ -55,14 +55,13 @@ public:
 
     template <class... Args>
     T* push(Args&&... args) {
-        char* next = state_.end + sizeof(T);
-        if (next > state_.cap) [[unlikely]] {
-            if (!make_room(next)) {
+        if (!(sizeof(T) <= static_cast<std::size_t>(state_.cap - state_.end))) [[unlikely]] {
+            if (!make_room(sizeof(T))) {
                 return nullptr;
             }
         }
         T* obj = new (state_.end) T(std::forward<Args>(args)...);
-        state_.end = next;
+        state_.end += sizeof(T);
         return obj;
     }
 
@@ -70,14 +69,14 @@ public:
         if (n > relay::max_data / sizeof(T)) {
             return nullptr;
         }
-        char* next = state_.end + n * sizeof(T);
-        if (next > state_.cap) [[unlikely]] {
-            if (!make_room(next)) {
+        std::size_t bytes = n * sizeof(T);
+        if (!(bytes <= static_cast<std::size_t>(state_.cap - state_.end))) [[unlikely]] {
+            if (!make_room(bytes)) {
                 return nullptr;
             }
         }
         T* first = reinterpret_cast<T*>(state_.end);
-        state_.end = next;
+        state_.end += bytes;
         return first;
     }
 
@@ -144,9 +143,12 @@ private:
         state_.cap = stack_->base_ + stack_->usable();
     }
 
-    TOPSTACK_SLOW_PATH bool make_room(char* next) {
+    TOPSTACK_SLOW_PATH bool make_room(std::size_t bytes) {
         if (!stack_) {
             assert(set_ && "push to a moved-from GrowBuf");
+            return false;
+        }
+        if (reinterpret_cast<std::uintptr_t>(data_) % alignof(T) != 0) {
             return false;
         }
         Stack& s = *stack_;
@@ -161,13 +163,13 @@ private:
                     : "push to a GrowBuf after a rewind freed part of it");
             }
             acquire();
-            if (next <= state_.cap) {
+            if (bytes <= static_cast<std::size_t>(state_.cap - state_.end)) {
                 return true;
             }
         }
-        std::size_t need = static_cast<std::size_t>(next - s.base_);
-        if (need > s.limit_ || !s.advance(need)) {
-            return false;                         // out of reserved space, or the OS refused
+        std::size_t offset = static_cast<std::size_t>(state_.end - s.base_);
+        if (offset > s.limit_ || bytes > s.limit_ - offset || !s.advance(offset + bytes)) {
+            return false;
         }
         state_.cap = s.base_ + s.usable();
         return true;
