@@ -1,0 +1,569 @@
+# topstack guide
+
+The pieces of topstack in detail, how to use them, and how they work. The
+[README](../README.md) has the overview, the rules and the benchmarks;
+[MEMORY_SAFETY.md](../MEMORY_SAFETY.md) has what is checked where.
+
+## Contents
+
+- [The pieces](#the-pieces): one table of headers, then each piece
+- [`Stack`](#stack-one-data-stack), [`Scope`](#scope-free-everything-made-since-it-opened),
+  [`Scratch`](#scratch-temporaries-by-name-results-kept-in-place)
+- [`GrowBuf<T>`](#growbuft-an-array-that-grows-in-place),
+  [`StackSet`](#stackset-and-the-default-stacks),
+  [`StackResource`](#stackresource-the-standard-containers-on-a-stack)
+- [`RecordBuf`](#recordbuf-records-of-different-sizes-back-to-back),
+  [`fail` and `catch_from`](#fail-and-catch_from-return-an-error-from-any-depth)
+- Links: [`Ref`](#reft-optreft-and-packedt-4-byte-links-packed-nodes),
+  [`Ref16`](#ref16t-and-optref16t-2-byte-links-for-big-structures),
+  [`Link8`](#link8t-and-optlink8t-1-byte-links-set-once),
+  [which to use](#which-link-to-use)
+- [`SlotPool<T>`](#slotpoolt-objects-freed-one-at-a-time),
+  [`Tracked<T>` and `SafePtr<T>`](#trackedt-and-safeptrt-pointers-that-know-when-their-object-is-gone),
+  [`Inspector`](#inspector-what-the-stacks-hold)
+- [Finding where Scopes go: topstack-scopes](#finding-where-scopes-go-topstack-scopes)
+- [Tests](#tests)
+- [How it works](#how-it-works)
+
+## The pieces
+
+| Header | What it gives you |
+|---|---|
+| `topstack/stack.hpp` | `Stack`, `Scope`, and `make` / `alloc` on the thread's default stack |
+| `topstack/stack_set.hpp` | `StackSet`, `default_set()`, `plain_stack()` (included by `stack.hpp`) |
+| `topstack/grow_buf.hpp` | `GrowBuf<T>` |
+| `topstack/scratch.hpp` | `Scratch`: temporaries freed at the end of a block, results kept in place |
+| `topstack/ref.hpp` | `Ref<T>`, `OptRef<T>`, `Packed<T>` |
+| `topstack/ref16.hpp` | `Ref16<T>`, `OptRef16<T>` |
+| `topstack/link8.hpp` | `Link8<T>`, `OptLink8<T>` |
+| `topstack/records.hpp` | `RecordBuf<Kinds...>`, `Text`, `Array`: records of different sizes |
+| `topstack/slot_pool.hpp` | `SlotPool<T>`: objects freed one at a time |
+| `topstack/safe_ptr.hpp` | `Tracked<T>`, `SafePtr<T>`: pointers that know when their object is gone |
+| `topstack/pmr.hpp` | `StackResource`, for the standard `std::pmr` containers |
+| `topstack/fail.hpp` | `fail`, `catch_from`: return an error from any depth |
+| `topstack/inspect.hpp` | `Inspector`: what each stack holds, for debugging |
+
+### `Stack`: one data stack
+
+A `Stack` reserves a range of address space (2 GB by default, which is also the
+maximum) and commits memory as it is used, so a large reservation costs nothing until
+it is touched.
+
+```cpp
+auto [stack, err] = topstack::Stack::create();          // or create(reserve, commit_step)
+if (!stack) std::puts(topstack::to_string(err));
+
+int*    one  = stack->make<int>(42);                    // constructs in place
+double* many = stack->make_array<double>(1000);
+void*   raw  = stack->alloc(256, 64);                   // bytes, alignment
+
+auto [p, e] = stack->try_make<std::string>("hello");    // try_: returns the error too
+```
+
+- `make` and `alloc` return `nullptr` if the stack is out of space; the `try_` versions
+  return `{pointer, error}` so you can tell *why* (`OutOfReserve` or `CommitFailed`).
+- Objects with destructors (like `std::string`) get a cleanup note, and their
+  destructors run, newest first, when their scope ends.
+- `make_array` is for types without destructors.
+- `free_top(p, bytes)` frees an allocation if it is the newest thing on the stack (it
+  ends at the top), and returns whether it did. Memory freed in reverse order of
+  allocation, like temporaries, can be given back early this way.
+- On Linux, building with `TOPSTACK_PREFAULT` has the kernel get new memory ready ahead
+  of the top on another core; see [Prefaulting](../README.md#prefaulting).
+### `Scope`: free everything made since it opened
+
+```cpp
+{
+    topstack::Scope scope(*stack);      // or Scope scope; for the thread's plain stack
+    ...                                 // allocate freely
+}                                       // destructors run, then the top moves back
+```
+
+Underneath, a scope is `stack.mark()` when it opens and `stack.rewind(mark)` when it
+closes; you can call those yourself. In debug builds, freed memory is overwritten with
+`0xDD` so use-after-free bugs show up quickly.
+
+### `Scratch`: temporaries by name, results kept in place
+
+A `Scope` frees everything made since it opened, so a result made inside it is freed
+too. `Scratch` turns this around: it is a temporary area you allocate into by name, and
+everything else is kept. What plain `make` makes, in your code or in helpers that know
+nothing about `Scratch`, is made where it will stay.
+
+```cpp
+#include <topstack/scratch.hpp>
+
+Tree* build(const Input& in) {
+    topstack::Scratch tmp;
+    auto* work = tmp.make<Work>(in);          // temporary: freed with tmp
+    Tree* t = topstack::make<Tree>(in.size()); // kept, never moves
+    fill(*t, *work);                          // what fill makes with make: kept too
+    return t;
+}                                             // work freed here; the tree stays
+```
+
+- `tmp` has the same calls as a `Stack` (`make`, `alloc`, `make_array`, the `try_`
+  versions), and `tmp.stack()` for code that takes a `Stack&`. What is made on it is
+  freed at its closing brace, destructors and all, like a `Scope`, including by `fail`.
+- Each thread has two scratch stacks, made on its first `Scratch`. Nested Scratches take
+  turns between them, so they work at any depth of nesting or recursion, and a function
+  can put its results on its caller's scratch stack (pass `tmp.stack()` down).
+- Use the innermost `Scratch`: allocating on an outer one while a newer one on the same
+  stack is open would have the newer one free it. Debug builds stop the program.
+- Small links can't cross stacks: a `Ref` in `tmp`'s data can't point at kept data on
+  the plain stack, or the other way. Link temporaries to kept data with raw pointers.
+- Kept results are freed by whatever `Scope` is around the call.
+
+### `GrowBuf<T>`: an array that grows in place
+
+```cpp
+topstack::GrowBuf<Token> tokens;              // on a stack lent by the thread's set
+topstack::GrowBuf<Token> mine(*stack);        // or on a stack you choose
+
+Token* t = tokens.push(kind, start, length);  // constructs in place; nullptr if out of space
+tokens.size(); tokens[3]; for (Token& t : tokens) { ... }
+
+topstack::GrowBuf<char> text;
+char* p = text.extend(n);                     // n more elements at once, uninitialized
+text.truncate(10);                            // keep the first 10 elements
+text.clear();                                 // empty it; refills from the same place
+```
+
+- Elements never move, so pointers and references to them stay valid until the buffer
+  is destroyed.
+- Destroying the buffer destroys its elements and gives its space back.
+- A buffer can be moved, for example returned from a function, and keeps growing in its
+  new home. A moved-from buffer may only be destroyed or assigned to.
+- A push is a compare and a store; it only leaves that fast path to commit more memory
+  or to resume after being sealed.
+- `extend(n)` adds `n` elements in one step without initializing them (for element
+  types that need no constructor, such as bytes); it is the way to write variable-size
+  records into a byte buffer. It returns `nullptr` if out of space.
+- `truncate(n)` keeps the first `n` elements and destroys the rest; `clear()` destroys
+  them all. Either way the buffer keeps its place, so it can be refilled without giving
+  its stack back.
+### `StackSet` and the default stacks
+
+A `StackSet` owns up to 64 stacks. Stack 0 is for plain allocations; stacks 1 to 63 are
+lent to growing buffers, the lowest free one first, and taken back when the buffer is
+destroyed. Freed stacks keep their memory for the next buffer.
+
+Every thread gets its own set the first time it needs one (`topstack::default_set()`),
+and the stack-free forms use it: `GrowBuf<T> buf;`, `topstack::make<T>(...)`,
+`topstack::alloc(...)`, `topstack::Scope scope;`. You can create your own set too:
+
+```cpp
+topstack::StackSet set(std::size_t(1) << 30, std::size_t(256) << 20);   // 1 GB plain, 256 MB buffers
+topstack::GrowBuf<int> xs(set);
+```
+
+More than 63 buffers growing at once on one set is treated as a bug (most likely
+buffers that are never destroyed) and stops the program. If the operating system
+refuses to reserve a stack, the buffer has no stack and every push returns `nullptr`.
+
+### `StackResource`: the standard containers on a stack
+
+`StackResource` (in `topstack/pmr.hpp`) is a `std::pmr::memory_resource`, so the
+standard `std::pmr` containers can keep their memory on a stack:
+
+```cpp
+{
+    topstack::Scope scope;
+    topstack::StackResource res;                    // the thread's plain stack, or res(stack)
+    std::pmr::vector<int> v(&res);
+    std::pmr::unordered_map<std::pmr::string, int> counts(&res);
+    ...                                             // allocations are bumps of the top
+}                                                   // the scope frees it all at once
+```
+
+It works like `std::pmr::monotonic_buffer_resource`, but grows in place instead of in
+chunks, and frees back to any scope instead of only all at once. Freeing gives memory
+back when it is the newest thing on the stack (`Stack::free_top`); everything else
+waits for the scope. Three rules:
+
+- **Destroy the containers before the scope that frees their memory ends**: declare
+  them after the `Scope`, not before.
+- **A growing vector leaves its old buffers behind** until the scope ends, because they
+  aren't at the top any more: `reserve()` up front, or use a `GrowBuf` for big arrays.
+- **One thread**, like the stack it uses. It throws `std::bad_alloc` when the stack runs
+  out, as `memory_resource` requires.
+This keeps ordinary C++ layout (8-byte pointers, the containers' own node formats), so
+it gives topstack's allocation speed, not its smaller layouts. It is the easiest way to
+move existing code onto a stack, and lets strings and vectors inside topstack nodes
+live on a stack too.
+
+### `RecordBuf`: records of different sizes, back to back
+
+`RecordBuf` (in `topstack/records.hpp`) stores records of several kinds in one buffer,
+each at its own size, like Goose's variable-size enums. Each kind is a plain struct; a
+`Text` or `Array` field holds a run of chars or elements whose length is stored in the
+record:
+
+```cpp
+struct Tick {};
+struct Move { int32_t id; int16_t dx, dy; };
+struct Say  { int32_t id; topstack::Text<uint8_t> text; };   // up to 255 chars
+struct Quit { int32_t id; uint8_t code = 0; };
+
+topstack::RecordBuf<Tick, Move, Say, Quit> log;   // its own stack, grows in place
+
+log.push(Move{7, 1, -1});                         // 9 bytes: a tag and the fields
+log.push(Say{7, "hello"});                        // 11 bytes: 1 + 4 + 1 + 5
+Say s = log.push(Say{8, topstack::room(3)});      // room for 3 chars, filled after
+s.text[0] = 'h'; s.text[1] = 'e'; s.text[2] = 'y';
+
+log.for_each(topstack::overload{                  // one lambda per kind, like a match
+    [&](const Tick&)   { ... },
+    [&](const Move& m) { ... m.dx ... },
+    [&](const Say& s)  { ... s.text.view() ... },
+    [&](const Quit& q) { ... },
+});
+```
+
+- **Layout:** a one-byte tag (the kind's position in the list), then the fields in
+  declaration order with no padding between them. A `Text<Len>` or `Array<T, Len>` is its
+  length, stored as `Len`, then its elements. `Move` takes 9 bytes where a
+  `std::variant` of these four kinds takes 24.
+- **Kinds are plain structs** (no constructors or base classes; default values are
+  fine) of up to 32 fields, each trivially copyable or a `Text` or `Array`. The library
+  finds the fields itself, with the C++20 technique Boost.PFR uses.
+- **Reading:** `for_each` hands each handler a copy of the record, whose `Text`s point
+  at their chars in the buffer, so they can be kept and changed. A handler missing for
+  a kind is a compile error. `edit` takes records by reference and writes their fixed
+  fields back.
+- **Growing a record:** `log.open(Say{9, ""})` starts a record whose last `Text` or
+  `Array` grows with `append` until `close()` or the end of its block, in place, since
+  it is the top of its stack.
+- **Undo:** `auto m = log.mark();` and later `log.truncate(m);` drop every record pushed
+  after the mark.
+- **No `log[i]`:** a record's position depends on the sizes before it. `bytes()` before a
+  push is the record's offset, and `read_at(offset, ...)` reads it back; store offsets
+  in records to link them (a `Ref` can't be a record field, since records are copied).
+- **Checks:** a `Text` longer than its length type holds stops the program, in release
+  builds too; using a mark another `truncate` went past, or reading while a record is
+  open, is caught in debug builds.
+On Goose's records benchmark (`bench/records_topstack_api.cpp`), it is as fast as the
+hand-packed version, with the same 143 MB. From `bench/results/2026-11-28_records_api.txt`,
+GCC / Clang: `RecordBuf` 583 / 595 ms, hand-packed 653 / 579 ms, Goose 567 / 662 ms,
+Goose's expert C++ 1293 / 1207 ms (386 MB).
+
+### `fail` and `catch_from`: return an error from any depth
+
+`fail` (in `topstack/fail.hpp`) sends an error straight back to a caller any number of
+calls up, like Goose's `return ... from`. The functions in between keep plain
+signatures and check nothing:
+
+```cpp
+int parse_age(std::string_view s) {
+    int v = 0;
+    auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+    if (ec != std::errc{} || end != s.data() + s.size()) topstack::fail("bad age");
+    return v;
+}
+int load(std::string_view s) { return parse_age(s) + 1; }    // nothing about errors
+
+auto r = topstack::catch_from<const char*>(load, "forty");   // or a lambda
+if (r.failed) ... r.error ...                                // "bad age"
+else          ... r.value ...
+```
+
+- **Which `catch_from`:** `fail(e)` goes to the innermost running `catch_from` of `e`'s
+  type and skips the others, so catches of different error types can be nested. With
+  none, the program stops.
+- **The error** must be trivially copyable: a code, an enum, a struct of numbers, a
+  string literal. On failure, `value` is default-constructed.
+- **Memory:** on the way, the Scopes and GrowBufs in the functions `fail` leaves are
+  ended as their destructors would end them (stacks rewound, elements destroyed,
+  buffers' stacks given back), and `catch_from` rewinds the plain stack to where it was,
+  freeing everything made since it began.
+- **The rule:** those functions can't have other local objects with destructors (a
+  `std::string`, a `std::vector`, a `unique_ptr`, a lock), since `fail` jumps over them
+  with `longjmp` instead of unwinding like an exception. Objects made on a stack with
+  `make()` are fine.
+- **Cost:** one `setjmp` per `catch_from` and nothing per call while nothing fails. The
+  bookkeeping makes each Scope and GrowBuf 32 bytes larger; `-DTOPSTACK_NO_FAIL`, for
+  the whole program, removes it along with `fail.hpp`.
+- **Against Goose:** Goose names the function to return from (`from load`) where
+  topstack picks the `catch_from` by error type, and its compiler checks a flag after
+  each call on the way instead of jumping, so it needs no bookkeeping in objects.
+On Goose's calc benchmark (`bench/calc_topstack_fail.cpp`), where a quarter of the
+inputs fail, it is as fast as the same parser returning error codes through every
+level. From `bench/results/2026-11-29_calc_fail.txt`, GCC / Clang: `fail` 726 / 684 ms,
+error codes 726 / 679 ms, Goose 664 / 682 ms, Goose's expert C++ (arena and error
+codes) 721 / 695 ms, all 8.3 MB.
+
+### `Ref<T>`, `OptRef<T>` and `Packed<T>`: 4-byte links, packed nodes
+
+```cpp
+struct Expr { std::uint8_t tag; };
+struct Bin  : Expr { topstack::Ref<Expr> l, r; };            // 9 bytes
+struct Num  : Expr { topstack::Packed<std::int32_t> v; };    // 5 bytes
+
+Bin* b = topstack::make<Bin>(Expr{1}, left, right);
+Expr* l = b->l.get();                 // also b->l->..., *b->l, b->l == p
+```
+
+- A `Ref<T>` is 4 bytes: the signed distance from the link to its target, as in Goose's
+  self-relative references. Following it is one addition.
+- **`Ref<T>` is never null, `OptRef<T>` may be,** like Goose's `T&` and `T&?`. Use
+  `OptRef` where a link can be missing (a leaf's children, the end of a list) and `Ref`
+  everywhere else: it skips the null check on every read and write, which makes
+  link-heavy code faster (an LRU cache 7%, the interp benchmark 11% with GCC).
+  `link = nullptr` and `if (link)` only compile for an `OptRef`; in debug builds, reading
+  a `Ref` before it was set, or setting it to null through a pointer, stops the program.
+- The target must be within 2 GB of the link, which is always true within one stack.
+- Copying a link (or a struct containing one) recomputes the offset for the new place;
+  copying raw bytes with `memcpy` does not.
+- Links and `Packed<T>` have alignment 1, so a node made of a tag, links and `Packed`
+  fields has no padding, and such nodes sit back to back on the stack.
+- **Checks:** storing a target that is too far away (or at the link's own address) is
+  checked in debug builds, like `assert`. Define `TOPSTACK_CHECKED_REFS` to keep the
+  checks in release builds too. On the benchmarks they cost 0 to 10% (tree, with GCC), and
+  24% on bintrees with Clang, where storing links is almost all the work.
+### `Ref16<T>` and `OptRef16<T>`: 2-byte links for big structures
+
+```cpp
+struct Bin : Expr { topstack::Ref16<Expr> l, r; };          // 5 bytes instead of 9
+```
+
+`Ref16<T>` is used exactly like `Ref<T>`, in half the space, and `OptRef16<T>` like
+`OptRef<T>`:
+
+- A target within 16 KB of the link is stored directly in the 2 bytes.
+- A farther target gets a *relay*: a 4-byte slot that holds the real offset. Each 64 KB
+  region of a stack has its own relay table, found from the link's own address, so a
+  `Ref16` needs no extra arguments. Relays are freed together with the data they belong
+  to, including by a `Scope`.
+- In structures built bottom-up, like trees whose children are made before their
+  parent, almost every link is near; the benchmark trees end up with a few hundred
+  relays among millions of links.
+### `Link8<T>` and `OptLink8<T>`: 1-byte links, set once
+
+```cpp
+struct Tree { topstack::Packed<std::int32_t> v; topstack::OptLink8<Tree> left, right; };  // 6 bytes
+Tree* t = topstack::make<Tree>(7, l, r);
+t->left->v;                                     // read like a Ref
+```
+
+- A target within 64 bytes of the link is stored directly in its one byte.
+- A farther target gets an *anchor*: a 4-byte `Ref` to the target, made on the stack
+  right after the node, and the link's byte points at the anchor. A `Scope` frees
+  anchors together with their nodes.
+- An anchor can only be put right after a node while that node is the newest thing on
+  its stack, so **a `Link8` gets its target when its node is made, and never changes
+  after that**: it can't be assigned or copied. The node it points to can still be
+  changed. Make such nodes with `make`, keep them small (an anchor has to be within 63
+  bytes of its link), and don't put far links in `GrowBuf` elements; each of these is
+  checked, and breaking it stops the program with a message.
+- `Link8<T>` is never null, `OptLink8<T>` may be, as with `Ref` and `OptRef`.
+Use it for data that is built once, bottom-up, and then read: trees, parsed
+expressions, syntax trees. Children made just before their parent are almost always
+within 64 bytes, so nearly every link takes one byte.
+
+### Which link to use
+
+Smaller links take a few more instructions to store and follow. When the data fits in
+the CPU's cache, that shows and wider links are faster; when it doesn't, smaller nodes
+mean fewer cache misses and can be faster too. Measured on this machine (faster
+compiler of the two):
+
+| Benchmark | Data | `Ref` (4 bytes) | `Ref16` (2 bytes) | `Link8` (1 byte) |
+|---|---|---|---|---|
+| bintrees | trees of at most a few MB, rebuilt millions of times | **370 ms**, 17.9 MB | 404 ms, 9.9 MB | 462 ms, **8.3 MB** |
+| tree | one tree of 33 million nodes | 1120 ms, 386 MB | **872 ms**, 259 MB | 1110 ms, **202 MB** |
+| interp | one expression tree, about 22 MB | 101 ms, 21.6 MB | 96 ms, 15.8 MB | **90 ms, 13.2 MB** |
+| sexp | a parsed text, about 380 MB, much of it the text | **1677 ms**, 379 MB | 1725 ms, **323 MB** | (not ported) |
+
+So: `Ref` for small, hot data or data that changes; `Ref16` for big structures;
+`Link8` for the least memory on data that is built once, where it is also the fastest
+on interp. On tree, `Link8` uses 22% less memory than `Ref16` but is 27% slower here
+(on another machine it was faster), so measure on yours.
+
+### `SlotPool<T>`: objects freed one at a time
+
+For objects that don't die in stack order (cache entries, graph nodes being edited,
+entities in a game), like Goose's `slot_pool`. A freed slot is reused by a later `make`.
+
+```cpp
+#include <topstack/slot_pool.hpp>
+
+struct Node { int value = 0; Node* next = nullptr; };
+
+topstack::SlotPool<Node> pool;           // on stacks lent by the thread's set
+Node* n = pool.make(Node{1, nullptr});   // reuses the most recently freed slot, or adds one
+std::size_t i = pool.make_index(2, n);   // the same, returning the slot's index
+pool[i].value += 1;
+pool.free(n);                            // or pool.free_index(i)
+pool.index_of(n); pool.slots(); pool.live();
+```
+
+- Slots never move (they are a `GrowBuf`), so pointers to them stay valid while the
+  pool lives.
+- **A freed slot always holds a value of its type:** it is reset to `T{}` and later
+  reused. A stale pointer to it reads whatever is there now, never freed memory: safe,
+  as in Goose, but probably not what you meant. Use `SafePtr` (below) to stop instead.
+- `T` needs `T{}` and move assignment. `make` returns `nullptr` if the pool is out of space.
+- **Checks:** `free_index` of an index outside the pool stops the program in every
+  build; a slot freed twice is caught in debug builds (`TOPSTACK_POOL_CHECKS=1` keeps that
+  check in release builds).
+
+### `Tracked<T>` and `SafePtr<T>`: pointers that know when their object is gone
+
+A `Tracked<T>` is a `T` with a generation number; a `SafePtr<T>` made from it checks that
+number on every use. Using one after its object was destroyed (its `Scope` ended, or
+its pool slot was freed) stops the program with a message, in every build.
+
+```cpp
+#include <topstack/safe_ptr.hpp>
+
+topstack::SafePtr<Node> p;
+{
+    topstack::Scope scope;
+    p = topstack::make<topstack::Tracked<Node>>(1, nullptr);
+    p->value += 1;                  // fine
+}
+if (!p.alive()) { ... }             // the object is gone
+p->value;                           // stops: used after its object was destroyed
+```
+
+- `*t` and `t->` reach a `Tracked<T>`'s value. A `SafePtr<Derived>` converts to a
+  `SafePtr<Base>`, as raw pointers do.
+- **Cost:** a generation table shared by all threads, one load and compare per use.
+  Keep raw pointers for hot paths and `SafePtr` where lifetimes are hard to follow.
+
+### `Inspector`: what the stacks hold
+
+```cpp
+#include <topstack/inspect.hpp>
+
+topstack::Inspector insp;           // the thread's default set; or insp(set, "parser")
+...
+insp.report();                      // a table: each stack's role, use, memory, a hint
+```
+
+`snapshot()` returns the same numbers as data: which stacks are plain, lent to a growing
+buffer or free, and how much each one uses, has committed and has in RAM.
+
+## Finding where Scopes go: topstack-scopes
+
+A `Scope` frees everything made since it opened, so it's safe in a function only when
+nothing the function makes, or anything it calls makes, is still used after it returns.
+`tools/topstack-scopes` checks that across a whole project and writes the Scopes in.
+Your code doesn't change apart from the lines it adds.
+
+It's a Clang tool, built on its own (Ubuntu: `apt install llvm-18-dev libclang-18-dev`):
+
+```sh
+cmake -S tools/topstack-scopes -B tools/topstack-scopes/build
+cmake --build tools/topstack-scopes/build
+tools/topstack-scopes/tests/check.sh
+```
+
+It reads your project from `compile_commands.json` (CMake writes one with
+`-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`):
+
+```sh
+topstack-scopes -p build --project             # where Scopes can go
+topstack-scopes -p build --project --explain   # and why each other function gets none
+topstack-scopes -p build --project --fix       # write them in
+```
+
+```
+tree.cpp:14: warning: nothing 'tree_local' allocates outlives it; add `topstack::Scope scope;`
+use.cpp:5: warning: nothing 'use_add' allocates outlives it; add `topstack::Scope scope;`
+loops.cpp:15: warning: nothing one iteration of this loop in 'many_trees' allocates outlives the iteration; add `topstack::Scope scope;`
+```
+
+A Scope goes at the start of a function body, or of a loop body when each iteration's
+memory is done with by the end of the iteration. It names the stack the memory is on:
+`Scope scope;` for the plain stack, `Scope scope(s);` for a `Stack&` parameter or a
+global. With `--project`, naming files reports on just those (and the project's headers
+they include) while still reading the whole project. Files named without `--project`
+are read alone: calls into other files count as unknown code, and templates from
+headers get no Scope, since other files may use them with other types. `--low-memory`
+keeps one file parsed at a time: slower, same answers.
+
+To see suggestions while building, set it as CMake's clang-tidy:
+`set(CMAKE_CXX_CLANG_TIDY /path/to/topstack-scopes)`. Each file is then read alone, as
+above, so it suggests fewer; `--project` is the full answer.
+
+How it decides: for every function it works out which stacks it leaves memory on, and
+whether that memory can leave it — returned, stored through a parameter or `this`, kept
+in a global, passed to code it can't see. Callers get the callee's answers, round after
+round across the project, until nothing changes. It follows lambdas (and what they
+capture by reference), virtual calls (any override in the project), calls through
+function pointers (any function of that type whose address is taken), destructors,
+templates (a Scope only where every instance agrees), and indices: a number made from a
+pointer difference counts as a pointer, as do numbers read from wherever such numbers
+are stored.
+
+It assumes no undefined behavior, that C library functions don't use topstack, that
+function pointers and virtual calls only reach code in the project, and one thread per
+stack. It doesn't yet look at `if` blocks or other plain blocks, or at stacks it can't
+name at the start of the function (a local `unique_ptr<Stack>`), and code outside
+`compile_commands.json` is unknown, so a function calling it gets no Scope. The Scope
+is named `scope`; a function that already has a `scope` needs it renamed.
+
+## Tests
+
+`./test.sh` builds each test twice, normally and with AddressSanitizer and
+UndefinedBehaviorSanitizer, builds three of them again with `TOPSTACK_NO_FAIL` and, where
+liburing is installed, four with `TOPSTACK_PREFAULT`, then two small programs that check
+plain-stack-only use and a `GrowBuf` in a global variable. It stops at the first failure.
+
+```
+tests/stack_test.cpp       Stack, alloc, marks, Scope, make, cleanups
+tests/grow_buf_test.cpp    GrowBuf: growth, sealing, ownership, moving, truncate
+tests/stack_set_test.cpp   StackSet, default stacks, threads, plain allocations
+tests/scratch_test.cpp     Scratch: what is kept, nesting, recursion, fail, threads, the rules
+tests/ref_test.cpp         Ref and Packed
+tests/ref16_test.cpp       Ref16: near and far links, relays across scopes, slot reuse
+tests/link8_test.cpp       Link8: near links, anchors, freeing, the rules
+tests/records_test.cpp     RecordBuf: layout, Text and Array, open, edit, mark and truncate
+tests/slot_pool_test.cpp   SlotPool: make, free, reuse, indices, the checks
+tests/safe_ptr_test.cpp    Tracked and SafePtr: Scopes, Scratch, reuse, threads
+tests/inspect_test.cpp     Inspector: snapshots and reports
+tests/pmr_test.cpp         StackResource with the standard pmr containers
+tests/fail_test.cpp        fail and catch_from: depths, freeing, nesting, the rules
+tests/prefault_test.cpp    TOPSTACK_PREFAULT: contents while the kernel populates ahead
+tests/color_test.cpp       stack coloring: offsets, and Ref16 relays at a stack's far end
+tests/plain_only.cpp       Scope() and make() with only stack.hpp included
+tests/global_buf.cpp       a GrowBuf in a global variable exits cleanly
+```
+
+The tests that check that rule violations stop the program use `fork`, so they are
+POSIX-only. The verifier has its own tests (`verifier/run_tests.py`).
+
+## How it works
+
+- **Every stack is a 16 GB block of address space aligned to 16 GB:** up to 2 GB of
+  data near the start, and room for `Ref16` relay tables after it. Because of the
+  alignment, any address inside a stack finds its block's start by masking off the low
+  bits. Only address space is reserved; nothing uses memory until it is written.
+- **Stack coloring:** each stack's data starts 0 to 1 MB into its block, a different
+  number of pages for each stack, so two stacks used side by side don't compete for the
+  same cache slots. The relay tables cover that extra 1 MB.
+- **Committing** happens in steps that start at 64 KB and double, up to 64 MB at a
+  time, so a big stack needs few system calls and a small one stays small. Committed
+  memory only uses RAM once it is written.
+- **Allocation** is an aligned bump of the top, compared against a limit. Everything
+  rare (committing, alignment above 4 KB, huge requests) is in a separate cold
+  function, so the fast path stays a few instructions.
+- **Prefaulting** (`TOPSTACK_PREFAULT`) doesn't touch the fast path: the limit it
+  compares against stops at a watermark half a window ahead, so crossing it takes the
+  slow path, which sends the next window's request (one `madvise(MADV_POPULATE_WRITE)`
+  through a per-thread io_uring) and moves the watermark on. Memory freed by a `Scope`
+  and used again isn't requested again.
+- **Freeing** moves the top back to a mark. Objects with destructors are recorded in a
+  small list of cleanup notes, run newest first. Relay tables of the 64 KB regions that
+  were freed completely are cleared at the same time.
+- **GrowBuf** keeps its own copy of the top while it grows, and the stack's limit is
+  set to zero so any other allocation on that stack takes the slow path and seals the
+  buffer first. That is what makes "only the top grows" cheap to enforce.
+- **Stacks are lent by number:** a 64-bit mask of which stacks are busy, and
+  `countr_zero` to find the lowest free one, which is Goose's assignment rule done at
+  runtime.
+- **`Ref16` relays:** a far link stores a slot number; the slot lives in the table of
+  the 64 KB region the *link* is in. The first 32 slots of every region are packed
+  together (256 bytes per region); a region that needs more gets its own table. When a
+  region's table is full, a slot whose link no longer refers to it is reused.
