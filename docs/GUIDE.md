@@ -18,7 +18,8 @@ The pieces of topstack in detail, how to use them, and how they work. The
   [`Ref16`](#ref16t-and-optref16t-2-byte-links-for-big-structures),
   [`Link8`](#link8t-and-optlink8t-1-byte-links-set-once),
   [which to use](#which-link-to-use)
-- [`SlotPool<T>`](#slotpoolt-objects-freed-one-at-a-time),
+- [`HashMap<K, V>`](#hashmapk-v-keys-to-values-looked-up-by-index),
+  [`SlotPool<T>`](#slotpoolt-objects-freed-one-at-a-time),
   [`Tracked<T>` and `SafePtr<T>`](#trackedt-and-safeptrt-pointers-that-know-when-their-object-is-gone),
   [`Inspector`](#inspector-what-the-stacks-hold)
 - [Finding where Scopes go: topstack-scopes](#finding-where-scopes-go-topstack-scopes)
@@ -378,6 +379,37 @@ So: `Ref` for small, hot data or data that changes; `Ref16` for big structures;
 `Link8` for the least memory on data that is built once, where it is also the fastest
 on interp. On tree, `Link8` uses 22% less memory than `Ref16` but is 27% slower here
 (on another machine it was faster), so measure on yours.
+
+### `HashMap<K, V>`: keys to values, looked up by index
+
+`<topstack/hash_map.hpp>`. An open-addressing hash table in TopStack memory: one control
+byte per slot (empty, deleted, or 7 bits of the key's hash) and, separately, the slots,
+each holding a key and its value together. A lookup walks the dense control bytes and
+reads a slot only when its 7 bits match.
+
+```cpp
+topstack::HashMap<std::uint32_t, int> counts;     // or counts(my_stack_set)
+int i = counts.find(key);                         // -1 when absent
+if (counts.found(i)) counts.value(i) += 1;        // like it != end(), it->second
+else if (!counts.put(key, 1)) return;             // false: out of memory
+counts.remove(key);                               // true if it was there
+counts.for_each([](std::uint32_t k, int& v) { /* ... */ });
+```
+
+- **Lookups give an index, not an iterator.** An index never points outside the table.
+  After `put`, `remove` or growth it may name a different entry; `value(i)` and `key(i)`
+  stop the program if it names none.
+- **Keys and values must be trivially copyable** (scalars and plain structs): growth
+  copies them. Struct keys are hashed byte by byte, so they need no padding and no
+  float fields; otherwise pass a hash of your own as the third template argument.
+- **String keys are views:** `std::string_view` or `topstack::Text`. The map doesn't copy
+  the characters, so they must outlive it, for example in a `GrowBuf`. They hash with
+  Goose's string hash. `std::string` keys aren't allowed: each would be a heap allocation.
+- **Memory:** the control bytes and the slots each grow on a stack of their own from a
+  `StackSet` (the default one unless you pass one); while growing, the map briefly uses
+  four. A map holds at most 2 GB of slots, like any stack.
+- **Not certified yet:** the verifier rejects files that include `hash_map.hpp` until it
+  models the map.
 
 ### `SlotPool<T>`: objects freed one at a time
 

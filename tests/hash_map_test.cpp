@@ -1,4 +1,8 @@
 #include <topstack/hash_map.hpp>
+#include <topstack/records.hpp>
+
+#include <string>
+#include <string_view>
 
 #include <cstdint>
 #include <cstdio>
@@ -13,6 +17,8 @@ using topstack::HashMap;
 using topstack::StackSet;
 
 static int failures = 0;
+
+#define CHECK_QUIET(cond) do { if (!(cond)) { std::printf("FAIL  %s  (line %d)\n", #cond, __LINE__); ++failures; } } while (0)
 
 #define CHECK(cond)                                                     \
     do {                                                                \
@@ -126,6 +132,65 @@ static void tombstones() {
     CHECK(ok && m.empty() && m.capacity() == cap);
 }
 
+// String keys are views: the characters live in a buffer that outlives the map.
+static void text_keys() {
+    topstack::GrowBuf<char> text;
+    const char* words[] = {"pear", "apple", "fig", "apple", "pear", "apple", "kiwi"};
+    std::size_t starts[7], lens[7];
+    for (int w = 0; w < 7; ++w) {
+        std::size_t n = std::string_view(words[w]).size();
+        char* p = text.extend(n);
+        CHECK_QUIET(p != nullptr);
+        starts[w] = static_cast<std::size_t>(p - text.data());
+        lens[w] = n;
+        for (std::size_t j = 0; j < n; ++j) p[j] = words[w][j];
+    }
+    HashMap<std::string_view, int> counts;
+    for (int w = 0; w < 7; ++w) {
+        std::string_view key(text.data() + starts[w], lens[w]);
+        int i = counts.find(key);
+        if (counts.found(i)) counts.value(i) += 1;
+        else CHECK_QUIET(counts.put(key, 1));
+    }
+    // A key from somewhere else finds the same entry: equality compares characters.
+    std::string probe = "apple";
+    CHECK(counts.size() == 4 && counts.value(counts.find(probe)) == 3);
+    CHECK(counts.value(counts.find("pear")) == 2 && !counts.contains("plum"));
+
+    HashMap<topstack::Text<>, int> by_text;
+    CHECK(by_text.put(topstack::Text<>(std::string_view(text.data() + starts[0], lens[0])), 9));
+    CHECK(by_text.value(by_text.find(topstack::Text<>(std::string_view("pear")))) == 9);
+}
+
+static void find_or_put_works() {
+    HashMap<int, int> m;
+    int i = m.find_or_put(5, 10);
+    CHECK(m.found(i) && m.value(i) == 10 && m.size() == 1);
+    int j = m.find_or_put(5, 99);            // existing: left alone
+    CHECK(j == i && m.value(j) == 10 && m.size() == 1);
+    CHECK(m.put(5, 99) && m.value(m.find(5)) == 99);   // put overwrites
+    // Counting through growth and removals matches std::unordered_map.
+    std::unordered_map<int, int> ref;
+    HashMap<int, int> c;
+    std::uint64_t s = 99;
+    bool same = true;
+    for (int step = 0; step < 200000; ++step) {
+        s = s * 6364136223846793005ull + 1442695040888963407ull;
+        int key = static_cast<int>((s >> 33) % 3000);
+        if ((s >> 20) % 5 == 0) {
+            same &= c.remove(key) == (ref.erase(key) == 1);
+        } else {
+            int k = c.find_or_put(key, 0);
+            same &= k >= 0;
+            if (k >= 0) c.value(k) += 1;
+            ref[key] += 1;
+        }
+    }
+    same &= c.size() == ref.size();
+    for (auto& [k, v] : ref) same &= c.found(c.find(k)) && c.value(c.find(k)) == v;
+    CHECK(same);
+}
+
 static void own_stack_set() {
     StackSet set;
     HashMap<int, int> m(set);
@@ -153,6 +218,8 @@ int main() {
     against_std();
     struct_keys_and_values();
     tombstones();
+    text_keys();
+    find_or_put_works();
     own_stack_set();
     stale_indices();
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
