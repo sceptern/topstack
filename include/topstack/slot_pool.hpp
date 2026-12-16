@@ -53,6 +53,11 @@ public:
     T* make(Args&&... args) {
         if (free_top_ != free_.data()) {
             std::uint32_t i = free_top_[-1];
+            // Every recorded index was checked by free_index; checked again (one compare on
+            // the reuse path) so a slot is never written outside the pool, as in Goose.
+            if (i >= items_.size()) {
+                rule_violation("SlotPool: a recycled index outside the pool");
+            }
             items_[i] = T(std::forward<Args>(args)...);
             --free_top_;
             #if TOPSTACK_POOL_CHECKS
@@ -81,10 +86,12 @@ public:
     void free(T* p) { free_index(index_of(p)); }
 
     void free_index(std::size_t i) {
-        #if TOPSTACK_POOL_CHECKS
+        // In every build, as Goose's slot_pool free(i): a wrong index would otherwise be
+        // handed out again by make and written outside the pool.
         if (i >= items_.size()) {
             rule_violation("SlotPool::free_index: not a slot of this pool");
         }
+        #if TOPSTACK_POOL_CHECKS
         if (is_freed(i)) {
             rule_violation("SlotPool: a slot was freed twice");
         }

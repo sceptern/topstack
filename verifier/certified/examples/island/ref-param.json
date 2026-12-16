@@ -1,0 +1,36 @@
+{
+  "canonical": "2e731580dde396a624dcb86504da1454dacecf44764bdb37ff00afa7e6735906",
+  "format": "topstack.translation.v18.islands",
+  "goose": "bd4e3e10b5a30fa839f1344444f80cf247fdcdea1e951ce84bbdcb71f9842939",
+  "inputs": {
+    "flags": [
+      "-fwrapv"
+    ],
+    "headers": [
+      [
+        "topstack/grow_buf.hpp",
+        "grow_buf.hpp",
+        "fe99a5c8ae72a2bcb5ce35ad45df1f9d3507ebd4feb1b3422a79146de835b331"
+      ],
+      [
+        "topstack/stack.hpp",
+        "stack.hpp",
+        "e8b6a76ab10a0b9da87436485069428f04c393c41d6df8968547cd3f2a183c46"
+      ],
+      [
+        "topstack/stack_set.hpp",
+        "stack_set.hpp",
+        "d8768d4dc288131e6da2e91a90c55a2f6718715117d2c8ea5235078e93a02655"
+      ]
+    ],
+    "source": "b9bc3c854c1d577b51a327736e32fc37c8eb46033a6c52e5d4e741d6736d0dd9"
+  },
+  "islands": [
+    [
+      0,
+      329,
+      387
+    ]
+  ],
+  "program": "(file (structs )\n (fns (fn parse_count helper (params (ref int out) (val int fallback)) ((@ 9 (island 0 (decls ) (outs out))) (@ 11 (if (or (lt (var out) (num 0)) (gt (var out) (num 100))) ((@ 12 (set out (var fallback)))) ()))))\n  (fn use_count root (params (val int fallback)) ((@ 18 (var int n (num 0))) (@ 19 (call 0 (free parse_count) bool (name n) (exp (var fallback)))) (@ 20 (buf int b)) (@ 21 (for i (var n) post ((@ 22 (push b (var i))))))))))\n"
+}

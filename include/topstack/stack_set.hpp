@@ -36,7 +36,9 @@ public:
     Stack& at(int i) { return *stacks_[i]; }
 
     void give_back(int i) {
-        assert(i > 0 && i < max_stacks && (busy_ >> i & 1));
+        if (!is_lent(i)) [[unlikely]] {
+            rule_violation("StackSet::give_back: index is not lent by this StackSet");
+        }
         busy_ &= ~(std::uint64_t(1) << i);
     }
 

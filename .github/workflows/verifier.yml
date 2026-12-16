@@ -1,0 +1,64 @@
+# Runs the verifier's quick checks (verifier/run_tests.py) on every push and pull request:
+# the fixtures, flag cases, the compiler launcher, translation certificates, island
+# confinement, and a CMake project built through the launcher under ASan and UBSan.
+# The Coq proofs and the long tests (differential tests, comparator fuzz, mutation tests)
+# are run outside CI, before each verifier release.
+name: verifier
+
+on:
+  push:
+  pull_request:
+
+env:
+  GOOSE_COMMIT: bd3509cf     # the Goose version the verifier is validated with
+
+jobs:
+  quick:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install clang 18, OCaml, Zarith and CMake
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 ocaml ocaml-findlib libzarith-ocaml-dev cmake
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install libclang for Python
+        run: pip install -r verifier/requirements.txt
+
+      - name: Cache Goose
+        id: goose-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/goose
+          key: goose-${{ env.GOOSE_COMMIT }}-ubuntu-24.04
+
+      - name: Build Goose
+        if: steps.goose-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone https://github.com/aardappel/goose.git ~/goose
+          git -C ~/goose checkout ${{ env.GOOSE_COMMIT }}
+          cmake -S ~/goose -B ~/goose/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build ~/goose/build --target goose -j"$(nproc)"
+
+      - name: Versions
+        run: |
+          clang++-18 --version | head -1
+          g++ --version | head -1
+          ocamlfind ocamlopt -version
+          ~/goose/build/goose --version || true
+
+      - name: Quick checks
+        run: python verifier/run_tests.py --goose ~/goose/build/goose --jobs "$(nproc)"
+
+      - name: Logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verifier-logs
+          path: verifier/results/logs/

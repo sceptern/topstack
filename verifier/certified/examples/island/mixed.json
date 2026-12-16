@@ -1,0 +1,61 @@
+{
+  "canonical": "9849477cf8b56b90583ff361c32299357d26d77ac51589c15457ad0c1f663bf8",
+  "format": "topstack.translation.v18.islands",
+  "goose": "709ba85b51d2be2b14108bf7d556afd1bf46c29b2603ca159c2cfdab6d0efaf6",
+  "inputs": {
+    "flags": [
+      "-fwrapv"
+    ],
+    "headers": [
+      [
+        "topstack/grow_buf.hpp",
+        "grow_buf.hpp",
+        "fe99a5c8ae72a2bcb5ce35ad45df1f9d3507ebd4feb1b3422a79146de835b331"
+      ],
+      [
+        "topstack/stack.hpp",
+        "stack.hpp",
+        "e8b6a76ab10a0b9da87436485069428f04c393c41d6df8968547cd3f2a183c46"
+      ],
+      [
+        "topstack/stack_set.hpp",
+        "stack_set.hpp",
+        "d8768d4dc288131e6da2e91a90c55a2f6718715117d2c8ea5235078e93a02655"
+      ]
+    ],
+    "source": "e2d69f0a407c0b62c24cdae7a1cbefe84d16e0aa3b9a54a04fc274284655dfac"
+  },
+  "islands": [
+    [
+      0,
+      814,
+      843
+    ],
+    [
+      1,
+      758,
+      781
+    ],
+    [
+      2,
+      849,
+      892
+    ],
+    [
+      3,
+      1048,
+      1065
+    ],
+    [
+      4,
+      1333,
+      1381
+    ],
+    [
+      5,
+      1477,
+      1618
+    ]
+  ],
+  "program": "(file (structs )\n (fns (fn clamp_to int (params (val int x) (val int hi)) ((@ 18 (var int r (var x))) (@ 19 (if (gt (var r) (var hi)) ((@ 20 (set r (var hi)))) ())) (@ 22 (if (lt (var r) (num 0)) ((@ 23 (set r (num 0)))) ()))) (ret (exp (var r))))\n  (fn histogram root (params (val int n)) ((@ 29 (island 1 (decls ) (outs ))) (@ 30 (for i (var n) pre ((@ 30 (island 0 (decls ) (outs )))))) (@ 31 (island 2 (decls count) (outs ))) (@ 32 (buf int bins)) (@ 33 (for b (num 10) post ((@ 34 (push bins (num 0)))))) (@ 36 (for i (var count) post ((@ 37 (island 3 (decls v) (outs ))) (@ 38 (call 0 (free clamp_to) (var int slot) (exp (var v)) (exp (num 9)))) (@ 39 (if (and (ge (var slot) (num 0)) (ltsize (var slot) bins)) ((@ 40 (write bins (var slot) (add (index bins (var slot)) (num 1))))) ()))))) (@ 43 (var int peak (num 0))) (@ 44 (for b (num 10) post ((@ 45 (if (ltsize (var b) bins) ((@ 46 (var int here (index bins (var b)))) (@ 47 (island 4 (decls ) (outs ))) (@ 48 (if (gt (var here) (var peak)) ((@ 49 (set peak (var here)))) ()))) ()))))) (@ 53 (island 5 (decls largest) (outs )))))))\n"
+}

@@ -10,3 +10,9 @@ __pycache__/
 bin/
 bench/json/data/
 tools/topstack-scopes/compile_flags.txt
+
+# Verifier build output
+verifier/certified/ocaml/tscert
+verifier/certified/ocaml/*.cm[iox]
+verifier/certified/ocaml/*.o
+verifier/results/

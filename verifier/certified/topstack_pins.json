@@ -1,0 +1,19 @@
+{
+ "repository": "sceptern/topstack",
+ "sha256": {
+  "topstack/fail.hpp": "50d03dd9e18e1f4a38081ba12594b16fe9038a895a069090bb1c854f3849d4bf",
+  "topstack/grow_buf.hpp": "63f303c6b574f7f0c3e1b3479911f7cc2c770f299e0e27f0776ad833c78957f9",
+  "topstack/inspect.hpp": "b1b0e50c4c969eaa202c3a3ae5833fc7727fd8d8b56bf07739f79e030e352456",
+  "topstack/link8.hpp": "31a63807dec22d1c9e8d33edc89568e08672c3783c2d3e0991f04b5f16a5fc85",
+  "topstack/pmr.hpp": "cd11018b9fbf5b53cd407b7d7d363b1722bbe92c7ac103dee4bf7fd20227fc27",
+  "topstack/records.hpp": "35fc6aabc1d9eab4e6b96620ad404c1f44e44043fd680a5068723264cc7ff22d",
+  "topstack/ref.hpp": "d6b9725c13c77cb792c312a67085b334807263f97393f16b5d82ea9001472ab1",
+  "topstack/ref16.hpp": "47c2c62ffb76eae3cc8a2cacc775f0b1bb982f4d64663ffacfa4d0b207dcc12e",
+  "topstack/safe_ptr.hpp": "1a7dff55a988e9aab5aa0deee90c5fc49e3c9844937d144d23fe9b729f4e541f",
+  "topstack/scratch.hpp": "8142ff2e6191c765705d83fae73dfc20511d6cd2cfd69adb8f79375e42cfad81",
+  "topstack/slot_pool.hpp": "98103b69f4e307a5756531a709c8d92da31fa4d72f54ecf08314f645a7aa1af2",
+  "topstack/stack.hpp": "e8b6a76ab10a0b9da87436485069428f04c393c41d6df8968547cd3f2a183c46",
+  "topstack/stack_set.hpp": "d8768d4dc288131e6da2e91a90c55a2f6718715117d2c8ea5235078e93a02655"
+ },
+ "notes": "SHA-256 of the TopStack headers the verifier was validated against (this checkout's include/). certify.py refuses other headers. After changing a header, rerun the long tests in topstack_proofs (differential tests and mutants), then update these digests."
+}

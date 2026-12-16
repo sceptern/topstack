@@ -1,0 +1,29 @@
+{
+  "canonical": "d686e582df99eeeee34ea042f9a2a7e1191f6e755f4f5169ee25fee4e57af505",
+  "format": "topstack.translation.v18",
+  "goose": "4236a1839490b6a38ea1c62f892a70e141cb10a5f5c31966f5876caa43a49177",
+  "inputs": {
+    "flags": [
+      "-fwrapv"
+    ],
+    "headers": [
+      [
+        "topstack/grow_buf.hpp",
+        "grow_buf.hpp",
+        "fe99a5c8ae72a2bcb5ce35ad45df1f9d3507ebd4feb1b3422a79146de835b331"
+      ],
+      [
+        "topstack/stack.hpp",
+        "stack.hpp",
+        "e8b6a76ab10a0b9da87436485069428f04c393c41d6df8968547cd3f2a183c46"
+      ],
+      [
+        "topstack/stack_set.hpp",
+        "stack_set.hpp",
+        "d8768d4dc288131e6da2e91a90c55a2f6718715117d2c8ea5235078e93a02655"
+      ]
+    ],
+    "source": "23f36a79dfb547e8f31e1bf9972b1639e3b88bab01d60f82da4f10dbdc9bd5a3"
+  },
+  "program": "(file (structs )\n (fns (fn process root (params (val int n) (val int i)) ((@ 5 (buf int b)) (@ 6 (for k (var n) post ((@ 7 (push b (var k)))))) (@ 9 (if (ltsize (var i) b) ((@ 10 (write b (var i) (num 7)))) ())) (@ 12 (scope s)) (@ 13 (ptrmake int p s (num 3))) (@ 15 (store p (num 4)))))))\n"
+}

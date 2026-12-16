@@ -28,7 +28,8 @@ public:
                 rule_violation("a Link8 was read before it was set");
             }
         }
-        const unsigned char* q = reinterpret_cast<const unsigned char*>(this) + (static_cast<std::int8_t>(b) >> 1);
+        const auto address = reinterpret_cast<std::uintptr_t>(this) + (static_cast<std::int8_t>(b) >> 1);
+        const auto* q = reinterpret_cast<const unsigned char*>(address);
         if ((b & 1) == 0) [[likely]] {
             return non_null(q);
         }
@@ -50,8 +51,9 @@ private:
                 rule_violation("a Link8 was set to null; use OptLink8 for links that can be null");
             }
         }
-        std::intptr_t d = reinterpret_cast<const unsigned char*>(target) - reinterpret_cast<const unsigned char*>(this);
-        if (static_cast<std::uintptr_t>(d + 64) < 128 && d != 0) [[likely]] {
+        const auto d = static_cast<std::intptr_t>(reinterpret_cast<std::uintptr_t>(target) -
+                                                  reinterpret_cast<std::uintptr_t>(this));
+        if (d >= -64 && d < 64 && d != 0) [[likely]] {
             byte_ = static_cast<unsigned char>(d * 2);
             return;
         }

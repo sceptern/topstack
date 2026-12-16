@@ -286,7 +286,7 @@ inline const char* to_string(CreateError error) {
     return "unknown error";
 }
 
-enum class AllocError { Ok, OutOfReserve, CommitFailed };
+enum class AllocError { Ok, OutOfReserve, CommitFailed, InvalidAlignment };
 
 struct AllocResult {
     void* ptr;
@@ -299,6 +299,7 @@ inline const char* to_string(AllocError error) {
         case AllocError::OutOfReserve: return "stack reservation exhausted; "
                                               "create the stack with a larger reserve_bytes";
         case AllocError::CommitFailed: return "commit failed";
+        case AllocError::InvalidAlignment: return "alignment must be a nonzero power of two";
     }
     return "unknown error";
 }
@@ -318,6 +319,25 @@ struct MakeResult {
     std::fprintf(stderr, "topstack rule violation: %s\n", message);
     std::abort();
 }
+
+namespace detail {
+struct AllocationFit {
+    std::uintptr_t padding;
+    std::uintptr_t consumed;
+    bool fits;
+};
+
+// remaining is measured from address to the end of the relevant mapped range.
+// For power-of-two alignments, masking the unsigned negation gives the padding.
+constexpr AllocationFit allocation_fit(std::uintptr_t address, std::uintptr_t remaining,
+                                       std::uintptr_t bytes, std::uintptr_t align) {
+    const auto padding = (std::uintptr_t{0} - address) & (align - 1);
+    if (padding > remaining || bytes > remaining - padding) {
+        return {0, 0, false};
+    }
+    return {padding, padding + bytes, true};
+}
+} // namespace detail
 
 template <class T, bool Nullable> class BasicLink8;
 
@@ -364,11 +384,13 @@ class Stack {
         void add_cleanup(void* object, void (*destroy)(void*)) { notes_.push_back({object, destroy}); }
         inline void rewind(Mark m);
         bool free_top(void* p, std::size_t bytes) {
-            char* start = static_cast<char*>(p);
-            if (start + bytes != base_ + current_top() || start < base_) {
-                return false;
-            }
-            rewind({static_cast<std::size_t>(start - base_), notes_.size(), this});
+            const auto address = reinterpret_cast<std::uintptr_t>(p);
+            const auto base = reinterpret_cast<std::uintptr_t>(base_);
+            if (address < base) return false;
+            const auto offset = address - base;
+            const auto current = current_top();
+            if (offset > current || bytes != current - offset) return false;
+            rewind({offset, notes_.size(), this});
             return true;
         }
         template <class T, class... Args>
@@ -489,17 +511,13 @@ class Stack {
         TOPSTACK_SLOW_PATH AllocResult try_alloc_slow(std::size_t bytes, std::size_t align) {
             reclaim_top();
             std::size_t t = top();
-            std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(base_) + t;
-            std::uintptr_t aligned = (addr + align - 1) / align * align;
-            std::size_t padding = aligned - addr;
-            if (padding > limit_ - t) {
+            const auto address = reinterpret_cast<std::uintptr_t>(base_) + t;
+            const auto fit = detail::allocation_fit(address, limit_ - t, bytes, align);
+            if (!fit.fits) {
                 return {nullptr, AllocError::OutOfReserve};
             }
-            std::size_t start = t + padding;
-            if (bytes > limit_ - start) {
-                return {nullptr, AllocError::OutOfReserve};
-            }
-            std::size_t end = start + bytes;
+            const auto start = t + fit.padding;
+            const auto end = t + fit.consumed;
             if (end > usable() && !advance(end)) {
                 return {nullptr, AllocError::CommitFailed};
             }
@@ -660,21 +678,18 @@ Stack::~Stack() {
 }
 
 inline AllocResult Stack::try_alloc(std::size_t bytes, std::size_t align) {
-    assert(std::has_single_bit(align));
-    if (bytes <= (std::size_t(1) << 32)) {
-        std::uintptr_t start = (reinterpret_cast<std::uintptr_t>(cur_) + align - 1) & ~(align - 1);
-        std::uintptr_t end = start + bytes;
-        if (end <= reinterpret_cast<std::uintptr_t>(lim_)) [[likely]] {
-            cur_ = reinterpret_cast<char*>(end);
-            #if defined(__GNUC__) || defined(__clang__)
-            if (start == 0) __builtin_unreachable();
-            #elif defined(_MSC_VER)
-            __assume(start != 0);
-            #endif
-            return {reinterpret_cast<char*>(start), AllocError::Ok};
+    if (!std::has_single_bit(align)) [[unlikely]] {
+        return {nullptr, AllocError::InvalidAlignment};
+    }
+    const auto address = reinterpret_cast<std::uintptr_t>(cur_);
+    const auto limit = reinterpret_cast<std::uintptr_t>(lim_);
+    if (address <= limit) {
+        const auto fit = detail::allocation_fit(address, limit - address, bytes, align);
+        if (fit.fits) [[likely]] {
+            cur_ = reinterpret_cast<char*>(address + fit.consumed);
+            return {reinterpret_cast<void*>(address + fit.padding), AllocError::Ok};
         }
     }
-
     return try_alloc_slow(bytes, align);
 }
 inline void* Stack::alloc(std::size_t bytes, std::size_t align) {
@@ -682,7 +697,9 @@ inline void* Stack::alloc(std::size_t bytes, std::size_t align) {
 }
 
 void Stack::rewind(Mark m) {
-    assert(m.owner == this);
+    if (m.owner != this || m.top_ > current_top() || m.notes > notes_.size()) [[unlikely]] {
+        rule_violation("Stack::rewind: mark does not belong to this stack or is ahead of its current state");
+    }
     if (grower_ && static_cast<std::size_t>(grower_->end - base_) > m.top_) {
         rule_violation("a rewind would free part of a GrowBuf that is still growing: the buffer "
                                "grew after this mark was taken (for example, it was created outside a "
@@ -691,8 +708,6 @@ void Stack::rewind(Mark m) {
     }
     reclaim_top();
     std::size_t t = top();
-    assert(m.top_ <= t);
-    assert(m.notes <= notes_.size());
     while (notes_.size() > m.notes) {
         Note n = notes_.back();
         notes_.pop_back();

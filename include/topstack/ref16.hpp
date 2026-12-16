@@ -57,7 +57,7 @@ class BasicRef16 {
                 }
             }
             std::intptr_t d = static_cast<std::intptr_t>(reinterpret_cast<std::uintptr_t>(target) - reinterpret_cast<std::uintptr_t>(this));
-            if (static_cast<std::uintptr_t>(d + 16384) < 32768u) [[likely]] {
+            if (d >= -16384 && d < 16384) [[likely]] {
                 if constexpr (ref_checks) {
                     if (d == 0) {
                         rule_violation("a Ref16 or OptRef16 can't point at its own address. Put "

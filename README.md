@@ -23,6 +23,7 @@ hands out stacks automatically so you rarely have to think about it.
 - [A first example](#a-first-example)
 - [The rules](#the-rules)
 - [The pieces](#the-pieces)
+- [Memory safety](#memory-safety)
 - [Building and testing](#building-and-testing)
 - [Finding where Scopes go: topstack-scopes](#finding-where-scopes-go-topstack-scopes)
 - [Performance](#performance)
@@ -469,6 +470,13 @@ So: `Ref` for small, hot data or data that changes; `Ref16` for big structures;
 on interp. On tree, `Link8` uses 22% less memory than `Ref16` but is 27% slower here
 (on another machine it was faster), so measure on yours.
  
+## Memory safety
+
+Rule violations stop the program instead of corrupting memory, and `verifier/` proves, for
+code in a subset of C++, that it never faults: no out-of-range index, no use after a
+`Scope` or `truncate`, no wrong pointer. [MEMORY_SAFETY.md](MEMORY_SAFETY.md) says what is
+checked where, and [verifier/README.md](verifier/README.md) how to use the verifier.
+
 ## Building and testing
  
 topstack is header-only: add `include/` to your include path. It needs C++20.
