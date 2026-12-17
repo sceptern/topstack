@@ -19,6 +19,7 @@ The pieces of topstack in detail, how to use them, and how they work. The
   [`Link8`](#link8t-and-optlink8t-1-byte-links-set-once),
   [which to use](#which-link-to-use)
 - [`HashMap<K, V>`](#hashmapk-v-keys-to-values-looked-up-by-index),
+  [`SlotArray<T>`](#slotarrayt-positions-you-choose-each-empty-or-full),
   [`SlotPool<T>`](#slotpoolt-objects-freed-one-at-a-time),
   [`Tracked<T>` and `SafePtr<T>`](#trackedt-and-safeptrt-pointers-that-know-when-their-object-is-gone),
   [`Inspector`](#inspector-what-the-stacks-hold)
@@ -410,6 +411,32 @@ counts.for_each([](std::uint32_t k, int& v) { /* ... */ });
   four. A map holds at most 2 GB of slots, like any stack.
 - **Not certified yet:** the verifier rejects files that include `hash_map.hpp` until it
   models the map.
+
+### `SlotArray<T>`: positions you choose, each empty or full
+
+`<topstack/slot_array.hpp>`. The building block for containers that put things at
+positions they compute: hash tables, ring buffers, sparse sets, grids. Unlike `GrowBuf`
+(a sequence with no holes) and `SlotPool` (which picks the slot), you pick the position and
+any position can be empty.
+
+```cpp
+topstack::SlotArray<Connection> slots;
+if (!slots.resize(64)) return;          // 64 empty slots
+slots.emplace(5, args...);              // build a Connection in slot 5, in place
+if (slots.has(5)) slots.get(5).send();  // get() stops the program on an empty slot
+slots.erase(5);                         // runs ~Connection on it
+slots.for_each([](std::size_t i, Connection& c) { /* full slots only */ });
+```
+
+- **Every slot always holds a valid `T`**: an empty one holds a default-constructed `T`.
+  As with `SlotPool`, a pointer kept past `erase` reads an empty object, never dead memory.
+- **`erase` runs the destructor of the object being erased**, then builds a fresh empty
+  one in its place.
+- **Objects are built in place and never move**, even as the array grows, so `T` needs a
+  default constructor but need not be copyable or movable.
+- **Each slot has a mark byte**: 0 when empty, 1 to 255 when full. A container can keep a
+  small tag of its own there (`set_mark`) and scan `marks()` without touching the slots.
+- The slots and the marks each grow on a stack of their own from a `StackSet`.
 
 ### `SlotPool<T>`: objects freed one at a time
 
