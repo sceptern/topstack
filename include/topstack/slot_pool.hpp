@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <type_traits>
 #include <utility>
 
@@ -97,7 +98,9 @@ public:
         }
         #endif
         if constexpr (!std::is_trivially_destructible_v<T>) {
-            items_[i] = T{};
+            T* p = &items_[i];
+            std::destroy_at(p);
+            std::construct_at(p);
         }
         push_free(i);
         #if TOPSTACK_POOL_CHECKS
