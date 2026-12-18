@@ -551,13 +551,32 @@ inline char* new_run(u32 pages) {   // 1, 2, 4, 8 or 16 pages, aligned to its si
 
 inline u32 now_ms() {
     timespec ts;
+#ifdef CLOCK_MONOTONIC_COARSE   // Linux: cheaper, and a few ms of precision is plenty
     clock_gettime(CLOCK_MONOTONIC_COARSE, &ts);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+#endif
     return u32(u64(ts.tv_sec) * 1000 + u64(ts.tv_nsec) / 1000000) | 1;
 }
 inline std::size_t run_bytes(const BlockInfo* bi) { return std::size_t(bi->pages) << kPageShift; }
 
+// The system's page size, which can be larger than HeapPool's 4 KB pages
+// (16 KB on Apple's ARM Macs).
+inline std::size_t os_page() {
+    static const std::size_t n = [] { long v = ::sysconf(_SC_PAGESIZE); return v > 0 ? std::size_t(v) : kPage; }();
+    return n;
+}
 inline void give_back(BlockInfo* bi) {
-    ::madvise(bi->base, run_bytes(bi), MADV_DONTNEED);
+    // Only whole system pages can be given back, so on a system with larger pages
+    // a run smaller than one keeps its memory; it is still reused for its type.
+    const std::size_t os = os_page();
+    const uptr lo = (reinterpret_cast<uptr>(bi->base) + os - 1) & ~uptr(os - 1);
+    const uptr hi = (reinterpret_cast<uptr>(bi->base) + run_bytes(bi)) & ~uptr(os - 1);
+#ifdef __linux__
+    if (hi > lo) ::madvise(reinterpret_cast<void*>(lo), hi - lo, MADV_DONTNEED);
+#else
+    if (hi > lo) ::madvise(reinterpret_cast<void*>(lo), hi - lo, MADV_FREE);
+#endif
     bi->released = 1;
     g_resident_pages.fetch_sub(bi->pages, std::memory_order_relaxed);
 }
