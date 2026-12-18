@@ -12,6 +12,7 @@
 #include <vector>
 #include <type_traits>
 #include <utility>
+#include <topstack/heap_hook.hpp>
 
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -594,14 +595,16 @@ class Scope {
     private:
         Stack& stack_;
         Stack::Mark mark_;
+        heap_hook::Mark heap_;
         TOPSTACK_NO_UNIQUE_ADDRESS detail::Unwind unwind_;
     public:
-        explicit Scope(Stack& s) : stack_(s), mark_(s.mark()) {
+        explicit Scope(Stack& s) : stack_(s), mark_(s.mark()), heap_(heap_hook::enter()) {
             detail::link_if_catching(unwind_, this);
         }
         inline Scope();
         ~Scope() {
             detail::unlink_if_linked(unwind_);
+            heap_hook::exit(heap_);
             stack_.rewind(mark_);
         }
         Scope(const Scope&) = delete;
