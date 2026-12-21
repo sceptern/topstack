@@ -111,6 +111,18 @@
  "c11_nested_fields.cpp -fwrapv": {
   "result": "CERTIFIED"
  },
+ "c120_scopeless_helpers_make_nodes.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c121_pointer_compare.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c122_queue_object_methods.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c123_hash_map.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c12_division.cpp": {
   "problem": "-fwrapv",
   "result": "NOT_CERTIFIED"
@@ -1213,9 +1225,81 @@
   "result": "NOT_CERTIFIED",
   "root": "CHECK_FAIL"
  },
+ "n235_helper_node_into_inner_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "does not outlive the destination",
+  "line": 23,
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
+ "n236_object_outlives_method_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "does not outlive the destination",
+  "line": 18,
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
+ "n237_scopeless_helper_from_scopeless.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "is not a certified function or method here",
+  "line": 22,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n238_method_heap_new_no_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "is not a certified function or method here",
+  "line": 20,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n239_compare_after_delete.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "topstack::heap_delete is refused here",
+  "line": 10,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
  "n23_callee_rebinds_field.cpp": {
   "result": "NOT_CERTIFIED",
   "root": "CHECK_FAIL"
+ },
+ "n240_method_repoints_into_inner_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "does not outlive the destination",
+  "line": 20,
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
+ "n241_hash_map_struct_key.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a HashMap of scalar keys and values",
+  "line": 6,
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
+ },
+ "n242_hash_map_get_other_type.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "the variable has the map's value type",
+  "line": 6,
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
+ },
+ "n243_hash_map_index_api.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "not find",
+  "line": 7,
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
+ },
+ "n244_hash_map_put_unchecked.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a put is checked",
+  "line": 5,
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
+ },
+ "n245_hash_map_view_key.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "declaration of type topstack::HashMap",
+  "line": 6,
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
+ },
+ "n246_hash_map_for_each.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "for_each",
+  "line": 8,
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
  },
  "n24_recursion.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "passes the caller's own references and buffers on, in order",

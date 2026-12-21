@@ -84,6 +84,7 @@ let rec expr = function
   | List [Atom "indexf"; Atom b; i; Atom f] -> XIndexF (b, expr i, f)
   | List [Atom "notnull"; Atom p] -> XNotNull p
   | List [Atom "notnullf"; Atom p; Atom f] -> XNotNullF (p, f)
+  | List [Atom "ptreq"; Atom ne; Atom p; Atom q] -> XPtrEq (ne = "ne", p, q)   (* V64 *)
   | List [Atom "div"; a; b] -> XDiv (false, expr a, expr b)
   | List [Atom "rem"; a; b] -> XDiv (true, expr a, expr b)
   | List [Atom "ptrof"; Atom p] -> XPtrOf p
@@ -157,6 +158,11 @@ let rec item = function
   | List (Atom "heapnew" :: t :: Atom p :: Atom o :: es) -> IHeapNew (ety t, p, o, List.map expr es)   (* V27 *)
   | List [Atom "heapdel"; Atom p] -> IHeapDel p                                                       (* V30 *)
   | List (Atom "escnew" :: t :: Atom p :: Atom o :: es) -> IEscNew (ety t, p, o, List.map expr es)    (* V49 *)
+  | List [Atom "map"; k; v; Atom o] -> IMap (ety k, ety v, o)                                         (* V65 *)
+  | List [Atom "mapput"; Atom n; Atom o; k; v] -> IMapPut (int_of_string n, o, expr k, expr v)
+  | List [Atom "mapget"; Atom n; t; Atom x; Atom o; k; d] -> IMapGet (int_of_string n, ety t, x, o, expr k, expr d)
+  | List [Atom "maphas"; Atom n; Atom x; Atom o; k] -> IMapHas (int_of_string n, x, o, expr k)
+  | List [Atom "mapdel"; Atom n; Atom o; k] -> IMapDel (int_of_string n, o, expr k)
   | List (Atom "poolidx" :: t :: Atom x :: Atom o :: es) -> IPoolIdx (ety t, x, o, List.map expr es)
   | List [Atom "safe"; t; Atom s; Atom o; i] -> ISafe (ety t, s, o, expr i)
   | List [Atom "sstore"; Atom s; e] -> ISafeStore (s, expr e)
@@ -246,6 +252,7 @@ and param = function
   | List [Atom "buf"; t; Atom x] -> PBuf (ety t, x)
   | List [Atom "pool"; t; Atom x] -> PPool (ety t, x)
   | List [Atom "view"; Atom x] -> PView x                                   (* V43 *)
+  | List [Atom "map"; k; v; Atom x] -> PMap (ety k, ety v, x)                (* V65 *)
   | List [Atom "struct"; Atom s; Atom x] -> PStruct (s, x)
   | List [Atom "objv"; Atom s; Atom x] -> PObjV (s, x)
   | List [Atom "fnp"; rk; List (Atom "pts" :: ts); Atom x] -> PFn (fkind rk, List.map ety ts, x)   (* V23 *)

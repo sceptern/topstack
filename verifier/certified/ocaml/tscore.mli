@@ -558,6 +558,7 @@ type sx =
 | XIndexF of string * sx * string
 | XNotNull of string
 | XNotNullF of string * string
+| XPtrEq of bool * string * string
 | XDiv of bool * sx * sx
 | XFits of aop * sx * sx
 | XPtrOf of string
@@ -621,6 +622,7 @@ type param =
 | PFn of fkind * ety list * string
 | PPool of ety * string
 | PView of string
+| PMap of ety * ety * string
 
 type fpinit =
 | FPName of string
@@ -705,6 +707,11 @@ type item =
 | IHeapNew of ety * string * string * sx list
 | IHeapDel of string
 | IEscNew of ety * string * string * sx list
+| IMap of ety * ety * string
+| IMapPut of int * string * sx * sx
+| IMapGet of int * ety * string * string * sx * sx
+| IMapHas of int * string * string * sx
+| IMapDel of int * string * sx
 
 type lw =
 | W32
@@ -1894,6 +1901,8 @@ val ue_ok : item -> bool
 
 val ue_rn : (string -> string) -> item -> item
 
+val ue_rp : item -> bool
+
 val ue_fn : fn -> bool
 
 val ue_call : sdecl list -> fn list -> string -> item -> item list
@@ -1904,6 +1913,30 @@ val ue_blk :
 val ue_fnb : sdecl list -> fn list -> fn -> fn
 
 val ue_file : file -> file
+
+val hm_tn : ety -> string
+
+val hm_sname : ety -> ety -> string
+
+val hm_struct : (ety * ety) -> sdecl
+
+val hm_t : int -> string -> string
+
+val hm_decls : item -> (string * (ety * ety)) list
+
+val hm_pdecls : param list -> (string * (ety * ety)) list
+
+val hm_loop : int -> string -> sx -> item list -> item
+
+val hm_item : (string * (ety * ety)) list -> item -> item list option
+
+val hm_fn : fn -> fn option
+
+val hm_types : file -> (ety * ety) list
+
+val hm_uniq : string list -> (ety * ety) list -> sdecl list
+
+val hm_file : file -> file option
 
 val desugar_file : file -> file option
 

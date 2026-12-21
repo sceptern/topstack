@@ -60,8 +60,8 @@ while IFS='|' read -r b want; do
                  *) [ $rc = 1 ] && ok "$b: $want" || bad "$b: rc $rc";; esac
   else bad "$b: report lacks '$want'"; sed 's/^/     /' "$out/$b.full.log"; fi
 done < "$here/expected.txt"
-# 5. --auto-certify: array, vector and std:: rewrites make whole programs certify and print the same.
-for b in c1_arrays c2_vectors; do
+# 5. --auto-certify: array, vector, std:: and list-idiom rewrites make whole programs certify and print the same.
+for b in c1_arrays c2_vectors c3_list_idioms c4_objects_and_queues c5_strings c6_maps; do
   python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
     --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes \
     -- "${flags[@]}" > "$out/$b.auto.log" 2>&1

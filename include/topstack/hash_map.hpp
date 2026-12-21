@@ -159,6 +159,12 @@ public:
     }
     bool contains(const K& key) const { return find(key) >= 0; }
 
+    // The value stored for key, or dflt when key is absent.
+    V get_or(const K& key, const V& dflt) const {
+        const int i = find(key);
+        return i >= 0 ? slots_[i].value : dflt;
+    }
+
     V& value(int i) { return slot(i).value; }
     const V& value(int i) const { return const_cast<HashMap*>(this)->slot(i).value; }
     const K& key(int i) const { return const_cast<HashMap*>(this)->slot(i).key; }

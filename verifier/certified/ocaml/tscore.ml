@@ -2507,6 +2507,7 @@ type sx =
 | XIndexF of string * sx * string
 | XNotNull of string
 | XNotNullF of string * string
+| XPtrEq of bool * string * string
 | XDiv of bool * sx * sx
 | XFits of aop * sx * sx
 | XPtrOf of string
@@ -2570,6 +2571,7 @@ type param =
 | PFn of fkind * ety list * string
 | PPool of ety * string
 | PView of string
+| PMap of ety * ety * string
 
 type fpinit =
 | FPName of string
@@ -2654,6 +2656,11 @@ type item =
 | IHeapNew of ety * string * string * sx list
 | IHeapDel of string
 | IEscNew of ety * string * string * sx list
+| IMap of ety * ety * string
+| IMapPut of int * string * sx * sx
+| IMapGet of int * ety * string * string * sx * sx
+| IMapHas of int * string * string * sx
+| IMapDel of int * string * sx
 
 type lw =
 | W32
@@ -4507,6 +4514,7 @@ let rec rn_sx r = function
 | XIndexF (b, i, f) -> XIndexF ((r b), (rn_sx r i), f)
 | XNotNull p -> XNotNull (r p)
 | XNotNullF (p, f) -> XNotNullF ((r p), f)
+| XPtrEq (ne, p, q) -> XPtrEq (ne, (r p), (r q))
 | XDiv (m, a, b) -> XDiv (m, (rn_sx r a), (rn_sx r b))
 | XFits (o, a, b) -> XFits (o, (rn_sx r a), (rn_sx r b))
 | XPtrOf p -> XPtrOf (r p)
@@ -4878,7 +4886,6 @@ let rec bind_args ss pfx ps args =
               | AName y ->
                 Some ((app (obj_copy ss s ((^) pfx x) y true) pre), bs)
               | _ -> None)
-           | PFn (_, _, _) -> None
            | PPool (_, x) ->
              (match a with
               | AName y -> Some (pre, ((x, y) :: bs))
@@ -4890,7 +4897,8 @@ let rec bind_args ss pfx ps args =
                  | XStr s -> Some (((IView (((^) pfx x), s)) :: pre), bs)
                  | _ -> None)
               | AName y -> Some (pre, ((x, y) :: bs))
-              | ANull -> None))
+              | ANull -> None)
+           | _ -> None)
         | None -> None))
 
 (** val ret_items : sdecl list -> fn -> item list **)
@@ -5305,6 +5313,7 @@ let rec sx_names = function
 | XIndexF (b, i, _) -> b :: (sx_names i)
 | XNotNull x -> x :: []
 | XNotNullF (x, _) -> x :: []
+| XPtrEq (_, p, q) -> p :: (q :: [])
 | XDiv (_, a, b) -> app (sx_names a) (sx_names b)
 | XFits (_, a, b) -> app (sx_names a) (sx_names b)
 | XPtrOf x -> x :: []
@@ -5440,7 +5449,8 @@ let rec item_names it =
               | PObjV (_, y) -> y
               | PFn (_, _, y) -> y
               | PPool (_, y) -> y
-              | PView y -> y) caps) (nl0 b))
+              | PView y -> y
+              | PMap (_, _, y) -> y) caps) (nl0 b))
    | IClos (x, g, args) -> x :: (g :: (flat_map sx_names args))
    | IFnPtr (_, f, _, _, cands, i) -> f :: (app cands (fp_names i))
    | IFnSet (f, i) -> f :: (fp_names i)
@@ -5463,6 +5473,11 @@ let rec item_names it =
    | IHeapNew (_, p, o, es) -> p :: (o :: (flat_map sx_names es))
    | IHeapDel p -> p :: []
    | IEscNew (_, p, o, es) -> p :: (o :: (flat_map sx_names es))
+   | IMap (_, _, o) -> o :: []
+   | IMapPut (_, o, k, v) -> o :: (app (sx_names k) (sx_names v))
+   | IMapGet (_, _, x, o, k, d) -> x :: (o :: (app (sx_names k) (sx_names d)))
+   | IMapHas (_, x, o, k) -> x :: (o :: (sx_names k))
+   | IMapDel (_, o, k) -> o :: (sx_names k)
    | _ -> [])
 
 (** val pptrs : param list -> (ety * string) list **)
@@ -6810,7 +6825,8 @@ let param_names ps =
     | PObjV (_, x) -> x
     | PFn (_, _, x) -> x
     | PPool (_, x) -> x
-    | PView x -> x) ps
+    | PView x -> x
+    | PMap (_, _, x) -> x) ps
 
 (** val decls_item : sdecl list -> item -> string list **)
 
@@ -7247,6 +7263,14 @@ let ex ss k n0 =
        EIndex ((id b), (ELin ((ar b), (fk (buf_t b) f), (ex0 i))))
      | XNotNull p -> ENotNull (id (first_ptr p))
      | XNotNullF (p, f) -> ELt ((EConst Zbig.zero), (EDeref (id (arrow p f))))
+     | XPtrEq (ne, p, q) ->
+       let live = fun x -> ENot (EAnd ((ENotNull (id (first_ptr x))), (ENot
+         (ELin (Zbig.zero, Zbig.one, (EDeref (id (first_ptr x))))))))
+       in
+       let vp = EPtrVal (id (first_ptr p)) in
+       let vq = EPtrVal (id (first_ptr q)) in
+       let eq = EAnd ((ENot (ELt (vp, vq))), (ENot (ELt (vq, vp)))) in
+       EAnd ((live p), (EAnd ((live q), (if ne then ENot eq else eq))))
      | XDiv (m, a, b) ->
        let (p, y) = ca a b in
        let (c, x) = p in
@@ -8403,18 +8427,25 @@ let rec_args_ok2 cps ps args =
        | PVal (_, _) -> (match y0 with
                          | AExp _ -> true
                          | _ -> false)
+       | PRef (_, _) -> (match y0 with
+                         | AName _ -> true
+                         | _ -> false)
        | PPtr (_, _) ->
          (match y0 with
           | AExp e -> (match e with
                        | XArrow (_, _) -> true
                        | _ -> false)
           | _ -> true)
-       | PStruct (_, _) -> false
-       | PObjV (_, _) -> false
-       | PFn (_, _, _) -> false
-       | _ -> (match y0 with
-               | AName _ -> true
-               | _ -> false))) (combine ps args))
+       | PBuf (_, _) -> (match y0 with
+                         | AName _ -> true
+                         | _ -> false)
+       | PPool (_, _) -> (match y0 with
+                          | AName _ -> true
+                          | _ -> false)
+       | PView _ -> (match y0 with
+                     | AName _ -> true
+                     | _ -> false)
+       | _ -> false)) (combine ps args))
 
 (** val rec_args_ok : param list -> arg list -> bool **)
 
@@ -8866,6 +8897,15 @@ let ty ss fs =
                 | None -> None)
           else None
         | None -> None)
+     | XPtrEq (_, p, q) ->
+       (match ptr_tag g p with
+        | Some p0 ->
+          let (_, tp) = p0 in
+          (match ptr_tag g q with
+           | Some p2 ->
+             let (_, tq) = p2 in if ety_eqb tp tq then Some TyBool else None
+           | None -> None)
+        | None -> None)
      | XDiv (m, a, d) ->
        (match ty0 g a with
         | Some ta ->
@@ -9155,9 +9195,9 @@ let param_tags ss ps =
     | PBuf (t, x) -> (x, (TOwn (KBuffer, t))) :: []
     | PStruct (s, x) -> struct_tags ss true s x
     | PObjV (s, x) -> struct_tags ss false s x
-    | PFn (_, _, _) -> []
     | PPool (t, x) -> (x, (TPool t)) :: []
-    | PView x -> (x, (TView false)) :: []) ps
+    | PView x -> (x, (TView false)) :: []
+    | _ -> []) ps
 
 (** val param_ok : sdecl list -> param -> bool **)
 
@@ -9171,9 +9211,9 @@ let param_ok ss = function
    | Some _ -> negb (has_links ss (TyStruct s))
    | None -> false)
 | PObjV (s, _) -> vplain (sfuel ss) ss s
-| PFn (_, _, _) -> false
 | PPool (t, _) -> (&&) (elem_ok ss t) (negb (has_links ss t))
 | PView _ -> true
+| _ -> false
 
 (** val arg_ok : sdecl list -> fn list -> env -> param -> arg -> bool **)
 
@@ -9227,7 +9267,6 @@ let arg_ok ss fs g p a =
                      | _ -> false)
         | None -> false)
      | _ -> false)
-  | PFn (_, _, _) -> false
   | PPool (t, _) ->
     (match a with
      | AName y ->
@@ -9249,6 +9288,7 @@ let arg_ok ss fs g p a =
                      | _ -> false)
         | None -> false)
      | ANull -> false)
+  | _ -> false
 
 (** val ref_names : param list -> arg list -> string list **)
 
@@ -12164,11 +12204,12 @@ let chk_fn ss fs this h =
                      | _ -> true)
                     (forallb (fun p ->
                       match p with
-                      | PStruct (_, _) -> false
-                      | PObjV (_, _) -> false
-                      | PFn (_, _, _) -> false
-                      | PPool (_, _) -> false
-                      | _ -> true) h.fn_params))
+                      | PVal (_, _) -> true
+                      | PRef (_, _) -> true
+                      | PPtr (_, _) -> true
+                      | PBuf (_, _) -> true
+                      | PView _ -> true
+                      | _ -> false) h.fn_params))
                   (forallb (pparam_ok (map snd (pptrs h.fn_params)))
                     h.fn_body))
                 (let ns =
@@ -14036,6 +14077,10 @@ let rec prec = function
   Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
     (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
     (Stdlib.Int.succ (Stdlib.Int.succ 0)))))))))
+| XPtrEq (_, _, _) ->
+  Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+    (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+    (Stdlib.Int.succ (Stdlib.Int.succ 0)))))))))
 | XDiv (_, _, _) ->
   Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
     (Stdlib.Int.succ 0))))
@@ -14179,6 +14224,8 @@ let rec pc e =
    | XIndexF (b, i, f) -> (^) (nm b) ((^) "[" ((^) (pc i) ((^) "]." f)))
    | XNotNull p -> (^) (nm p) " != nullptr"
    | XNotNullF (p, f) -> (^) (nm p) ((^) "->" ((^) f " != nullptr"))
+   | XPtrEq (ne, p, q) ->
+     (^) (nm p) ((^) (if ne then " != " else " == ") (nm q))
    | XDiv (rem0, a, b) ->
      if rem0
      then bin (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
@@ -14509,6 +14556,7 @@ let rec mx ft fv fnm fg fxc fsp = function
 | XIndexF (b, i, f) -> XIndexF ((fnm b), (mx ft fv fnm fg fxc fsp i), f)
 | XNotNull p -> fsp (XNotNull (fnm p))
 | XNotNullF (p, f) -> fsp (XNotNullF ((fnm p), f))
+| XPtrEq (ne, p, q) -> XPtrEq (ne, (fnm p), (fnm q))
 | XDiv (m, a, b) ->
   XDiv (m, (mx ft fv fnm fg fxc fsp a), (mx ft fv fnm fg fxc fsp b))
 | XFits (o, a, b) ->
@@ -14578,6 +14626,7 @@ let mp ft fnm = function
         | _ -> rk), (map ft pts), (fnm x))
 | PPool (t, x) -> PPool ((ft t), (fnm x))
 | PView x -> PView (fnm x)
+| PMap (k, v, x) -> PMap ((ft k), (ft v), (fnm x))
 
 (** val mk : (ety -> ety) -> fkind -> fkind **)
 
@@ -14734,6 +14783,17 @@ let rec mi ft fv fnm fg fxc fca fsp fit it =
      | IHeapDel p -> IHeapDel (fnm p)
      | IEscNew (t, p, o, es) ->
        IEscNew ((ft t), (fnm p), (fnm o), (map (mx ft fv fnm fg fxc fsp) es))
+     | IMap (k, v, o) -> IMap ((ft k), (ft v), (fnm o))
+     | IMapPut (n0, o, k, v) ->
+       IMapPut (n0, (fnm o), (mx ft fv fnm fg fxc fsp k),
+         (mx ft fv fnm fg fxc fsp v))
+     | IMapGet (n0, t, x, o, k, d) ->
+       IMapGet (n0, (ft t), (fnm x), (fnm o), (mx ft fv fnm fg fxc fsp k),
+         (mx ft fv fnm fg fxc fsp d))
+     | IMapHas (n0, x, o, k) ->
+       IMapHas (n0, (fnm x), (fnm o), (mx ft fv fnm fg fxc fsp k))
+     | IMapDel (n0, o, k) ->
+       IMapDel (n0, (fnm o), (mx ft fv fnm fg fxc fsp k))
      | x -> x)
 
 (** val mfn :
@@ -17218,7 +17278,12 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                cont (y :: []) [] dl dp here n1
              | IHeapNew (_, _, _, _) -> cont (y :: []) [] dl dp here n1
              | IHeapDel _ -> cont (y :: []) [] dl dp here n1
-             | IEscNew (_, _, _, _) -> cont (y :: []) [] dl dp here n1)
+             | IEscNew (_, _, _, _) -> cont (y :: []) [] dl dp here n1
+             | IMap (_, _, _) -> cont (y :: []) [] dl dp here n1
+             | IMapPut (_, _, _, _) -> cont (y :: []) [] dl dp here n1
+             | IMapGet (_, _, _, _, _, _) -> cont (y :: []) [] dl dp here n1
+             | IMapHas (_, _, _, _) -> cont (y :: []) [] dl dp here n1
+             | IMapDel (_, _, _) -> cont (y :: []) [] dl dp here n1)
           | _ :: _ ->
             (match dsb fs addr fsigs owner oparams site0 gmut ogl fu dl dp
                      here n1 cpre with
@@ -18923,7 +18988,12 @@ let rec dsp fuel c n0 b =
             | IRecReadAt (_, _, _, _, _, _) -> cont (y :: []) c n0
             | IHeapNew (_, _, _, _) -> cont (y :: []) c n0
             | IHeapDel _ -> cont (y :: []) c n0
-            | IEscNew (_, _, _, _) -> cont (y :: []) c n0))
+            | IEscNew (_, _, _, _) -> cont (y :: []) c n0
+            | IMap (_, _, _) -> cont (y :: []) c n0
+            | IMapPut (_, _, _, _) -> cont (y :: []) c n0
+            | IMapGet (_, _, _, _, _, _) -> cont (y :: []) c n0
+            | IMapHas (_, _, _, _) -> cont (y :: []) c n0
+            | IMapDel (_, _, _) -> cont (y :: []) c n0))
     fuel
 
 (** val ds_fn :
@@ -18990,7 +19060,7 @@ let ds_fn _ fs addr fsigs gmut owner lamps h =
                | PObjV (_, _) -> []
                | PFn (_, _, _) -> []
                | PPool (t, x) -> (x, (t, false)) :: []
-               | PView _ -> []) ps'
+               | _ -> []) ps'
            in
            (match dsp (Stdlib.Int.succ (bsize b0)) { pc_pools = pp; pc_idx =
                     []; pc_safe = [] } 0 b0 with
@@ -20736,6 +20806,7 @@ let rec ue_has it =
    | IIf (_, t, f) -> (||) (al t) (al f)
    | IFor (_, _, _, b) -> al b
    | IWhile (_, b) -> al b
+   | IHeapNew (_, _, o, _) -> (=) o up_rg
    | IEscNew (_, _, o, _) -> (=) o up_rg
    | _ -> false)
 
@@ -20770,6 +20841,8 @@ let rec ue_ok it =
    | IWhile (c, b) -> (&&) (nosx c) (al b)
    | IArrowSet (_, _, e) -> nosx e
    | IPtrLoad (_, _, _, e) -> nosx e
+   | IBreak -> true
+   | IContinue -> true
    | IHeapNew (_, _, _, es) -> forallb nosx es
    | IHeapDel _ -> true
    | IEscNew (_, _, _, es) -> forallb nosx es
@@ -20793,10 +20866,49 @@ let rec ue_rn r it =
    | IEscNew (t, p, o, es) -> IEscNew (t, (r p), (r o), (map (rn_sx r) es))
    | _ -> rn_leaf r it)
 
+(** val ue_rp : item -> bool **)
+
+let rec ue_rp it =
+  let al =
+    let rec al = function
+    | [] -> false
+    | x :: r -> (||) (ue_rp x) (al r)
+    in al
+  in
+  (match it with
+   | IPtrCopy (_, x, _) ->
+     (fun s1 s2 ->
+     let l1 = String.length s1 and l2 = String.length s2 in
+     l1 <= l2 && String.sub s2 0 l1 = s1)
+       "this." x
+   | IPtrSet (_, x, _) ->
+     (fun s1 s2 ->
+     let l1 = String.length s1 and l2 = String.length s2 in
+     l1 <= l2 && String.sub s2 0 l1 = s1)
+       "this." x
+   | IPtrSetNull (_, x) ->
+     (fun s1 s2 ->
+     let l1 = String.length s1 and l2 = String.length s2 in
+     l1 <= l2 && String.sub s2 0 l1 = s1)
+       "this." x
+   | IIf (_, t, f) -> (||) (al t) (al f)
+   | IFor (_, _, _, b) -> al b
+   | IWhile (_, b) -> al b
+   | IPtrLoad (_, decl, x, _) ->
+     if decl
+     then false
+     else (fun s1 s2 ->
+     let l1 = String.length s1 and l2 = String.length s2 in
+     l1 <= l2 && String.sub s2 0 l1 = s1)
+            "this." x
+   | _ -> false)
+
 (** val ue_fn : fn -> bool **)
 
 let ue_fn h =
-  (&&) ((&&) (existsb ue_has h.fn_body) (forallb ue_ok h.fn_body))
+  (&&)
+    ((&&) ((||) (existsb ue_has h.fn_body) (existsb ue_rp h.fn_body))
+      (forallb ue_ok h.fn_body))
     (match h.fn_kind with
      | FVoid -> true
      | FPtrT _ -> (match h.fn_ret with
@@ -20806,18 +20918,60 @@ let ue_fn h =
 
 (** val ue_call : sdecl list -> fn list -> string -> item -> item list **)
 
-let ue_call ss fs o it = match it with
-| ICall (site, c, d, args) ->
-  (match c with
-   | CFree g ->
-     (match find (fun h -> (=) h.fn_name g) fs with
-      | Some h ->
+let ue_call ss fs o it =
+  let target =
+    match it with
+    | IScope _ -> None
+    | IScratch _ -> None
+    | IBuf (_, _) -> None
+    | IVar (_, _, _) -> None
+    | ISet (_, _) -> None
+    | IRead _ -> None
+    | IArith (_, _, _, _) -> None
+    | IPtrNull (_, _) -> None
+    | IPtrMake (_, _, _, _) -> None
+    | IPush (_, _) -> None
+    | IPtrAddr (_, _, _, _) -> None
+    | IPtrCopy (_, _, _) -> None
+    | IPtrSet (_, _, _) -> None
+    | IPtrSetNull (_, _) -> None
+    | IStore (_, _) -> None
+    | IWrite (_, _, _) -> None
+    | ITrunc (_, _) -> None
+    | IClear _ -> None
+    | IIf (_, _, _) -> None
+    | IFor (_, _, _, _) -> None
+    | IWhile (_, _) -> None
+    | IArrowSet (_, _, _) -> None
+    | IWriteF (_, _, _, _) -> None
+    | IPtrField (_, _, _, _) -> None
+    | IPtrAddrF (_, _, _, _, _) -> None
+    | ILocal (_, _, _) -> None
+    | ICall (_, c, _, _) ->
+      (match c with
+       | CFree g ->
+         (match find (fun h -> (=) h.fn_name g) fs with
+          | Some h -> Some (h, [])
+          | None -> None)
+       | CMeth (s, rv, m) ->
+         if (=) rv "this"
+         then None
+         else (match find_method ss s m with
+               | Some h -> Some (h, (("this", rv) :: []))
+               | None -> None))
+    | _ -> None
+  in
+  (match it with
+   | ICall (site, _, d, args) ->
+     (match target with
+      | Some p ->
+        let (h, thisb) = p in
         if ue_fn h
         then let pfx = (^) "$u" ((^) (string_of_nat site) "_") in
              (match bind_args ss pfx h.fn_params args with
-              | Some p ->
-                let (pre, bs) = p in
-                let r = rename_with ((up_rg, o) :: bs) pfx in
+              | Some p0 ->
+                let (pre, bs) = p0 in
+                let r = rename_with ((up_rg, o) :: (app thisb bs)) pfx in
                 let body = app pre (map (ue_rn r) h.fn_body) in
                 let hoist =
                   match h.fn_kind with
@@ -20828,7 +20982,7 @@ let ue_call ss fs o it = match it with
                   | FPtrT t ->
                     (match h.fn_ret with
                      | AExp _ -> None
-                     | AName p0 ->
+                     | AName p1 ->
                        (match h.fn_body with
                         | [] -> None
                         | i :: l ->
@@ -20911,26 +21065,27 @@ let ue_call ss fs o it = match it with
                                  | IRecReadAt (_, _, _, _, _, _) -> None
                                  | IHeapNew (_, _, _, _) -> None
                                  | IHeapDel _ -> None
-                                 | IEscNew (t0, p1, o0, es) ->
-                                   if (&&) ((&&) ((=) p1 p0) ((=) o0 up_rg))
+                                 | IEscNew (t0, p2, o0, es) ->
+                                   if (&&) ((&&) ((=) p2 p1) ((=) o0 up_rg))
                                         (ety_eqb t t0)
                                    then Some
                                           ((((app pre ((IHeapNew (t0, 
-                                               (r p1), (r o0),
+                                               (r p2), (r o0),
                                                (map (rn_sx r) es))) :: [])),
                                           ((IScope
                                           (r s0)) :: (map (ue_rn r) rs))),
-                                          t), (r p0))
-                                   else None))
+                                          t), (r p1))
+                                   else None
+                                 | _ -> None))
                            | _ -> None))
                      | ANull -> None)
                   | _ -> None
                 in
                 (match hoist with
-                 | Some p0 ->
-                   let (p1, q) = p0 in
-                   let (p2, t) = p1 in
-                   let (hb, rest) = p2 in
+                 | Some p1 ->
+                   let (p2, q) = p1 in
+                   let (p3, t) = p2 in
+                   let (hb, rest) = p3 in
                    (match d with
                     | DNone -> app hb ((IIf ((XBool true), rest, [])) :: [])
                     | DPtr (t', x) ->
@@ -20974,18 +21129,18 @@ let ue_call ss fs o it = match it with
                            | DBool -> None
                            | DNone -> Some ([], [])
                            | _ -> None)
-                        | AName p0 ->
+                        | AName p1 ->
                           (match d with
                            | DBool -> None
                            | DNone -> Some ([], [])
                            | DPtr (t', x) ->
                              if ety_eqb t t'
                              then Some (((IPtrNull (t', x)) :: []), ((IPtrSet
-                                    (t', x, (r p0))) :: []))
+                                    (t', x, (r p1))) :: []))
                              else None
                            | DPtrSet (t', x) ->
                              if ety_eqb t t'
-                             then Some ([], ((IPtrSet (t', x, (r p0))) :: []))
+                             then Some ([], ((IPtrSet (t', x, (r p1))) :: []))
                              else None
                            | DObj (_, _) -> None
                            | DObjSet (_, _) -> None
@@ -21007,15 +21162,14 @@ let ue_call ss fs o it = match it with
                              | _ -> None)
                    in
                    (match res0 with
-                    | Some p0 ->
-                      let (bef, aft) = p0 in
+                    | Some p1 ->
+                      let (bef, aft) = p1 in
                       app bef ((IIf ((XBool true), (app body aft), [])) :: [])
                     | None -> it :: []))
               | None -> it :: [])
         else it :: []
       | None -> it :: [])
-   | CMeth (_, _, _) -> it :: [])
-| _ -> it :: []
+   | _ -> it :: [])
 
 (** val ue_blk :
     sdecl list -> fn list -> int -> string list -> item list -> item list **)
@@ -21035,14 +21189,10 @@ let rec ue_blk ss fs fuel cur b =
         | IFor (k, n0, p, bb) ->
           (IFor (k, n0, p, (sub0 cur bb))) :: (sub0 cur r)
         | IWhile (c, bb) -> (IWhile (c, (sub0 cur bb))) :: (sub0 cur r)
-        | ICall (_, c, _, _) ->
-          (match c with
-           | CFree _ ->
-             app
-               (match cur with
-                | [] -> it :: []
-                | o :: _ -> ue_call ss fs o it) (sub0 cur r)
-           | CMeth (_, _, _) -> it :: (sub0 cur r))
+        | ICall (_, _, _, _) ->
+          app (match cur with
+               | [] -> it :: []
+               | o :: _ -> ue_call ss fs o it) (sub0 cur r)
         | _ -> it :: (sub0 cur r))))
     fuel
 
@@ -21062,20 +21212,248 @@ let ue_file f =
   { fl_structs =
   (map (fun d -> { sd_name = d.sd_name; sd_fields = d.sd_fields; sd_ctor =
     d.sd_ctor; sd_dtor = d.sd_dtor; sd_methods =
-    (map (ue_fnb ss fs) d.sd_methods) }) ss); fl_fns =
-  (map (ue_fnb ss fs) (filter (fun h -> negb (ue_fn h)) fs)); fl_tmpls =
-  f.fl_tmpls; fl_globals = f.fl_globals; fl_stmpls = f.fl_stmpls }
+    (map (ue_fnb ss fs) (filter (fun h -> negb (ue_fn h)) d.sd_methods)) })
+    ss); fl_fns = (map (ue_fnb ss fs) (filter (fun h -> negb (ue_fn h)) fs));
+  fl_tmpls = f.fl_tmpls; fl_globals = f.fl_globals; fl_stmpls = f.fl_stmpls }
+
+(** val hm_tn : ety -> string **)
+
+let hm_tn = function
+| TyInt -> "int"
+| TyChar -> "char"
+| TyStruct s -> s
+| TyU32 -> "u32"
+| TyI64 -> "i64"
+| TyU64 -> "u64"
+| TyBool -> "bool"
+| TyF32 -> "f32"
+| TyF64 -> "f64"
+| TyI8 -> "i8"
+| TyU8 -> "u8"
+| TyI16 -> "i16"
+| TyU16 -> "u16"
+
+(** val hm_sname : ety -> ety -> string **)
+
+let hm_sname k v =
+  (^) "TopstackMap_" ((^) (hm_tn k) ((^) "_" (hm_tn v)))
+
+(** val hm_struct : (ety * ety) -> sdecl **)
+
+let hm_struct kv =
+  { sd_name = (hm_sname (fst kv) (snd kv)); sd_fields = ((FScalar ((fst kv),
+    "k", (zero_of (fst kv)))) :: ((FScalar ((snd kv), "v",
+    (zero_of (snd kv)))) :: [])); sd_ctor = None; sd_dtor = None;
+    sd_methods = [] }
+
+(** val hm_t : int -> string -> string **)
+
+let hm_t site s =
+  (^) "$h" ((^) (string_of_nat site) s)
+
+(** val hm_decls : item -> (string * (ety * ety)) list **)
+
+let rec hm_decls it =
+  let al =
+    let rec al = function
+    | [] -> []
+    | x :: r -> app (hm_decls x) (al r)
+    in al
+  in
+  (match it with
+   | IIf (_, t, f) -> app (al t) (al f)
+   | IFor (_, _, _, b) -> al b
+   | IWhile (_, b) -> al b
+   | IRange (_, _, _, _, b) -> al b
+   | IMap (k, v, o) -> (o, (k, v)) :: []
+   | _ -> [])
+
+(** val hm_pdecls : param list -> (string * (ety * ety)) list **)
+
+let hm_pdecls ps =
+  flat_map (fun p ->
+    match p with
+    | PMap (k, v, x) -> (x, (k, v)) :: []
+    | _ -> []) ps
+
+(** val hm_loop : int -> string -> sx -> item list -> item **)
+
+let hm_loop site o go hit =
+  let i = XVar (hm_t site "i") in
+  IWhile ((XAnd (go, (XAnd ((XGe (i, (XNum Zbig.zero))), (XLtSize (i,
+  o)))))), ((IIf ((XEq ((XIndexF (o, i, "k")), (XVar (hm_t site "k")))), hit,
+  ((ISet ((hm_t site "i"), (XArith (AAdd, i, (XNum
+  Zbig.one))))) :: []))) :: []))
+
+(** val hm_item : (string * (ety * ety)) list -> item -> item list option **)
+
+let rec hm_item m it =
+  let al =
+    let rec al = function
+    | [] -> Some []
+    | x :: r ->
+      (match hm_item m x with
+       | Some x' ->
+         (match al r with
+          | Some r' -> Some (app x' r')
+          | None -> None)
+       | None -> None)
+    in al
+  in
+  (match it with
+   | IIf (c, t, f) ->
+     (match al t with
+      | Some t' ->
+        (match al f with
+         | Some f' -> Some ((IIf (c, t', f')) :: [])
+         | None -> None)
+      | None -> None)
+   | IFor (k, n0, p, b) ->
+     option_map (fun b' -> (IFor (k, n0, p, b')) :: []) (al b)
+   | IWhile (c, b) -> option_map (fun b' -> (IWhile (c, b')) :: []) (al b)
+   | IRange (t, cr, x, o, b) ->
+     option_map (fun b' -> (IRange (t, cr, x, o, b')) :: []) (al b)
+   | IMap (k, v, o) ->
+     if (&&) (is_scalar k) (is_scalar v)
+     then Some ((IBuf ((TyStruct (hm_sname k v)), o)) :: [])
+     else None
+   | IMapPut (n0, o, k, v) ->
+     (match assoc m o with
+      | Some p ->
+        let (kt, vt) = p in
+        let f = hm_t n0 "f" in
+        let i = XVar (hm_t n0 "i") in
+        Some ((IVar (kt, (hm_t n0 "k"), k)) :: ((IVar (vt, (hm_t n0 "v"),
+        v)) :: ((IVar (TyInt, (hm_t n0 "i"), (XNum Zbig.zero))) :: ((IVar
+        (TyInt, f, (XNum
+        Zbig.zero))) :: ((hm_loop n0 o (XEq ((XVar f), (XNum Zbig.zero)))
+                           ((IWriteF (o, i, "v", (XVar
+                           (hm_t n0 "v")))) :: ((ISet (f, (XNum
+                           Zbig.one))) :: []))) :: ((IIf ((XEq ((XVar f),
+        (XNum Zbig.zero))), ((IPush (o, ((XVar (hm_t n0 "k")) :: ((XVar
+        (hm_t n0 "v")) :: [])))) :: []), [])) :: []))))))
+      | None -> None)
+   | IMapGet (n0, t, x, o, k, d) ->
+     (match assoc m o with
+      | Some p ->
+        let (kt, vt) = p in
+        if ety_eqb t vt
+        then let f = hm_t n0 "f" in
+             let i = XVar (hm_t n0 "i") in
+             Some ((IVar (kt, (hm_t n0 "k"), k)) :: ((IVar (t, x,
+             d)) :: ((IVar (TyInt, (hm_t n0 "i"), (XNum
+             Zbig.zero))) :: ((IVar (TyInt, f, (XNum
+             Zbig.zero))) :: ((hm_loop n0 o (XEq ((XVar f), (XNum
+                                Zbig.zero))) ((ISet (x, (XIndexF (o, i,
+                                "v")))) :: ((ISet (f, (XNum
+                                Zbig.one))) :: []))) :: [])))))
+        else None
+      | None -> None)
+   | IMapHas (n0, x, o, k) ->
+     (match assoc m o with
+      | Some p ->
+        let (kt, _) = p in
+        Some ((IVar (kt, (hm_t n0 "k"), k)) :: ((IVar (TyBool, x, (XBool
+        false))) :: ((IVar (TyInt, (hm_t n0 "i"), (XNum
+        Zbig.zero))) :: ((hm_loop n0 o (XNot (XVar x)) ((ISet (x, (XBool
+                           true))) :: [])) :: []))))
+      | None -> None)
+   | IMapDel (n0, o, k) ->
+     (match assoc m o with
+      | Some p ->
+        let (kt, _) = p in
+        let f = hm_t n0 "f" in
+        let i = XVar (hm_t n0 "i") in
+        let l = hm_t n0 "l" in
+        Some ((IVar (kt, (hm_t n0 "k"), k)) :: ((IVar (TyInt, (hm_t n0 "i"),
+        (XNum Zbig.zero))) :: ((IVar (TyInt, f, (XNum Zbig.zero))) :: ((IVar
+        (TyInt, l, (XNum
+        Zbig.zero))) :: ((hm_loop n0 o (XEq ((XVar f), (XNum Zbig.zero)))
+                           ((ISet (f, (XNum Zbig.one))) :: [])) :: ((IIf
+        ((XEq ((XVar f), (XNum Zbig.one))), ((ISet (l, (XArith (ASub, (XCast
+        (TyInt, (XSize o))), (XNum Zbig.one))))) :: ((IIf ((XAnd ((XAnd ((XGe
+        ((XVar l), (XNum Zbig.zero))), (XLtSize ((XVar l), o)))), (XAnd ((XGe
+        (i, (XNum Zbig.zero))), (XLtSize (i, o)))))), ((IWriteF (o, i, "k",
+        (XIndexF (o, (XVar l), "k")))) :: ((IWriteF (o, i, "v", (XIndexF (o,
+        (XVar l), "v")))) :: ((ITrunc (o, (XVar l))) :: []))), [])) :: [])),
+        [])) :: []))))))
+      | None -> None)
+   | _ -> Some (it :: []))
+
+(** val hm_fn : fn -> fn option **)
+
+let hm_fn h =
+  let p = hm_pdecls h.fn_params in
+  let m = app p (flat_map hm_decls h.fn_body) in
+  if forallb (fun kv ->
+       (&&) (is_scalar (fst (snd kv))) (is_scalar (snd (snd kv)))) p
+  then (match all_some (map (hm_item m) h.fn_body) with
+        | Some bs ->
+          Some { fn_name = h.fn_name; fn_kind = h.fn_kind; fn_params =
+            (map (fun p0 ->
+              match p0 with
+              | PMap (k, v, x) -> PBuf ((TyStruct (hm_sname k v)), x)
+              | _ -> p0) h.fn_params); fn_body = (concat bs); fn_ret =
+            h.fn_ret }
+        | None -> None)
+  else None
+
+(** val hm_types : file -> (ety * ety) list **)
+
+let hm_types f =
+  let fnt = fun h ->
+    map snd (app (hm_pdecls h.fn_params) (flat_map hm_decls h.fn_body))
+  in
+  app (flat_map fnt f.fl_fns)
+    (flat_map (fun d -> flat_map fnt d.sd_methods) f.fl_structs)
+
+(** val hm_uniq : string list -> (ety * ety) list -> sdecl list **)
+
+let rec hm_uniq seen = function
+| [] -> []
+| kv :: r ->
+  let n0 = hm_sname (fst kv) (snd kv) in
+  if existsb ((=) n0) seen
+  then hm_uniq seen r
+  else (hm_struct kv) :: (hm_uniq (n0 :: seen) r)
+
+(** val hm_file : file -> file option **)
+
+let hm_file f =
+  let ns = hm_uniq [] (hm_types f) in
+  if existsb (fun d ->
+       existsb (fun e -> (=) d.sd_name e.sd_name) f.fl_structs) ns
+  then None
+  else (match all_some (map hm_fn f.fl_fns) with
+        | Some fs ->
+          (match all_some
+                   (map (fun d ->
+                     match all_some (map hm_fn d.sd_methods) with
+                     | Some ms ->
+                       Some { sd_name = d.sd_name; sd_fields = d.sd_fields;
+                         sd_ctor = d.sd_ctor; sd_dtor = d.sd_dtor;
+                         sd_methods = ms }
+                     | None -> None) f.fl_structs) with
+           | Some ss ->
+             Some { fl_structs = (app ns ss); fl_fns = fs; fl_tmpls =
+               f.fl_tmpls; fl_globals = f.fl_globals; fl_stmpls =
+               f.fl_stmpls }
+           | None -> None)
+        | None -> None)
 
 (** val desugar_file : file -> file option **)
 
 let desugar_file f =
   match ft_file f with
-  | Some f0 ->
-    let f1 = ue_file (rp_file f0) in
-    (match hn_file f1 with
-     | Some f2 ->
-       (match rd_file f2 with
-        | Some f3 -> desugar_file0 f3
+  | Some f00 ->
+    (match hm_file f00 with
+     | Some f0 ->
+       let f1 = ue_file (rp_file f0) in
+       (match hn_file f1 with
+        | Some f2 ->
+          (match rd_file f2 with
+           | Some f3 -> desugar_file0 f3
+           | None -> None)
         | None -> None)
      | None -> None)
   | None -> None
@@ -21369,6 +21747,9 @@ let cparam = function
        | _ -> "void") ((^) " (*" ((^) x ((^) ")(" ((^) (sep cty pts) ")"))))
 | PPool (t, x) -> (^) "topstack::SlotPool<" ((^) (cty t) ((^) ">& " x))
 | PView x -> (^) "std::string_view " x
+| PMap (k, v, x) ->
+  (^) "topstack::HashMap<"
+    ((^) (cty k) ((^) ", " ((^) (cty v) ((^) ">& " x))))
 
 (** val cret : fkind -> string **)
 
@@ -22843,6 +23224,35 @@ let rec pi_cpp ss rs g scr it rest =
        ((^) (cty t)
          ((^) "> "
            ((^) p ((^) "(" ((^) args ((^) ");" ((^) nl (rest g scr))))))))
+   | IMap (k, v, o) ->
+     (^) "topstack::HashMap<"
+       ((^) (cty k)
+         ((^) ", "
+           ((^) (cty v) ((^) "> " ((^) o ((^) ";" ((^) nl (rest g scr))))))))
+   | IMapPut (_, o, k, v) ->
+     (^) "if (!"
+       ((^) (nm o)
+         ((^) ".put("
+           ((^) (pc k)
+             ((^) ", "
+               ((^) (pc v) ((^) ")) " ((^) rs ((^) nl (rest g scr)))))))))
+   | IMapGet (_, t, x, o, k, d) ->
+     (^) (cty t)
+       ((^) " "
+         ((^) x
+           ((^) " = "
+             ((^) (nm o)
+               ((^) ".get_or("
+                 ((^) (pc k)
+                   ((^) ", " ((^) (pc d) ((^) ");" ((^) nl (rest g scr)))))))))))
+   | IMapHas (_, x, o, k) ->
+     (^) "bool "
+       ((^) x
+         ((^) " = "
+           ((^) (nm o)
+             ((^) ".contains(" ((^) (pc k) ((^) ");" ((^) nl (rest g scr))))))))
+   | IMapDel (_, o, k) ->
+     (^) (nm o) ((^) ".remove(" ((^) (pc k) ((^) ");" ((^) nl (rest g scr)))))
    | _ -> rest g scr)
 
 (** val print_cpp_block :
@@ -23316,7 +23726,8 @@ let param_gk ss ps =
     | PObjV (s, x) -> obj_gk ss s x
     | PFn (_, _, x) -> (x, (GVar TyInt)) :: []
     | PPool (t, x) -> (x, (GBuf t)) :: []
-    | PView x -> (x, GLit) :: []) ps
+    | PView x -> (x, GLit) :: []
+    | PMap (_, _, _) -> []) ps
 
 (** val fn_gk : sdecl list -> string option -> fn -> gtab **)
 
@@ -23719,6 +24130,9 @@ let pg ss a fs =
          (fchar (buf_t b) f)
      | XNotNull p -> (^) "(" ((^) (gv p) " != null)")
      | XNotNullF (p, f) -> (^) "(" ((^) (gv p) ((^) "." ((^) f " != null)")))
+     | XPtrEq (ne, p, q) ->
+       (^) "("
+         ((^) (gv p) ((^) (if ne then " .!= " else " .== ") ((^) (gv q) ")")))
      | XDiv (rem0, a0, b) ->
        if rem0
        then (^) "rem(("
@@ -25154,6 +25568,7 @@ let gparam ss = function
   ((^) (gv x) ((^) ": " ((^) (gty t) "[>..]&"))) :: (((^) (gv x)
                                                        "__free: i64[>..<]&") :: [])
 | PView x -> ((^) (gv x) ": const u8[:]") :: []
+| PMap (_, _, _) -> []
 
 (** val gstruct : sdecl -> string **)
 

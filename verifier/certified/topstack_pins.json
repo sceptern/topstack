@@ -3,6 +3,7 @@
  "sha256": {
   "topstack/fail.hpp": "50d03dd9e18e1f4a38081ba12594b16fe9038a895a069090bb1c854f3849d4bf",
   "topstack/grow_buf.hpp": "63f303c6b574f7f0c3e1b3479911f7cc2c770f299e0e27f0776ad833c78957f9",
+  "topstack/hash_map.hpp": "3d877587052266470712c418063334befb17d3addf25d8b73e1d569fba0f65ff",
   "topstack/heap_hook.hpp": "f1ca44d8deeb0c0bcbd7eb83cef76d6dc42067dbaee7cfa803b290a258cc1b8d",
   "topstack/heap_pool.hpp": "8caba8974f8b029d5825fa967bee7bc2796a43cf3808ca91fc5f24bf8bfac4d0",
   "topstack/inspect.hpp": "b1b0e50c4c969eaa202c3a3ae5833fc7727fd8d8b56bf07739f79e030e352456",

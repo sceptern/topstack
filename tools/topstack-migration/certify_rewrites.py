@@ -183,6 +183,7 @@ def main_root(path, flags):
             edits.append((r.extent.start.offset, end, "return;"))
     edits.append((body.extent.start.offset + 1, body.extent.start.offset + 1, "\n    topstack::Scope topstack_scope;"))
     edits.append((m.extent.end.offset, m.extent.end.offset, f"\n\nint main() {{\n    {ROOT}();\n    return 0;\n}}"))
+    if b"topstack/stack.hpp" not in src: edits.append((0, 0, "#include <topstack/stack.hpp>\n"))   # the Scope's
     _apply(path, src, edits)
     return 1
 
@@ -383,8 +384,14 @@ def escape_news(path, flags):
     tu, errs = _parse(path, flags)
     if errs: return 0
     src = path.read_bytes(); edits = []
-    for f in _fns(tu, path):
+    fns_all = _fns(tu, path)
+    for f in fns_all:
         if f.spelling in ("main", ROOT): continue
+        # V63: a helper called only from the root is placed at its calls as written; the
+        # Scope-and-Escape form is for one also called from a function with no Scope
+        callers = {(_enclosing_fn(fns_all, x).spelling if _enclosing_fn(fns_all, x) else None)
+                   for x in _calls_to(tu, path, f)}
+        if callers <= {ROOT}: continue
         body = _body(f)
         if body is None or "Scope" in _txt(src, body): continue
         stmts = _kids(body)
@@ -506,7 +513,7 @@ def heap_init(path, flags):
 
 # ---------------------------------------------------------------- bool_helpers
 
-ORDINARY = re.compile(r"\b(std::)?(cout|cerr|cin|printf|puts|scanf|getline|assert)\b|\bstd::|\.push\(")
+ORDINARY = re.compile(r"\b(std::)?(cout|cerr|cin|printf|puts|scanf|getline|assert)\b|\bstd::|\.push\(|\.put\(")
 
 
 def bool_helpers(path, flags):
@@ -551,7 +558,7 @@ def bool_helpers(path, flags):
             if x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.spelling in conv \
                     and x.referenced.kind == K.FUNCTION_DECL:
                 if parent is None or parent.kind not in (K.COMPOUND_STMT, K.IF_STMT, K.CASE_STMT, K.DEFAULT_STMT,
-                                                          K.WHILE_STMT, K.FOR_STMT, K.DO_STMT):
+                                                          K.WHILE_STMT, K.FOR_STMT, K.CXX_FOR_RANGE_STMT, K.DO_STMT):
                     continue
                 if fail is None: continue
                 end = _semi_end(src, x.extent.end.offset)
@@ -670,7 +677,7 @@ def _case_parts(sw):
             for y, par in _walk(x):
                 if y.kind == K.BREAK_STMT and y != last:
                     # a break inside an inner loop or switch is fine
-                    inner = [q for q, _ in _walk(x) if q.kind in (K.WHILE_STMT, K.FOR_STMT, K.DO_STMT, K.SWITCH_STMT)
+                    inner = [q for q, _ in _walk(x) if q.kind in (K.WHILE_STMT, K.FOR_STMT, K.CXX_FOR_RANGE_STMT, K.DO_STMT, K.SWITCH_STMT)
                              and q.extent.start.offset < y.extent.start.offset < q.extent.end.offset]
                     if not inner: return None
         out.append((labels, sts if last.kind == K.RETURN_STMT else sts[:-1]))
@@ -772,13 +779,13 @@ def assert_if(path, flags):
     edits = []
     for c, parent in _walk(tu.cursor):
         if not _mine(c, path) or parent is None or parent.kind != K.COMPOUND_STMT: continue
-        toks = [t.spelling for t in c.get_tokens()]
-        if not toks or toks[0] != "assert" or toks[1:2] != ["("]: continue
+        # a macro's expansion has no tokens of its own here: go by the text
         st, en = c.extent.start.offset, c.extent.end.offset
-        if src[st:st + 6] != b"assert": continue
-        inner = src[st + 7:en - 1].decode() if src[en - 1:en] == b")" else None
+        if not re.match(rb"assert\s*\(", src[st:en]): continue
+        op = src.index(b"(", st)
+        inner = src[op + 1:en - 1].decode() if src[en - 1:en] == b")" else None
         if inner is None: continue
-        msg = inner.replace("\\", "\\\\").replace('"', '\\"')
+        msg = " ".join(inner.split()).replace("\\", "\\\\").replace('"', '\\"')     # one line, as the message shows it
         ls = src.rfind(b"\n", 0, st) + 1
         ind = re.match(rb"[ \t]*", src[ls:]).group(0).decode()
         edits.append((st, _semi_end(src, en),
@@ -1061,12 +1068,20 @@ def inline_value(path, flags):
         for x, p2 in _walk(caller):
             if x.kind == K.VAR_DECL and any(_strip(k).hash == call.hash for k in _kids(x)):
                 decl = x; break
-        if decl is None: continue
         ds = None
-        for x, p2 in _walk(caller):
-            if x.kind == K.DECL_STMT and any(k.hash == decl.hash for k in _kids(x)) and p2 is not None and p2.kind == K.COMPOUND_STMT:
-                ds = x
-        if ds is None or len(_kids(ds)) != 1: continue
+        if decl is not None:
+            for x, p2 in _walk(caller):
+                if x.kind == K.DECL_STMT and any(k.hash == decl.hash for k in _kids(x)) and p2 is not None and p2.kind == K.COMPOUND_STMT:
+                    ds = x
+            if ds is None or len(_kids(ds)) != 1: continue
+        else:
+            # or the call is the whole right side of `x = f(args);`, a statement of its own
+            for x, p2 in _walk(caller):
+                if x.kind == K.BINARY_OPERATOR and p2 is not None and p2.kind == K.COMPOUND_STMT and \
+                        [t.spelling for t in x.get_tokens()][1:2] == ["="] and _strip(_kids(x)[0]).kind == K.DECL_REF_EXPR \
+                        and _strip(_kids(x)[1]).hash == call.hash:
+                    ds = x
+            if ds is None: continue
         if any(x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.spelling == h.spelling
                for x, _ in _walk(body)): continue
         ps = [k for k in _kids(h) if k.kind == K.PARM_DECL]
@@ -1079,7 +1094,7 @@ def inline_value(path, flags):
             at = _strip(a)
             plain = at.kind in (K.DECL_REF_EXPR, K.INTEGER_LITERAL) and not _assigned_in(body, q.hash)
             if plain: subst[q.hash] = _txt(src, at)
-            elif q.type.kind in (cl.TypeKind.INCOMPLETEARRAY, cl.TypeKind.POINTER) and q.type.get_pointee().kind != cl.TypeKind.RECORD:
+            elif q.type.kind in (cl.TypeKind.INCOMPLETEARRAY, cl.TypeKind.POINTER) and q.type.get_pointee().get_canonical().kind != cl.TypeKind.RECORD:
                 plain = None; break
             else: decls.append(f"{q.type.spelling} {pre}{q.spelling} = {_txt(src, a)};")
         if plain is None: continue
@@ -1158,7 +1173,8 @@ def split_decls(path, flags):
 
 def for_pointer(path, flags):
     """`for (T* p = h; p != nullptr; p = p->next) B` becomes `T* p = h; while (p != nullptr) { B
-    p = p->next; }`: the checked code has counting for loops only (not when B has a continue)."""
+    p = p->next; }`: the checked code has counting for loops only. Each `continue;` of the loop
+    becomes `p = p->next; continue;`."""
     tu, errs = _parse(path, flags)
     if errs: return 0
     src = path.read_bytes(); edits = []
@@ -1169,12 +1185,32 @@ def for_pointer(path, flags):
         init, cond, inc, body = ks
         if init.kind != K.DECL_STMT or len(_kids(init)) != 1: continue
         if _kids(init)[0].type.kind != cl.TypeKind.POINTER: continue
-        if any(x.kind == K.CONTINUE_STMT for x, _ in _walk(body)): continue
         if any(e[0] <= c.extent.start.offset < e[1] for e in edits): continue
+        # the loop variable moves out to the enclosing block: no other declaration there may share its name
+        lv = _kids(init)[0]
+        if any(x.kind == K.VAR_DECL and x.spelling == lv.spelling and x.hash != lv.hash for x, _ in _walk(par)): continue
+        # a `continue` of this loop runs the increment first: `p = p->next; continue;`
+        conts = []
+        bad = False
+        def find_conts(n, par):
+            nonlocal bad
+            for k in _kids(n):
+                if k.kind in (K.FOR_STMT, K.WHILE_STMT, K.DO_STMT, K.CXX_FOR_RANGE_STMT): continue
+                if k.kind == K.CONTINUE_STMT:
+                    if n.kind != K.COMPOUND_STMT: bad = True
+                    conts.append(k)
+                find_conts(k, n)
+        find_conts(body, c)
+        if bad or (conts and body.kind != K.COMPOUND_STMT): continue
         ls = src.rfind(b"\n", 0, c.extent.start.offset) + 1
         ind = re.match(rb"[ \t]*", src[ls:]).group(0).decode()
         if body.kind == K.COMPOUND_STMT:
-            inner = src[body.extent.start.offset + 1:body.extent.end.offset - 1].decode().rstrip()
+            b0 = body.extent.start.offset + 1
+            piece = src[b0:body.extent.end.offset - 1]
+            for k in sorted(conts, key=lambda k: k.extent.start.offset, reverse=True):
+                o = k.extent.start.offset - b0
+                piece = piece[:o] + f"{_txt(src, inc)}; ".encode() + piece[o:]
+            inner = piece.decode().rstrip()
             end = body.extent.end.offset
         else:
             inner = f"\n{ind}    " + src[body.extent.start.offset:_semi_end(src, body.extent.end.offset)].decode()
@@ -1207,6 +1243,30 @@ def _vec_use_ok(x, par, gp, fn_can_push):
     return False
 
 
+def _vec_algo(begin_call, parents):
+    """V-mig: `std::reverse(v.begin(), v.end());` or `std::sort(...)` as a statement, over all of one
+    vector v: (the call, v's declaration hash), else None."""
+    c = parents.get(begin_call.hash)
+    while c is not None and c.kind == K.UNEXPOSED_EXPR: c = parents.get(c.hash)
+    if c is None or c.kind != K.CALL_EXPR or c.spelling not in ("reverse", "sort"): return None
+    if c.referenced is None or "std" not in (c.referenced.semantic_parent.spelling if c.referenced.semantic_parent else ""): return None
+    p = parents.get(c.hash)
+    if p is None or p.kind != K.COMPOUND_STMT: return None
+    a = [_strip(x) for x in c.get_arguments()]
+    if len(a) != 2: return None
+    ms = []
+    for x, want in zip(a, ("begin", "end")):
+        while x.kind == K.UNEXPOSED_EXPR and _kids(x): x = _strip(_kids(x)[0])
+        if x.kind != K.CALL_EXPR or x.spelling != want or not _kids(x): return None
+        mr = _strip(_kids(x)[0])
+        if mr.kind != K.MEMBER_REF_EXPR or not _kids(mr): return None
+        b = _strip(_kids(mr)[0])
+        if b.kind != K.DECL_REF_EXPR or b.referenced is None: return None
+        ms.append(b.referenced.hash)
+    if ms[0] != ms[1]: return None
+    return c, ms[0]
+
+
 def vector_bufs(path, flags):
     """`std::vector<T> v;` of a number type, in a void or bool function, used only as
     v.push_back(e), v.size(), v.empty(), v[i], v.clear() and range for, becomes
@@ -1237,6 +1297,7 @@ def vector_bufs(path, flags):
                 calls.setdefault((x.referenced.get_definition() or x.referenced).hash, []).append(x)
     changed = True
     passed = {}            # var hash -> set of parameter hashes it is passed to
+    algos = {}             # var hash -> {call hash: std::reverse/std::sort call over all of it}
     while changed:
         changed = False
         for h, (d, f) in list(cands.items()):
@@ -1258,6 +1319,10 @@ def vector_bufs(path, flags):
                     if x.hash in args and args.index(x.hash) < len(ps) and ps[args.index(x.hash)].hash in cands:
                         passed.setdefault(h, set()).add(ps[args.index(x.hash)].hash); continue
                     ok = False; break
+                if p1 is not None and p1.kind == K.MEMBER_REF_EXPR and p1.spelling in ("begin", "end") and p2 is not None:
+                    alg = _vec_algo(p2, parents)
+                    if alg is not None and alg[1] == h:
+                        algos.setdefault(h, {})[alg[0].hash] = alg[0]; continue
                 if not _vec_use_ok(x, p1, p2, can_push): ok = False; break
             if ok and d.kind == K.PARM_DECL:
                 # every caller passes a candidate
@@ -1269,7 +1334,6 @@ def vector_bufs(path, flags):
                     a = _strip(a[i])
                     if a.kind != K.DECL_REF_EXPR or a.referenced is None or a.referenced.hash not in cands: ok = False; break
                 if not calls.get(f.hash): ok = False
-                if f.canonical.hash != f.hash: ok = False   # declared earlier too: that declaration would keep vector
             if ok:
                 for q in passed.get(h, ()):
                     if q not in cands: ok = False
@@ -1282,8 +1346,35 @@ def vector_bufs(path, flags):
         ref = "&" if d.kind == K.PARM_DECL else ""
         const = d.kind == K.PARM_DECL and d.type.get_pointee().is_const_qualified()
         edits.append((d.extent.start.offset, d.location.offset, f"topstack::GrowBuf<{e}>{ref} "))
+        if d.kind == K.PARM_DECL:
+            # a declaration of the function ahead of it takes the same parameter type
+            i = [q.hash for q in f.get_arguments()].index(d.hash)
+            for pd, _ in _walk(tu.cursor):
+                if pd.kind == K.FUNCTION_DECL and not pd.is_definition() and pd.spelling == f.spelling and _mine(pd, path):
+                    pps = list(pd.get_arguments())
+                    if i < len(pps):
+                        q = pps[i]
+                        edits.append((q.extent.start.offset, q.location.offset if q.spelling else q.extent.end.offset,
+                                      f"topstack::GrowBuf<{e}>& "))
         ret = _return_for(f)
         if ret == "return;" and f.spelling != ROOT: ret = "return /*topstack:fail*/;"   # bool_helpers: return false
+        for call in algos.get(h, {}).values():
+            k = len(edits); ind = _indent_at(src, call.extent.start.offset); v = d.spelling
+            while f"topstack_lo{k}".encode() in src: k += 100
+            lo, hi, t = f"topstack_lo{k}", f"topstack_hi{k}", f"topstack_t{k}"
+            inb = lambda a: f"{a} >= 0 && {a} < {v}.size()"
+            if call.spelling == "reverse":
+                txt = (f"int {lo} = 0;\n{ind}int {hi} = static_cast<int>({v}.size()) - 1;\n{ind}while ({lo} < {hi}) {{\n{ind}    "
+                       f"if ({inb(lo)} && {inb(hi)}) {{\n{ind}        {e} {t} = {v}[{lo}];\n{ind}        {v}[{lo}] = {v}[{hi}];\n"
+                       f"{ind}        {v}[{hi}] = {t};\n{ind}    }}\n{ind}    {lo} = {lo} + 1;\n{ind}    {hi} = {hi} - 1;\n{ind}}}")
+            else:   # sort: insertion sort, ascending (equal elements are interchangeable numbers)
+                n_, j = f"topstack_n{k}", f"topstack_j{k}"
+                txt = (f"int {n_} = static_cast<int>({v}.size());\n{ind}for (int {lo} = 1; {lo} < {n_}; ++{lo}) {{\n{ind}    "
+                       f"int {j} = {lo};\n{ind}    while ({j} > 0) {{\n{ind}        int {hi} = {j} - 1;\n{ind}        "
+                       f"if (!({inb(j)} && {inb(hi)})) break;\n{ind}        if (!({v}[{j}] < {v}[{hi}])) break;\n{ind}        "
+                       f"{e} {t} = {v}[{j}];\n{ind}        {v}[{j}] = {v}[{hi}];\n{ind}        {v}[{hi}] = {t};\n{ind}        "
+                       f"{j} = {j} - 1;\n{ind}    }}\n{ind}}}")
+            edits.append((call.extent.start.offset, _semi_end(src, call.extent.end.offset), txt))
         for x, par in _walk(f):
             if x.kind == K.MEMBER_REF_EXPR and x.spelling == "push_back":
                 base = next((y for y, _ in _walk(x) if y.kind == K.DECL_REF_EXPR), None)
@@ -1309,9 +1400,12 @@ def size_loops(path, flags):
         ks = _kids(c)
         if len(ks) != 4: continue
         cond = ks[1]
-        m = re.fullmatch(r"(\w+)\s*<\s*(\w+)\.size\(\)", _txt(src, cond).strip())
+        m = re.fullmatch(r"(\w+)\s*<\s*(?:\(\s*int\s*\)\s*(\w+)\.size\(\)|static_cast<int>\s*\(\s*(\w+)\.size\(\)\s*\)|(\w+)\.size\(\))",
+                         _txt(src, cond).strip())
+        if m: m = (m.group(1), m.group(2) or m.group(3) or m.group(4))
+        else: m = None
         if not m: continue
-        b = m.group(2)
+        b = m[1]
         bt = next((y.referenced.type for y, _ in _walk(cond) if y.kind == K.DECL_REF_EXPR and y.spelling == b and y.referenced is not None), None)
         if bt is None or "GrowBuf" not in bt.spelling: continue
         body = _txt(src, ks[3])
@@ -1320,12 +1414,12 @@ def size_loops(path, flags):
         ind = re.match(rb"[ \t]*", src[ls:]).group(0).decode()
         v = f"{b}_size{n}"; n += 1
         edits.append((c.extent.start.offset, c.extent.start.offset, f"int {v} = static_cast<int>({b}.size());\n{ind}"))
-        edits.append((cond.extent.start.offset, cond.extent.end.offset, f"{m.group(1)} < {v}"))
+        edits.append((cond.extent.start.offset, cond.extent.end.offset, f"{m[0]} < {v}"))
         # Goose does not always carry `i < b_size` over to `i < b.len` (it loses it when b was
         # also handed to a recursive function), so the body tests it again; it is always true
         bd = ks[3]
         if bd.kind == K.COMPOUND_STMT and re.search(rf"\b{b}\s*\[", body):
-            edits.append((bd.extent.start.offset + 1, bd.extent.start.offset + 1, f" if ({m.group(1)} < {b}.size()) {{"))
+            edits.append((bd.extent.start.offset + 1, bd.extent.start.offset + 1, f" if ({m[0]} < {b}.size()) {{"))
             edits.append((bd.extent.end.offset - 1, bd.extent.end.offset - 1, "} "))
     if edits: _apply(path, src, edits)
     return n
@@ -1501,3 +1595,3108 @@ def apply_all(path: Path, flags):
     t = re.sub(rb"\n[ \t]*\n([ \t]*\n)+", b"\n\n", path.read_bytes())
     path.write_bytes(t)
     return done
+
+
+# ================================================================ V61: more of the usual heap code
+#
+#   ctor_aggregate  a struct whose constructors only set fields (`T(int x) : v(x), next(NULL) {}`)
+#                   becomes a plain struct with field defaults, and each `heap_new<T>(args)` and
+#                   `T x(args);` becomes a brace list in field order: the checked code builds
+#                   objects from their field values
+#   heap_temps      a heap_new stored straight into a field, into two variables at once, or
+#                   returned, goes through a pointer variable first; brace-list values that are
+#                   not plain names are copied into locals first
+#   helper_escape   a function other than the root that makes heap objects and opens no Scope
+#                   opens one, and makes each object an Escape owned by the caller's Scope: the
+#                   objects live exactly as long as before (until the caller's Scope closes)
+#   loop_conds      `while (p && p->next)` -> `while (p != nullptr) { if (!(p->next)) break; ... }`,
+#                   and a `for` with no increment -> its init and a `while`: the checker knows a
+#                   pointer is set only inside a test of it
+#   call_args       a call whose arguments are calls (`f(g(x))`) gets each inner call's result
+#                   in a local first
+
+def _has_block(st):
+    """st holds a block of its own (a loop, a lambda's body, a statement expression): code in it
+    runs at another time than st's other parts, so nothing may be moved out of it to before st."""
+    return any(x.kind in (K.COMPOUND_STMT, K.LAMBDA_EXPR) for x, _ in _walk(st) if x.hash != st.hash)
+
+
+def _tyname(t):
+    """A type as written for a new local: its own spelling unless that is a member alias such as
+    `value_type`, which means nothing outside its class; then the canonical type."""
+    sp = t.spelling
+    if re.search(r"(^|[^:\w])(value_type|size_type|reference|difference_type)\b", sp) or "::" in sp and "std::" not in sp:
+        return t.get_canonical().spelling
+    return sp
+
+
+def _split_top(s):
+    """Splits s on commas outside brackets."""
+    out, depth, cur = [], 0, ""
+    for ch in s:
+        if ch in "([{<": depth += 1
+        elif ch in ")]}>": depth -= 1
+        if ch == "," and depth == 0:
+            out.append(cur.strip()); cur = ""
+        else:
+            cur += ch
+    if cur.strip(): out.append(cur.strip())
+    return out
+
+
+def _match_paren(s, i):
+    """Index just past the bracket that closes the one at s[i]."""
+    pairs = {"(": ")", "{": "}", "[": "]"}
+    want = [pairs[s[i]]]
+    j = i + 1
+    while j < len(s) and want:
+        ch = s[j]
+        if ch in pairs: want.append(pairs[ch])
+        elif ch == want[-1]: want.pop()
+        elif ch == '"' or ch == "'":
+            q = ch; j += 1
+            while j < len(s) and s[j] != q:
+                j += 2 if s[j] == "\\" else 1
+        j += 1
+    return j if not want else -1
+
+
+def _ctor_spec(ct, src):
+    """(params [(name, default or None)], {field: init text}) for a constructor that only sets
+    fields, else None."""
+    text = _txt(src, ct)
+    body = _body(ct)
+    if body is None: return None
+    # a body that only sets fields from the parameters (`data = d; link = NULL;`) counts too
+    sets = {}
+    for st in _kids(body):
+        e = _strip(st)
+        if e.kind != K.BINARY_OPERATOR: return None
+        ks = _kids(e)
+        if len(ks) != 2 or [t.spelling for t in e.get_tokens()][len(list(ks[0].get_tokens())):][:1] != ["="]: return None
+        l = _strip(ks[0])
+        if l.kind != K.MEMBER_REF_EXPR or l.referenced is None or l.referenced.kind != K.FIELD_DECL: return None
+        lt = [t.spelling for t in l.get_tokens()]
+        if lt not in ([l.spelling], ["this", "->", l.spelling]): return None
+        if l.spelling in sets: return None
+        for y, _ in _walk(ks[1]):
+            if y.kind in (K.MEMBER_REF_EXPR, K.CALL_EXPR, K.CXX_THIS_EXPR): return None
+            if y.kind == K.DECL_REF_EXPR and (y.referenced is None or y.referenced.kind != K.PARM_DECL): return None
+        sets[l.spelling] = _txt(src, ks[1]).strip()
+    if not _kids(body) and src[body.extent.start.offset:body.extent.end.offset].decode().strip("{} \t\n"): return None
+    p0 = text.find("(")
+    if p0 < 0: return None
+    p1 = _match_paren(text, p0)
+    if p1 < 0: return None
+    params = []
+    for p in _split_top(text[p0 + 1:p1 - 1]):
+        if not p or p == "void": continue
+        dflt = None
+        if "=" in p:
+            p, dflt = p.split("=", 1); p = p.strip(); dflt = dflt.strip()
+        m = re.search(r"(\w+)\s*$", p)
+        if not m: return None
+        params.append((m.group(1), dflt))
+    rest = text[p1:]
+    # the body is the last `{...}`; member initializers sit between `:` and it
+    init_part = rest[:len(rest) - len(_txt(src, body))].strip()
+    inits = {}
+    if init_part:
+        if not init_part.startswith(":"): return None
+        s = init_part[1:]
+        i = 0
+        while i < len(s):
+            while i < len(s) and s[i] in " \t\n,": i += 1
+            if i >= len(s): break
+            m = re.match(r"(\w+)\s*([({])", s[i:])
+            if not m: return None
+            j = i + m.end() - 1
+            k = _match_paren(s, j)
+            if k < 0: return None
+            inits[m.group(1)] = s[j + 1:k - 1].strip()
+            i = k
+    inits.update(sets)
+    return params, inits
+
+
+def _subst(expr, args):
+    for name, val in args.items():
+        expr = re.sub(rf"\b{re.escape(name)}\b", f"({val})" if not re.fullmatch(r"[\w.]+", val) else val, expr)
+    return expr
+
+
+def ctor_aggregate(path, flags):
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    text = src.decode("latin-1")        # one character per byte, so clang's offsets index it
+    for c, _ in _walk(tu.cursor):
+        if c.kind not in (K.STRUCT_DECL, K.CLASS_DECL) or not c.is_definition() or not _mine(c, path): continue
+        kids = _kids(c)
+        ctors = [k for k in kids if k.kind == K.CONSTRUCTOR]
+        if not ctors or not c.spelling: continue
+        if any(k.kind in (K.CXX_METHOD, K.DESTRUCTOR, K.CXX_BASE_SPECIFIER, K.FUNCTION_TEMPLATE,
+                          K.CONVERSION_FUNCTION) for k in kids): continue
+        fields = [k for k in kids if k.kind == K.FIELD_DECL]
+        if not fields or any(f.access_specifier != cl.AccessSpecifier.PUBLIC for f in fields): continue
+        specs = [_ctor_spec(ct, src) for ct in ctors]
+        if any(s is None for s in specs): continue
+        if any(set(s[1]) - {f.spelling for f in fields} for s in specs): continue
+        name = c.spelling
+
+        def build(args_txt):
+            args = _split_top(args_txt) if args_txt.strip() else []
+            for params, inits in specs:
+                need = sum(1 for _, d in params if d is None)
+                if not (need <= len(args) <= len(params)): continue
+                vals = {p: (args[i] if i < len(args) else d) for i, (p, d) in enumerate(params)}
+                items = []
+                for f in fields:
+                    if f.spelling in inits: items.append(_subst(inits[f.spelling], vals) or _zero(f.type))
+                    else: items.append(_field_default(f, src))
+                return f"{name}{{{', '.join(items)}}}"
+            return None
+
+        ok = True
+        # heap_new<T>(args) and Escape<T> v(args): the constructor runs inside the library
+        for mm in re.finditer(rf"(?:heap_new\s*<\s*{re.escape(name)}\s*>\s*|Escape\s*<\s*{re.escape(name)}\s*>\s*\w+\s*)\(",
+                              text):
+            po = mm.end() - 1
+            pc = _match_paren(text, po)
+            if pc < 0: ok = False; break
+            inner = text[po + 1:pc - 1]
+            if re.match(rf"\s*{re.escape(name)}\s*\{{", inner): continue
+            b = build(inner)
+            if b is None: ok = False; break
+            edits.append((po + 1, pc - 1, b))
+        # constructor calls written in the source: `T v(args);`, `T(args)`; a `new T` left as
+        # written keeps the struct as it is
+        for x, par in _walk(tu.cursor):
+            if not ok: break
+            if x.extent.start.file is None or not _mine(x, path): continue
+            if x.kind == K.CXX_NEW_EXPR and x.type.get_pointee().get_declaration() == c: ok = False; break
+            if not (x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.kind == K.CONSTRUCTOR
+                    and x.referenced.semantic_parent == c): continue
+            s0, e0 = x.extent.start.offset, x.extent.end.offset
+            if par is not None and par.kind == K.VAR_DECL:
+                dt = text[par.extent.start.offset:par.extent.end.offset]
+                m2 = re.match(rf"\s*(?:struct\s+|class\s+)?{re.escape(name)}\s+(\w+)\s*(?:\((.*)\))?\s*$", dt, re.S)
+                if m2 and m2.group(1) == par.spelling:
+                    b = build(m2.group(2) or "")
+                    if b is None: ok = False; break
+                    edits.append((par.extent.start.offset, par.extent.end.offset, f"{name} {par.spelling}{b[len(name):]}"))
+                    continue
+                ok = False; break
+            if s0 == e0: ok = False; break
+            m2 = re.fullmatch(rf"{re.escape(name)}\s*\((.*)\)", text[s0:e0].strip(), re.S)
+            if not m2: ok = False; break
+            b = build(m2.group(1))
+            if b is None: ok = False; break
+            edits.append((s0, e0, b))
+        if not ok:
+            edits = []
+            continue
+        for ct in ctors:
+            s, e = ct.extent.start.offset, ct.extent.end.offset
+            ls = text.rfind("\n", 0, s) + 1
+            if text[ls:s].strip() == "": s = ls
+            if text[e:e + 1] == ";": e += 1
+            if text[e:e + 1] == "\n": e += 1
+            edits.append((s, e, ""))
+        for f in fields:
+            ftoks = [t.spelling for t in f.get_tokens()]
+            if "=" in ftoks or "{" in ftoks or "[" in ftoks: continue
+            v = _zero(f.type)
+            if v == "{}": continue
+            edits.append((f.extent.end.offset, f.extent.end.offset, f" = {v}"))
+        break                                          # one struct per round; parse again
+    if edits:
+        edits = [(a, b, t.encode("latin-1").decode("utf-8", "replace")) for a, b, t in edits]
+        _apply(path, src, edits)
+        return 1 + ctor_aggregate(path, flags)
+    return 0
+
+
+def _stmt_lists(tu, path):
+    """(compound statement, its statements) for each block in the file."""
+    for c, _ in _walk(tu.cursor):
+        if c.kind == K.COMPOUND_STMT and c.extent.start.file is not None and _mine(c, path):
+            yield c, _kids(c)
+
+
+def _indent_at(src, off):
+    ls = src.rfind(b"\n", 0, off) + 1
+    return re.match(rb"[ \t]*", src[ls:]).group(0).decode()
+
+
+def _is_simple(e):
+    e = _strip(e)
+    if e.kind in (K.INTEGER_LITERAL, K.FLOATING_LITERAL, K.CHARACTER_LITERAL, K.CXX_BOOL_LITERAL_EXPR,
+                  K.CXX_NULL_PTR_LITERAL_EXPR, K.GNU_NULL_EXPR, K.STRING_LITERAL): return True
+    if e.kind == K.DECL_REF_EXPR: return True
+    toks = [t.spelling for t in e.get_tokens()]
+    if toks in (["NULL"], ["nullptr"]) or (len(toks) == 2 and toks[0] == "-" and re.fullmatch(r"\d+", toks[1])):
+        return True
+    if len(toks) == 3 and toks[0] == "(" and toks[2] == ")" and re.fullmatch(r"\w+", toks[1]): return True
+    return False
+
+
+def _heap_calls(c):
+    return [x for x, _ in _walk(c) if x.kind == K.CALL_EXPR and x.spelling == "heap_new"]
+
+
+_tmp_n = [0]
+
+
+def _tmp(base):
+    _tmp_n[0] += 1
+    return f"topstack_{base}{_tmp_n[0]}"
+
+
+def heap_temps(path, flags):
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for blk, stmts in _stmt_lists(tu, path):
+        for st in stmts:
+            calls = _heap_calls(st)
+            if not calls: continue
+            if any(e[0] <= st.extent.start.offset < e[1] for e in edits): continue
+            s0 = st.extent.start.offset
+            end = _semi_end(src, st.extent.end.offset) if st.kind not in (K.IF_STMT, K.WHILE_STMT, K.FOR_STMT, K.CXX_FOR_RANGE_STMT,
+                                                                             K.COMPOUND_STMT) else st.extent.end.offset
+            if st.kind in (K.IF_STMT, K.WHILE_STMT, K.FOR_STMT, K.CXX_FOR_RANGE_STMT, K.COMPOUND_STMT, K.DO_STMT, K.SWITCH_STMT):
+                continue                      # their own blocks are visited on their own
+            if _has_block(st): continue       # a lambda's body runs later, or many times
+            ind = _indent_at(src, s0)
+            pre = []
+            inner = []                        # (start, end, text) relative edits inside the statement
+            # 1. brace-list values that are not plain names go into locals first
+            for call in calls:
+                for il, _ in _walk(call):
+                    if il.kind != K.INIT_LIST_EXPR: continue
+                    for v in _kids(il):
+                        if _is_simple(v) or v.type.kind == cl.TypeKind.INVALID: continue
+                        if any(x.kind == K.CALL_EXPR and x.spelling == "heap_new" for x, _ in _walk(v)): continue
+                        n = _tmp("v")
+                        ty = _tyname(v.type)
+                        if not ty or "(" in ty: continue
+                        pre.append(f"{ty} {n} = {_txt(src, v)};")
+                        inner.append((v.extent.start.offset, v.extent.end.offset, n))
+            # 2. where the object goes
+            top = _strip(st) if st.kind not in (K.DECL_STMT, K.RETURN_STMT) else st
+            single_decl = st.kind == K.DECL_STMT and len(_kids(st)) == 1 and len(calls) == 1 and \
+                _strip(_kids(_kids(st)[0])[-1]).kind == K.CALL_EXPR and _strip(_kids(_kids(st)[0])[-1]).spelling == "heap_new" \
+                if st.kind == K.DECL_STMT and _kids(_kids(st)[0]) else False
+            if not single_decl:
+                for call in calls:
+                    m = re.match(r"(?:topstack::)?heap_new\s*<\s*([\w:]+)\s*>", _txt(src, call))
+                    if not m: continue
+                    if any(call.extent.start.offset >= a and call.extent.end.offset <= b for a, b, _ in inner): continue
+                    if any(a >= call.extent.start.offset and b <= call.extent.end.offset for a, b, _ in inner):
+                        # values inside were renamed: rebuild the call text with them
+                        t = src[call.extent.start.offset:call.extent.end.offset].decode()
+                        for a, b, r in sorted([x for x in inner if x[0] >= call.extent.start.offset and x[1] <= call.extent.end.offset], reverse=True):
+                            t = t[:a - call.extent.start.offset] + r + t[b - call.extent.start.offset:]
+                        inner = [x for x in inner if not (x[0] >= call.extent.start.offset and x[1] <= call.extent.end.offset)]
+                    else:
+                        t = _txt(src, call)
+                    n = _tmp("p")
+                    pre.append(f"{m.group(1)}* {n} = {t};")
+                    inner.append((call.extent.start.offset, call.extent.end.offset, n))
+            if not pre: continue
+            body = src[s0:end].decode()
+            for a, b, r in sorted(inner, reverse=True):
+                body = body[:a - s0] + r + body[b - s0:]
+            # `x = y = t;` -> `y = t; x = t;`
+            m = re.fullmatch(r"\s*([\w>.\-\[\]]+)\s*=\s*([\w>.\-\[\]]+)\s*=\s*(topstack_p\d+)\s*;\s*", body)
+            if m: body = f"{m.group(2)} = {m.group(3)};\n{ind}{m.group(1)} = {m.group(3)};"
+            edits.append((s0, end, ("\n" + ind).join(pre) + "\n" + ind + body.strip()))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+def _calls_to(tu, path, fn):
+    return [x for x, _ in _walk(tu.cursor) if x.kind == K.CALL_EXPR and x.referenced is not None
+            and x.referenced.canonical == fn.canonical and x.extent.start.file is not None and _mine(x, path)]
+
+
+def _enclosing_fn(fns, x):
+    for f in fns:
+        if f.extent.start.offset <= x.extent.start.offset <= f.extent.end.offset: return f
+    return None
+
+
+def helper_escape(path, flags):
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    fns = _fns(tu, path)
+    for f in fns:
+        if f.spelling in ("main", ROOT): continue
+        body = _body(f)
+        if body is None or "Scope" in _txt(src, body): continue
+        if not _heap_calls(body): continue
+        callers = {(_enclosing_fn(fns, x).spelling if _enclosing_fn(fns, x) else None) for x in _calls_to(tu, path, f)}
+        # the objects keep their lifetime only when every call is made from the root, whose
+        # Scope owns them both before and after
+        if not callers or callers != {ROOT}: continue
+        decls = []
+        ok = True
+        for call in _heap_calls(body):
+            # each must be the whole initializer of `T* x = heap_new<T>(...)`
+            vd = next((x for x, p in _walk(body) if x.kind == K.VAR_DECL and any(y == call for y, _ in _walk(x))), None)
+            if vd is None or _strip(_kids(vd)[-1]).spelling != "heap_new": ok = False; break
+            m = re.match(r"(?:topstack::)?heap_new\s*<\s*([\w:]+)\s*>\s*\((.*)\)\s*$", _txt(src, call), re.S)
+            if not m: ok = False; break
+            # plain structs only: an object with methods or a destructor may make or free other
+            # objects of its own, which would then belong to a different Scope than it does
+            rec = vd.type.get_canonical().get_pointee().get_declaration()
+            if rec is None or any(k.kind in (K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR, K.FUNCTION_TEMPLATE)
+                                  for k in _kids(rec)): ok = False; break
+            decls.append((vd, m.group(1), m.group(2)))
+        if not ok: continue
+        for vd, t, args in decls:
+            st = vd.semantic_parent
+            dstmt = next((x for x, p in _walk(body) if x.kind == K.DECL_STMT and vd in _kids(x)), None)
+            if dstmt is None or len(_kids(dstmt)) != 1: ok = False; break
+            n = vd.spelling
+            ind = _indent_at(src, dstmt.extent.start.offset)
+            edits.append((dstmt.extent.start.offset, _semi_end(src, dstmt.extent.end.offset),
+                          f"topstack::Escape<{t}> {n}_escape({args if args.strip() else t + '{}'});\n{ind}{t}* {n} = {n}_escape;"))
+        if not ok: continue
+        edits.append((body.extent.start.offset + 1, body.extent.start.offset + 1,
+                      f"\n{_indent_at(src, _kids(body)[0].extent.start.offset) if _kids(body) else '    '}topstack::Scope topstack_scope;"))
+    if edits: _apply(path, src, edits)
+    return len([e for e in edits if "topstack::Scope" in e[2]])
+
+
+def _ptr_test(e):
+    """The pointer variable p when e is `p`, `p != nullptr`, `p != NULL` or `nullptr != p`."""
+    e = _strip(e)
+    if e.kind == K.DECL_REF_EXPR and e.type.get_canonical().kind == cl.TypeKind.POINTER: return e.spelling
+    if e.kind == K.BINARY_OPERATOR:
+        a, b = _kids(e)
+        toks = [t.spelling for t in e.get_tokens()]
+        op = toks[len(list(a.get_tokens()))] if len(list(a.get_tokens())) < len(toks) else ""
+        if op == "!=":
+            if _is_null(b) and _strip(a).kind == K.DECL_REF_EXPR: return _strip(a).spelling
+            if _is_null(a) and _strip(b).kind == K.DECL_REF_EXPR: return _strip(b).spelling
+    return None
+
+
+def _conj(e):
+    e = _strip(e)
+    if e.kind == K.BINARY_OPERATOR:
+        a, b = _kids(e)
+        toks = [t.spelling for t in e.get_tokens()]
+        na = len(list(a.get_tokens()))
+        if na < len(toks) and toks[na] == "&&": return _conj(a) + _conj(b)
+    return [e]
+
+
+def loop_conds(path, flags):
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for c, _ in _walk(tu.cursor):
+        if c.extent.start.file is None or not _mine(c, path): continue
+        if any(e[0] <= c.extent.start.offset < e[1] for e in edits): continue
+        if c.kind == K.FOR_STMT:
+            # `for (init; cond; )` -> `{ init; while (cond) body }`
+            t = _txt(src, c)
+            m = re.match(r"for\s*\((.*?);(.*?);\s*\)\s*", t, re.S)
+            if not m or not m.group(2).strip(): continue
+            body = _kids(c)[-1]
+            if body.kind != K.COMPOUND_STMT: continue
+            ind = _indent_at(src, c.extent.start.offset)
+            init = m.group(1).strip()
+            edits.append((c.extent.start.offset, c.extent.end.offset,
+                          f"{init};\n{ind}while ({m.group(2).strip()}) {_txt(src, body)}"))
+            continue
+        if c.kind != K.WHILE_STMT: continue
+        cond, body = _kids(c)[0], _kids(c)[-1]
+        if body.kind != K.COMPOUND_STMT: continue
+        parts = _conj(cond)
+        if len(parts) < 2: continue
+        p = _ptr_test(parts[0])
+        if p is None: continue
+        if not any(x.kind == K.MEMBER_REF_EXPR for x, _ in _walk(parts[1])): continue
+        def _test(x):
+            x0 = _strip(x)
+            if x0.type.get_canonical().kind == cl.TypeKind.POINTER: return f"{_txt(src, x)} != nullptr"
+            return _txt(src, x)
+        rest = " && ".join(_test(x) for x in parts[1:])
+        ind = _indent_at(src, c.extent.start.offset)
+        inner = src[body.extent.start.offset + 1:body.extent.end.offset - 1].decode()
+        edits.append((c.extent.start.offset, c.extent.end.offset,
+                      f"while ({p} != nullptr) {{\n{ind}    if (!({rest})) break;{inner.rstrip()}\n{ind}}}"))
+    if edits:
+        _apply(path, src, edits)
+        return len(edits) + loop_conds(path, flags)
+    return 0
+
+
+def _conditional_part(x, top, parent):
+    """True when x is evaluated only sometimes within top: the right side of && or ||, or a branch
+    of ?:. Moving it in front of the statement would evaluate it always."""
+    c = x
+    while c is not None and c.hash != top.hash:
+        p = parent.get(c.hash)
+        if p is None: return False
+        if p.kind == K.CONDITIONAL_OPERATOR and _kids(p)[0].hash != c.hash: return True
+        if p.kind == K.BINARY_OPERATOR:
+            ks = _kids(p)
+            op = [t.spelling for t in p.get_tokens()][len(list(ks[0].get_tokens())):][:1]
+            if op in (["&&"], ["||"]) and ks[-1].hash == c.hash: return True
+        c = p
+    return False
+
+
+def call_args(path, flags):
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    mine = {f.canonical for f in _fns(tu, path)}
+    for blk, stmts in _stmt_lists(tu, path):
+        for st in stmts:
+            if st.kind in (K.IF_STMT, K.WHILE_STMT, K.FOR_STMT, K.CXX_FOR_RANGE_STMT, K.COMPOUND_STMT, K.DO_STMT, K.SWITCH_STMT):
+                head = _kids(st)[0] if st.kind in (K.IF_STMT, K.SWITCH_STMT) else None
+                if head is None: continue
+                scan = head
+            else:
+                scan = st
+                if _has_block(st): continue
+            hoist = []
+            parent = {}
+            for x, par in _walk(scan): parent[x.hash] = par
+            for x, par in _walk(scan):
+                if x.kind != K.CALL_EXPR or x.referenced is None or x.referenced.canonical not in mine: continue
+                if _conditional_part(x, scan, parent): continue
+                for a in x.get_arguments():
+                    a0 = _strip(a)
+                    if a0.kind == K.CALL_EXPR and a0.referenced is not None and a0.referenced.canonical in mine \
+                            and a0.type.kind not in (cl.TypeKind.VOID, cl.TypeKind.INVALID) and a0 not in hoist:
+                        hoist.append(a0)
+            if not hoist:
+                # once no argument is a call: a pointer field read as an argument (`f(root->left)`)
+                for x, par in _walk(scan):
+                    if x.kind != K.CALL_EXPR or x.referenced is None or x.referenced.canonical not in mine: continue
+                    if _conditional_part(x, scan, parent): continue
+                    for a in x.get_arguments():
+                        a0 = _strip(a)
+                        if a0.kind == K.MEMBER_REF_EXPR and a0.type.kind == cl.TypeKind.POINTER and \
+                                "->" in [t.spelling for t in a0.get_tokens()] and a0 not in hoist:
+                            hoist.append(a0)
+            if not hoist: continue
+            # innermost first, so each hoisted call's own arguments are already names
+            hoist.sort(key=lambda h: h.extent.start.offset)
+            ind = _indent_at(src, st.extent.start.offset)
+            pre = []
+            names = {}
+            for h in sorted(hoist, key=lambda h: (h.extent.end.offset - h.extent.start.offset)):
+                pass
+            # one level per round: hoist the outermost argument calls whose own arguments have no calls
+            ready = [h for h in hoist if h.kind == K.MEMBER_REF_EXPR or not any(_strip(a).kind == K.CALL_EXPR and _strip(a).referenced is not None
+                                                 and _strip(a).referenced.canonical in mine for a in h.get_arguments())]
+            if not ready: continue
+            s0 = st.extent.start.offset
+            # the new locals go in front of the statement, and each call's text becomes its local:
+            # two separate edits, so statements inside an if's branches can be edited in the same round
+            for h in sorted(ready, key=lambda h: h.extent.start.offset, reverse=True):
+                n = _tmp("r")
+                pre.insert(0, f"{_tyname(h.type)} {n} = {_txt(src, h)};")
+                edits.append((h.extent.start.offset, h.extent.end.offset, n))
+            edits.append((s0, s0, ("\n" + ind).join(pre) + "\n" + ind))
+    if edits:
+        _apply(path, src, edits)
+        return len(edits) + call_args(path, flags)
+    return 0
+
+
+PASSES = PASSES[:PASSES.index(("for_pointer", for_pointer)) + 1] + [("loop_conds", loop_conds)] + \
+    PASSES[PASSES.index(("for_pointer", for_pointer)) + 1:]
+PASSES.insert(PASSES.index(("field_defaults", field_defaults)), ("ctor_aggregate", ctor_aggregate))
+PASSES.insert(PASSES.index(("static", make_static)), ("call_args", call_args))
+PASSES.insert(PASSES.index(("static", make_static)), ("heap_temps", heap_temps))
+PASSES.insert(PASSES.index(("escape", escape_news)) + 1, ("helper_escape", helper_escape))
+
+
+def _chain_base(m):
+    """For `a->f->g` (the MEMBER_REF_EXPR for g), the inner `a->f` when it is a pointer field read
+    through a plain pointer variable."""
+    ks = _kids(m)
+    if not ks: return None
+    base = _strip(ks[0])
+    if base.kind != K.MEMBER_REF_EXPR or base.type.get_canonical().kind != cl.TypeKind.POINTER: return None
+    toks = [t.spelling for t in m.get_tokens()]
+    if "->" not in toks: return None
+    bk = _kids(base)
+    if not bk or _strip(bk[0]).kind != K.DECL_REF_EXPR: return None
+    if "->" not in [t.spelling for t in base.get_tokens()]: return None
+    return base
+
+
+def chain_reads(path, flags):
+    """`p->next->val` reads a field through a pointer that may be null; `T* t = p->next;` first,
+    and the statement inside `if (t != nullptr)`: it changes nothing on a run where the original
+    does not dereference null."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for blk, stmts in _stmt_lists(tu, path):
+        for st in stmts:
+            if st.kind in (K.WHILE_STMT, K.FOR_STMT, K.CXX_FOR_RANGE_STMT, K.COMPOUND_STMT, K.DO_STMT, K.SWITCH_STMT, K.RETURN_STMT): continue
+            if any(e[0] <= st.extent.start.offset < e[1] or st.extent.start.offset <= e[0] < st.extent.end.offset for e in edits): continue
+            scan = _kids(st)[0] if st.kind == K.IF_STMT else st
+            if _has_block(scan): continue
+            base = None
+            for x, _ in _walk(scan):
+                if x.kind == K.MEMBER_REF_EXPR:
+                    b = _chain_base(x)
+                    if b is not None: base = b; break
+            if base is None: continue
+            bt = _txt(src, base)
+            ty = base.type.get_canonical().spelling
+            n = _tmp("n")
+            s0 = st.extent.start.offset
+            end = _semi_end(src, st.extent.end.offset)     # an if whose last branch has no braces ends at its `;`
+            body = src[s0:end].decode()
+            # every `bt->` in the statement reads through the same pointer
+            new = re.sub(re.escape(bt) + r"\s*->", f"{n}->", body)
+            if new == body: continue
+            ind = _indent_at(src, s0)
+            dv = _kids(st)[0] if st.kind == K.DECL_STMT and len(_kids(st)) == 1 else None
+            mm = re.fullmatch(rf"(.*?\b{re.escape(dv.spelling)})\s*=\s*(.*?);?\s*", new.strip(), re.S) if dv is not None else None
+            if mm and dv.type.get_canonical().kind in (cl.TypeKind.POINTER,) + _SCALARS and not dv.type.is_const_qualified():
+                # `T x = a->b->c;` -> `T x = nullptr; U* n = a->b; if (n != nullptr) { x = n->c; }`
+                t = dv.type.get_canonical()
+                zero = "nullptr" if t.kind == cl.TypeKind.POINTER else ("false" if t.kind == cl.TypeKind.BOOL else "0")
+                edits.append((s0, end, f"{mm.group(1)} = {zero};\n{ind}{ty} {n} = {bt};\n{ind}"
+                                       f"if ({n} != nullptr) {{ {dv.spelling} = {mm.group(2)}; }}"))
+            elif st.kind == K.DECL_STMT:
+                # names declared here are used further on: guard to the end of the block
+                e2 = blk.extent.end.offset - 1
+                while e2 > end and src[e2 - 1:e2] in (b" ", b"\t", b"\n"): e2 -= 1
+                rest = src[end:e2].decode()
+                edits.append((s0, e2, f"{ty} {n} = {bt};\n{ind}if ({n} != nullptr) {{\n{ind}{new}{rest}\n{ind}}}"))
+            else:
+                edits.append((s0, end, f"{ty} {n} = {bt};\n{ind}if ({n} != nullptr) {{\n{ind}    {new}\n{ind}}}"))
+    if edits:
+        _apply(path, src, edits)
+        return len(edits) + chain_reads(path, flags)
+    return 0
+
+
+PASSES.insert(PASSES.index(("heap_temps", heap_temps)) + 1, ("chain_reads", chain_reads))
+
+
+# ---------------------------------------------------------------- flat_namespaces
+def _user_ns(d):
+    """The outermost namespace d sits in, when it is one of this file's (not std)."""
+    top = None
+    while d is not None and d.kind != K.TRANSLATION_UNIT:
+        if d.kind == K.NAMESPACE: top = d
+        d = d.semantic_parent
+    return top
+
+
+def flat_namespaces(path, flags):
+    """The program's own namespaces are dropped, with every `a::b::` in front of their names: the
+    verifier refuses a qualified call. Done only when no two declarations would then share a name,
+    so every name still means the same thing."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes()
+    nss = [c for c, _ in _walk(tu.cursor) if c.kind == K.NAMESPACE and _mine(c, path)]
+    if not nss: return 0
+    # every name declared at namespace or file scope must stay unique once the namespaces are gone
+    names = {}
+    for c, par in _walk(tu.cursor):
+        if not _mine(c, path) or par is None or par.kind not in (K.TRANSLATION_UNIT, K.NAMESPACE): continue
+        if c.kind in (K.NAMESPACE, K.USING_DIRECTIVE, K.USING_DECLARATION, K.NAMESPACE_ALIAS): continue
+        if not c.spelling: continue
+        key = c.spelling
+        # declarations of one function or type (a prototype, then its body) are one name
+        ident = c.canonical.hash if c.canonical is not None else c.hash
+        if c.kind in (K.FUNCTION_DECL, K.FUNCTION_TEMPLATE):
+            # overloads in different namespaces would merge: refuse any second function by that name
+            ident = (c.canonical.hash, )
+        names.setdefault(key, set()).add(ident)
+    if any(len(v) > 1 for v in names.values()): return 0
+    edits = []
+    for n in nss:
+        toks = list(n.get_tokens())
+        brace = next((t for t in toks if t.spelling == "{"), None)
+        if brace is None or toks[-1].spelling != "}": return 0
+        edits.append((n.extent.start.offset, brace.extent.end.offset, ""))
+        e = toks[-1].extent.start.offset
+        edits.append((e, e + 1, ""))
+    for c, par in _walk(tu.cursor):
+        if not _mine(c, path): continue
+        if c.kind == K.NAMESPACE_REF:
+            ref = c.referenced
+            if ref is None or not _mine(ref, path): continue
+            o = c.extent.end.offset
+            j = o
+            while j < len(src) and src[j:j + 1] in (b" ", b"\t", b"\n"): j += 1
+            if src[j:j + 2] != b"::": continue
+            edits.append((c.extent.start.offset, j + 2, ""))
+        elif c.kind in (K.USING_DIRECTIVE, K.USING_DECLARATION, K.NAMESPACE_ALIAS):
+            ts = [t.spelling for t in c.get_tokens()]
+            if "std" in ts: continue
+            edits.append((c.extent.start.offset, _semi_end(src, c.extent.end.offset), ""))
+    # a `a::` inside a using-declaration that goes anyway is not cut twice
+    edits = [x for x in edits if not any(y is not x and y[0] <= x[0] and x[1] <= y[1] and y[1] - y[0] > x[1] - x[0]
+                                         for y in edits)]
+    _apply(path, src, edits)
+    return len(nss)
+
+
+PASSES.insert(PASSES.index(("brace_bodies", brace_bodies)), ("flat_namespaces", flat_namespaces))
+
+
+# ---------------------------------------------------------------- param_const
+def param_const(path, flags):
+    """`Node *const root` / `const int n` parameters lose their top-level const: it only stops the
+    function assigning its own copy (and the original compiles, so it never does), and the checked
+    form spells the type without it."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes()
+    edits = []
+    for fn in _fns(tu, path):
+        for p in fn.get_arguments():
+            if not p.type.is_const_qualified() or not _mine(p, path): continue
+            toks = list(p.get_tokens())
+            sp = [t.spelling for t in toks]
+            if p.type.kind == cl.TypeKind.POINTER:
+                # the const right after the last `*`
+                k = max((i for i, t in enumerate(sp) if t == "*"), default=-1)
+                if k < 0 or sp[k + 1:k + 2] != ["const"]: continue
+                t = toks[k + 1]
+            elif sp[:1] == ["const"]:
+                t = toks[0]
+            else:
+                continue
+            e = t.extent.end.offset
+            while src[e:e + 1] in (b" ", b"\t"): e += 1
+            edits.append((t.extent.start.offset, e, ""))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+PASSES.insert(PASSES.index(("field_defaults", field_defaults)), ("param_const", param_const))
+
+
+# ---------------------------------------------------------------- class_ctors
+def class_ctors(path, flags):
+    """In a class: `X() = default;` becomes `X() {}`, and a copy constructor or copy assignment
+    written `= delete` goes. The program compiles with them deleted, so it never copies the
+    object; the checked subset takes one constructor with a body."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes()
+    edits = []
+    for c, _ in _walk(tu.cursor):
+        if c.kind not in (K.CLASS_DECL, K.STRUCT_DECL) or not c.is_definition() or not _mine(c, path): continue
+        for m in c.get_children():
+            if m.kind not in (K.CONSTRUCTOR, K.CXX_METHOD): continue
+            toks = [t.spelling for t in m.get_tokens()]
+            if toks[-2:] == ["=", "delete"] and (m.kind == K.CONSTRUCTOR or m.spelling == "operator="):
+                ls = src.rfind(b"\n", 0, m.extent.start.offset) + 1
+                e = _semi_end(src, m.extent.end.offset)
+                le = src.find(b"\n", e)
+                if src[ls:m.extent.start.offset].strip() == b"" and src[e:le].strip() == b"":
+                    edits.append((ls, le + 1, ""))
+                else:
+                    edits.append((m.extent.start.offset, e, ""))
+            elif m.kind == K.CONSTRUCTOR and toks[-2:] == ["=", "default"] and not list(m.get_arguments()):
+                t = list(m.get_tokens())
+                edits.append((t[-2].extent.start.offset, _semi_end(src, m.extent.end.offset), "{}"))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+PASSES.insert(PASSES.index(("field_defaults", field_defaults)), ("class_ctors", class_ctors))
+
+
+# ---------------------------------------------------------------- brace_fill
+def _field_init_text(fd, src):
+    toks = list(fd.get_tokens())
+    sp = [t.spelling for t in toks]
+    if "=" in sp:
+        k = sp.index("=")
+        return src[toks[k + 1].extent.start.offset:fd.extent.end.offset].decode().strip()
+    if sp and sp[-1] == "}" and "{" in sp:
+        k = sp.index("{")
+        inner = src[toks[k].extent.end.offset:toks[-1].extent.start.offset].decode().strip()
+        return inner if inner else None
+    return None
+
+
+def brace_fill(path, flags):
+    """`T{}` or `T{a}` where a left-out field's default is not a number, character or bool literal
+    (a pointer's nullptr, say) gets the rest of the fields written out with their defaults: the
+    same values, in the form the checked subset takes."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes()
+    edits = []
+    for c, _ in _walk(tu.cursor):
+        if c.kind != K.INIT_LIST_EXPR or not _mine(c, path): continue
+        rec = c.type.get_canonical().get_declaration()
+        if rec is None or rec.kind not in (K.STRUCT_DECL, K.CLASS_DECL) or not _mine(rec, path): continue
+        fields = [f for f in rec.get_children() if f.kind == K.FIELD_DECL]
+        given = [k for k in c.get_children()]
+        if len(given) >= len(fields): continue
+        txt = src[c.extent.start.offset:c.extent.end.offset]
+        if not (txt.startswith(b"{") and txt.endswith(b"}")): continue
+        rest = []
+        for f in fields[len(given):]:
+            t = _field_init_text(f, src)
+            if t is None: rest = None; break
+            rest.append(t)
+        if not rest: continue
+        if any(not re.fullmatch(r"-?\d+|'.'|true|false|0\.0f?|-?\d+\.\d*f?", t) for t in rest):
+            e = c.extent.end.offset - 1
+            sep = ", " if given else ""
+            edits.append((e, e, sep + ", ".join(rest)))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+PASSES.insert(PASSES.index(("helper_escape", helper_escape)) + 1, ("brace_fill", brace_fill))
+
+
+# ---------------------------------------------------------------- dummy_nodes
+def dummy_nodes(path, flags):
+    """A local node whose address is taken (`ListNode fake{0, NULL}; head = &fake;`, the usual
+    dummy head of a list) becomes a heap object: `ListNode* fake = heap_new<ListNode>(...)`, each
+    `fake.f` becomes `fake->f` and `&fake` becomes `fake`. The checked subset can't point at a
+    local struct. The object now lives until the root's Scope closes instead of until the end of
+    the function, so a program that makes many of these holds on to them a while longer."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes()
+    edits = []
+    for fn in _fns(tu, path):
+        body = _body(fn)
+        if body is None: continue
+        for v, par in _walk(body):
+            if v.kind != K.VAR_DECL: continue
+            rec = v.type.get_canonical().get_declaration()
+            if rec is None or rec.kind not in (K.STRUCT_DECL, K.CLASS_DECL) or not _mine(rec, path): continue
+            # a node type: it has a pointer to its own kind
+            if not any(f.kind == K.FIELD_DECL and f.type.kind == cl.TypeKind.POINTER and
+                       f.type.get_pointee().get_canonical().spelling == rec.type.get_canonical().spelling
+                       for f in rec.get_children()): continue
+            if any(m.kind in (K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR) for m in rec.get_children()): continue
+            uses = [(x, p) for x, p in _walk(fn) if x.kind == K.DECL_REF_EXPR and x.referenced is not None
+                    and x.referenced.hash == v.hash]
+            addr = False; ok = True; ued = []
+            for x, p in uses:
+                if p is not None and p.kind == K.UNARY_OPERATOR and [t.spelling for t in p.get_tokens()][:1] == ["&"]:
+                    addr = True; ued.append((p.extent.start.offset, p.extent.end.offset, v.spelling)); continue
+                if p is not None and p.kind == K.MEMBER_REF_EXPR:
+                    # `x.f`: the `.` right after the name
+                    e = x.extent.end.offset
+                    j = e
+                    while src[j:j + 1] in (b" ", b"\t"): j += 1
+                    if src[j:j + 1] == b".": ued.append((j, j + 1, "->")); continue
+                ok = False; break
+            if not ok or not addr: continue
+            ks = _kids(v)
+            init = ks[-1] if ks else None
+            tname = rec.spelling
+            if init is not None and init.kind == K.INIT_LIST_EXPR:
+                val = _txt(src, init)
+                if not val.startswith("{"): continue
+                val = tname + val
+            elif init is None or init.kind == K.CALL_EXPR and not _kids(init):
+                val = tname + "{}"
+            else:
+                continue
+            dstmt = par if par is not None and par.kind == K.DECL_STMT and len(_kids(par)) == 1 else None
+            if dstmt is None: continue
+            edits.append((dstmt.extent.start.offset, _semi_end(src, dstmt.extent.end.offset),
+                          f"{tname}* {v.spelling} = topstack::heap_new<{tname}>({val});"))
+            edits += ued
+    if edits:
+        _apply(path, src, edits)
+        t = path.read_bytes()
+        if b"topstack/heap_pool.hpp" not in t:
+            path.write_bytes(b"#include <topstack/heap_pool.hpp>\n" + t)
+    return len([e for e in edits if "heap_new" in e[2]])
+
+
+PASSES.insert(PASSES.index(("ctor_aggregate", ctor_aggregate)) + 1, ("dummy_nodes", dummy_nodes))
+
+
+# ---------------------------------------------------------------- field_copies
+def field_copies(path, flags):
+    """`a->f = b->g;` (a pointer field copied from another object's) goes through a pointer
+    variable: `T* t = b->g; a->f = t;`. A field store takes nullptr or a pointer variable."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for blk, stmts in _stmt_lists(tu, path):
+        for st in stmts:
+            s0 = _strip(st)
+            if st.kind == K.RETURN_STMT and _kids(st):
+                # `return p->f;` of a pointer: `T* r = p->f; return r;`
+                rv = _strip(_kids(st)[0])
+                if rv.kind == K.MEMBER_REF_EXPR and rv.type.get_canonical().kind == cl.TypeKind.POINTER and \
+                        "->" in [t.spelling for t in rv.get_tokens()]:
+                    n = _tmp("f")
+                    ind = _indent_at(src, st.extent.start.offset)
+                    edits.append((st.extent.start.offset, st.extent.start.offset,
+                                  f"{rv.type.get_canonical().spelling} {n} = {_txt(src, rv)};\n{ind}"))
+                    edits.append((rv.extent.start.offset, rv.extent.end.offset, n))
+                continue
+            if s0.kind != K.BINARY_OPERATOR: continue
+            ks = _kids(s0)
+            if len(ks) != 2 or [t.spelling for t in s0.get_tokens()][len(list(ks[0].get_tokens())):][:1] != ["="]: continue
+            lhs, rhs = _strip(ks[0]), _strip(ks[1])
+            if lhs.kind != K.MEMBER_REF_EXPR or rhs.type.get_canonical().kind != cl.TypeKind.POINTER: continue
+            if rhs.kind == K.MEMBER_REF_EXPR:
+                if "->" not in [t.spelling for t in rhs.get_tokens()]: continue
+            elif rhs.kind == K.CALL_EXPR:
+                # `p->left = insert(p->left, v);`: the call's result goes into a local first
+                # (the call runs before the store either way)
+                if rhs.referenced is None or rhs.referenced.kind != K.FUNCTION_DECL or not _mine(rhs.referenced, path): continue
+                if rhs.spelling == "heap_new": continue
+            else:
+                continue
+            n = _tmp("f")
+            ind = _indent_at(src, st.extent.start.offset)
+            ty = rhs.type.get_canonical().spelling
+            edits.append((st.extent.start.offset, st.extent.start.offset, f"{ty} {n} = {_txt(src, rhs)};\n{ind}"))
+            edits.append((rhs.extent.start.offset, rhs.extent.end.offset, n))
+    if edits: _apply(path, src, edits)
+    return len(edits) // 2
+
+
+PASSES.insert(PASSES.index(("chain_reads", chain_reads)) + 1, ("field_copies", field_copies))
+
+
+# ---------------------------------------------------------------- dummy_params
+_DUMMY = re.compile(r"(\w+)\s*\*\s*(\w+)\s*=\s*topstack::heap_new<\1>\(\1\{([^{}]*)\}\);")
+
+
+def dummy_params(path, flags):
+    """A helper that makes a dummy node from constants (`T* fake = heap_new<T>(T{-1, NULL});`, as
+    dummy_nodes leaves it) and is called only from the root gets the node as an extra parameter
+    instead: the root makes it right before each call, so each call still gets a fresh node, and
+    it belongs to the root's Scope."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    fns = _fns(tu, path)
+    calls = {}
+    for f in fns:
+        for x, par in _walk(f):
+            if x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.kind == K.FUNCTION_DECL:
+                calls.setdefault(x.referenced.spelling, []).append((f, x))
+    done = 0
+    for h in fns:
+        if h.spelling in ("main", ROOT): continue
+        body = _body(h)
+        if body is None: continue
+        dummies = []
+        for st in _kids(body):
+            if st.kind != K.DECL_STMT: continue
+            m = _DUMMY.fullmatch(_txt(src, st).strip() + (";" if not _txt(src, st).strip().endswith(";") else ""))
+            if m is None:
+                t = src[st.extent.start.offset:_semi_end(src, st.extent.end.offset)].decode().strip()
+                m = _DUMMY.fullmatch(t)
+            if m and all(re.fullmatch(r"\(?\s*(-?\d+|NULL|nullptr|true|false|'.')\s*\)?", v.strip()) for v in _split_top(m.group(3))):
+                dummies.append((st, m))
+        if not dummies: continue
+        cs = calls.get(h.spelling, [])
+        if not cs or any(f.spelling != ROOT for f, _ in cs): continue
+        if any(f.hash == h.hash for f, _ in cs): continue
+        # each call sits in a statement of a block of the root, and not in a loop's condition
+        root = cs[0][0]
+        parent = {}
+        for x, p in _walk(root): parent[x.hash] = p
+        sites = []
+        for _, call in cs:
+            st = call
+            while parent.get(st.hash) is not None and parent[st.hash].kind != K.COMPOUND_STMT:
+                st = parent[st.hash]
+                if st.kind in (K.WHILE_STMT, K.FOR_STMT, K.CXX_FOR_RANGE_STMT, K.DO_STMT): st = None; break
+            if st is None or parent.get(st.hash) is None: sites = None; break
+            sites.append((st, call))
+        if not sites: continue
+        names = []
+        for st, m in dummies:
+            n = f"topstack_{m.group(2)}"
+            names.append(n)
+            edits.append((st.extent.start.offset, _semi_end(src, st.extent.end.offset), f"{m.group(1)}* {m.group(2)} = {n};"))
+        args = list(h.get_arguments())
+        pos = (args[-1].extent.end.offset if args else None)
+        ptxt = ", ".join(f"{m.group(1)}* {n}" for (st, m), n in zip(dummies, names))
+        if pos is None:
+            lp = src.index(b"(", h.location.offset); edits.append((lp + 1, lp + 1, ptxt))
+        else:
+            edits.append((pos, pos, ", " + ptxt))
+        for st, call in sites:
+            ind = _indent_at(src, st.extent.start.offset)
+            made = []
+            for (dst, m), n in zip(dummies, names):
+                v = _tmp("d")
+                made.append(v)
+                edits.append((st.extent.start.offset, st.extent.start.offset,
+                              f"{m.group(1)}* {v} = topstack::heap_new<{m.group(1)}>({m.group(1)}{{{m.group(3)}}});\n{ind}"))
+            e = call.extent.end.offset - 1
+            edits.append((e, e, (", " if list(call.get_arguments()) else "") + ", ".join(made)))
+        # a declaration of the helper ahead of it takes the parameter too
+        for c, _ in _walk(tu.cursor):
+            if c.kind == K.FUNCTION_DECL and not c.is_definition() and c.spelling == h.spelling and _mine(c, path):
+                rp = src.rindex(b")", c.extent.start.offset, c.extent.end.offset)
+                edits.append((rp, rp, (", " if list(c.get_arguments()) else "") + ptxt))
+        done += 1
+    if edits: _apply(path, src, edits)
+    return done
+
+
+PASSES.insert(PASSES.index(("inline_value", inline_value)) + 1, ("dummy_params", dummy_params))
+
+
+# ---------------------------------------------------------------- main_split
+_SCALARS = (cl.TypeKind.INT, cl.TypeKind.UINT, cl.TypeKind.LONG, cl.TypeKind.ULONG, cl.TypeKind.LONGLONG,
+            cl.TypeKind.ULONGLONG, cl.TypeKind.BOOL, cl.TypeKind.DOUBLE, cl.TypeKind.FLOAT, cl.TypeKind.SHORT,
+            cl.TypeKind.CHAR_S, cl.TypeKind.UCHAR)
+
+
+def main_split(path, flags):
+    """`int main(int argc, char** argv)` that reads its arguments first (`if (argc > 1) n = atoi(argv[1]);`)
+    keeps that part; the rest becomes the root `void topstack_main(int n, ...)`, called with the
+    numbers main worked out. The root's code is unchanged, and so is what the program does."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes()
+    if any(f.spelling == ROOT for f in _fns(tu, path)): return 0
+    m = next((f for f in _fns(tu, path) if f.spelling == "main"), None)
+    if m is None: return 0
+    ps = [k for k in _kids(m) if k.kind == K.PARM_DECL]
+    if not ps: return 0
+    body = _body(m)
+    stmts = _kids(body)
+    pset = {q.hash for q in ps}
+    def uses_args(x):
+        return any(y.kind == K.DECL_REF_EXPR and y.referenced is not None and y.referenced.hash in pset for y, _ in _walk(x))
+    last = max((i for i, st in enumerate(stmts) if uses_args(st)), default=-1)
+    if last < 0 or last == len(stmts) - 1: return 0
+    pre, rest = stmts[:last + 1], stmts[last + 1:]
+    if any(uses_args(st) for st in rest): return 0
+    # the part that goes: returns only `return 0;`
+    for st in rest:
+        for r, _ in _walk(st):
+            if r.kind == K.RETURN_STMT:
+                v = [t.spelling for t in r.get_tokens()][1:]
+                if v and v[-1] == ";": v = v[:-1]
+                if v not in (["0"], ["EXIT_SUCCESS"]): return 0
+    # the locals of the first part that the rest reads become the root's parameters (numbers only)
+    pre_vars = {}
+    for st in pre:
+        for x, _ in _walk(st):
+            if x.kind == K.VAR_DECL: pre_vars[x.hash] = x
+    need = []
+    for st in rest:
+        for x, _ in _walk(st):
+            if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.hash in pre_vars:
+                v = pre_vars[x.referenced.hash]
+                if v not in need: need.append(v)
+    for v in need:
+        if v.type.get_canonical().kind not in _SCALARS: return 0
+        # a parameter is a copy: fine, as main does nothing with it after the call
+    params = ", ".join(f"{v.type.spelling} {v.spelling}" for v in need)
+    args = ", ".join(v.spelling for v in need)
+    r0 = rest[0].extent.start.offset
+    ls = src.rfind(b"\n", 0, r0) + 1
+    bend = body.extent.end.offset - 1
+    rest_txt = src[ls:bend].decode().rstrip()
+    # the final `return 0;` of main is not part of the root
+    lastst = rest[-1]
+    if lastst.kind == K.RETURN_STMT:
+        cut = src.rfind(b"\n", 0, lastst.extent.start.offset) + 1
+        rest_txt = src[ls:cut].decode().rstrip()
+    rest_txt = re.sub(r"return\s+(0|EXIT_SUCCESS)\s*;", "return;", rest_txt)
+    root = f"void {ROOT}({params}) {{\n    topstack::Scope topstack_scope;\n{rest_txt}\n}}\n\n"
+    main_rest = f"    {ROOT}({args});\n    return 0;\n"
+    edits = [(m.extent.start.offset, m.extent.start.offset, root),
+             (ls, bend, main_rest)]
+    _apply(path, src, edits)
+    return 1
+
+
+PASSES.insert(PASSES.index(("main_root", main_root)), ("main_split", main_split))
+
+
+# ---------------------------------------------------------------- ref_ptr_params
+def ref_ptr_params(path, flags):
+    """`void f(T*& head, ...)`, which re-points the caller's pointer, becomes `T* f(T* head, ...)`
+    returning the pointer's final value, and each call `f(p, ...);` becomes `p = f(p, ...);`. The
+    caller's pointer ends up with the same value as before (the checked subset takes no reference
+    to a pointer). Only when every call names a plain variable and nothing else reads that
+    variable during the call."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes()
+    fns = _fns(tu, path)
+    calls = {}
+    for f in fns:
+        for x, par in _walk(f):
+            if x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.kind == K.FUNCTION_DECL:
+                calls.setdefault(x.referenced.spelling, []).append((f, x, par))
+    done = 0
+    for h in fns:
+        if h.spelling in ("main", ROOT) or h.result_type.kind != cl.TypeKind.VOID: continue
+        ps = list(h.get_arguments())
+        refs = [i for i, q in enumerate(ps) if q.type.kind == cl.TypeKind.LVALUEREFERENCE
+                and q.type.get_pointee().get_canonical().kind == cl.TypeKind.POINTER]
+        if len(refs) != 1: continue
+        k = refs[0]; q = ps[k]
+        cs = calls.get(h.spelling, [])
+        if not cs: continue
+        ok = True; sites = []
+        for caller, call, par in cs:
+            if par is None or par.kind != K.COMPOUND_STMT: ok = False; break
+            args = list(call.get_arguments())
+            if len(args) != len(ps): ok = False; break
+            a = _strip(args[k])
+            if a.kind != K.DECL_REF_EXPR: ok = False; break
+            # the variable is not passed twice
+            if sum(1 for b in args if any(y.kind == K.DECL_REF_EXPR and y.referenced is not None and a.referenced is not None
+                                          and y.referenced.hash == a.referenced.hash for y, _ in _walk(b))) != 1: ok = False; break
+            sites.append((call, _txt(src, a)))
+        if not ok: continue
+        # globals the helper writes could be the same variable: only locals and parameters
+        if any(a_ for a_ in cs if _strip(list(a_[1].get_arguments())[k]).referenced is not None and
+               _strip(list(a_[1].get_arguments())[k]).referenced.semantic_parent is not None and
+               _strip(list(a_[1].get_arguments())[k]).referenced.semantic_parent.kind == K.TRANSLATION_UNIT): continue
+        body = _body(h)
+        rt = q.type.get_pointee().spelling
+        edits = []
+        # the type: `void` -> `T*`, the parameter loses its `&`
+        rs = h.extent.start.offset
+        toks = list(h.get_tokens())
+        vt = next((t for t in toks if t.spelling == "void"), None)
+        if vt is None or vt.extent.start.offset > h.location.offset: continue
+        edits.append((vt.extent.start.offset, vt.extent.end.offset, rt))
+        ptoks = list(q.get_tokens())
+        amp = next((t for t in ptoks if t.spelling == "&"), None)
+        if amp is None: continue
+        edits.append((amp.extent.start.offset, amp.extent.end.offset, ""))
+        for r, _ in _walk(body):
+            if r.kind == K.RETURN_STMT:
+                edits.append((r.extent.start.offset, _semi_end(src, r.extent.end.offset), f"return {q.spelling};"))
+        stmts = _kids(body)
+        if not stmts or stmts[-1].kind != K.RETURN_STMT:
+            e = body.extent.end.offset - 1
+            edits.append((e, e, f"    return {q.spelling};\n"))
+        for call, name in sites:
+            edits.append((call.extent.start.offset, call.extent.start.offset, f"{name} = "))
+        for c, _ in _walk(tu.cursor):
+            if c.kind == K.FUNCTION_DECL and not c.is_definition() and c.spelling == h.spelling and _mine(c, path):
+                ct = list(c.get_tokens())
+                v2 = next((t for t in ct if t.spelling == "void"), None)
+                a2 = next((t for t in ct if t.spelling == "&"), None)
+                if v2 is None or a2 is None: ok = False; break
+                edits.append((v2.extent.start.offset, v2.extent.end.offset, rt))
+                edits.append((a2.extent.start.offset, a2.extent.end.offset, ""))
+        if not ok: continue
+        _apply(path, src, edits)
+        return 1 + ref_ptr_params(path, flags)
+    return done
+
+
+PASSES.insert(PASSES.index(("main_split", main_split)), ("ref_ptr_params", ref_ptr_params))
+
+
+# ---------------------------------------------------------------- init_scalars
+def init_scalars(path, flags):
+    """A number or pointer local declared without a value (`int n;`) starts at 0 / nullptr: a
+    program whose behaviour is defined never reads it before assigning it, so this changes
+    nothing, and the checker then needs no proof that every path assigns it first."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for fn in _fns(tu, path):
+        for v, par in _walk(fn):
+            if v.kind != K.VAR_DECL or par is None or par.kind != K.DECL_STMT: continue
+            if v.storage_class == cl.StorageClass.STATIC: continue
+            t = v.type.get_canonical()
+            if t.kind not in _SCALARS + (cl.TypeKind.POINTER,) or v.type.is_const_qualified(): continue
+            if any(True for _ in v.get_children() if _.kind not in (K.TYPE_REF, K.NAMESPACE_REF)): continue
+            toks = [x.spelling for x in v.get_tokens()]
+            if "=" in toks or "{" in toks or "(" in toks: continue
+            e = v.extent.end.offset
+            zero = "nullptr" if t.kind == cl.TypeKind.POINTER else ("false" if t.kind == cl.TypeKind.BOOL else "0")
+            edits.append((e, e, f" = {zero}"))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+PASSES.insert(PASSES.index(("cin_locals", cin_locals)), ("init_scalars", init_scalars))
+
+
+# ---------------------------------------------------------------- for_assign
+def for_assign(path, flags):
+    """`for (i = a; cond; inc) body` with an `i` declared earlier becomes `i = a; while (cond) {
+    body inc; }`: the checked for loop declares its counter. Not when the body has a `continue`
+    of this loop."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for c, par in _walk(tu.cursor):
+        if c.kind != K.FOR_STMT or not _mine(c, path) or par is None or par.kind != K.COMPOUND_STMT: continue
+        if any(e[0] <= c.extent.start.offset < e[1] for e in edits): continue
+        t = _txt(src, c)
+        m = re.match(r"for\s*\(\s*([^;{}]*?=[^;{}]*?);([^;{}]*);([^;{}]*)\)\s*", t, re.S)
+        if not m or not m.group(2).strip() or not m.group(3).strip(): continue
+        if re.match(r"\s*(?:[\w:<>]+\s+)+[\w*&]*\s*\w+\s*=", m.group(1)) and not re.match(r"\s*\w+\s*=", m.group(1)): continue
+        if not re.match(r"\s*\w+\s*=", m.group(1)): continue
+        body = _kids(c)[-1]
+        if body.kind != K.COMPOUND_STMT: continue
+        conts = []
+        def find(n):
+            for k in _kids(n):
+                if k.kind in (K.FOR_STMT, K.WHILE_STMT, K.DO_STMT, K.CXX_FOR_RANGE_STMT): continue
+                if k.kind == K.CONTINUE_STMT: conts.append(k)
+                find(k)
+        find(body)
+        if conts: continue
+        ind = _indent_at(src, c.extent.start.offset)
+        inner = src[body.extent.start.offset + 1:body.extent.end.offset - 1].decode().rstrip()
+        edits.append((c.extent.start.offset, body.extent.end.offset,
+                      f"{m.group(1).strip()};\n{ind}while ({m.group(2).strip()}) {{{inner}\n{ind}    {m.group(3).strip()};\n{ind}}}"))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+PASSES.insert(PASSES.index(("for_pointer", for_pointer)) + 1, ("for_assign", for_assign))
+
+
+# ---------------------------------------------------------------- min_max
+def min_max(path, flags):
+    """`std::max(a, b)` / `std::min(a, b)` of numbers becomes a local worked out in front of the
+    statement: `T m = a; T o = b; if (o > m) { m = o; }` (for min, `o < m`), what the library
+    function returns. The checked subset calls only the program's own functions."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for blk, stmts in _stmt_lists(tu, path):
+        for st in stmts:
+            if st.kind in (K.IF_STMT, K.WHILE_STMT, K.FOR_STMT, K.CXX_FOR_RANGE_STMT, K.COMPOUND_STMT, K.DO_STMT, K.SWITCH_STMT):
+                scan = _kids(st)[0] if st.kind in (K.IF_STMT, K.SWITCH_STMT) else None
+                if scan is None: continue
+            else:
+                scan = st
+                if _has_block(st): continue
+            parent = {}
+            for x, p in _walk(scan): parent[x.hash] = p
+            hits = []
+            for x, _ in _walk(scan):
+                if x.kind != K.CALL_EXPR or x.spelling not in ("max", "min") or x.referenced is None or not _in_std(x.referenced): continue
+                args = list(x.get_arguments())
+                t = x.type.get_canonical()
+                if t.kind == cl.TypeKind.LVALUEREFERENCE: t = t.get_pointee().get_canonical()
+                if len(args) != 2 or t.kind not in _SCALARS: continue
+                if _conditional_part(x, scan, parent): continue
+                # innermost only: no max/min inside its own arguments this round
+                if any(y.kind == K.CALL_EXPR and y.spelling in ("max", "min") and y.hash != x.hash for a in args for y, _ in _walk(a)): continue
+                hits.append((x, args))
+            if not hits: continue
+            ind = _indent_at(src, st.extent.start.offset)
+            pre = []
+            for x, args in sorted(hits, key=lambda h: h[0].extent.start.offset):
+                ty = re.sub(r"\bconst\s+|\s*&$", "", x.type.get_canonical().spelling).strip()
+                m, o = _tmp("m"), _tmp("o")
+                op = ">" if x.spelling == "max" else "<"
+                pre.append(f"{ty} {m} = {_txt(src, args[0])}; {ty} {o} = {_txt(src, args[1])}; if ({o} {op} {m}) {{ {m} = {o}; }}")
+                edits.append((x.extent.start.offset, x.extent.end.offset, m))
+            edits.append((st.extent.start.offset, st.extent.start.offset, ("\n" + ind).join(pre) + "\n" + ind))
+    if edits:
+        _apply(path, src, edits)
+        return len(edits) + min_max(path, flags)
+    return 0
+
+
+PASSES.insert(PASSES.index(("call_args", call_args)), ("min_max", min_max))
+
+
+# ---------------------------------------------------------------- anon_objects
+def anon_objects(path, flags):
+    """A class or struct with methods, a constructor or a destructor at file scope, with the
+    definitions of its members written after it, goes into an unnamed namespace (V63): the
+    verifier certifies an object only there, where no other file can define the same name.
+    Only when everything from the class to its last member definition is the class, its
+    members, comments and other file-local definitions (no root, no main, no global)."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes()
+    top = [c for c in tu.cursor.get_children() if _mine(c, path)]
+    edits = []
+    for i, c in enumerate(top):
+        if c.kind not in (K.CLASS_DECL, K.STRUCT_DECL) or not c.is_definition(): continue
+        if not any(k.kind in (K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR) for k in c.get_children()): continue
+        # its members defined out of line, after it
+        last = i
+        for j in range(i + 1, len(top)):
+            d = top[j]
+            if d.kind in (K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR) and d.semantic_parent is not None \
+                    and d.semantic_parent.hash == c.hash:
+                last = j
+        ok = True
+        for d in top[i + 1:last + 1]:
+            if d.kind in (K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR) and d.semantic_parent is not None \
+                    and d.semantic_parent.hash == c.hash: continue
+            if d.kind == K.FUNCTION_DECL and d.spelling not in (ROOT, "main"): continue
+            if d.kind in (K.STRUCT_DECL, K.CLASS_DECL): continue
+            ok = False; break
+        if not ok: continue
+        # a variable declared with the class (`struct node {...} *start;`) stays outside: skip
+        e = top[last].extent.end.offset
+        e = _semi_end(src, e)
+        if any(v.kind == K.VAR_DECL and v.extent.start.offset <= c.extent.start.offset < v.extent.end.offset for v in top): continue
+        s0 = c.extent.start.offset
+        ls = src.rfind(b"\n", 0, s0) + 1
+        edits.append((ls, ls, "namespace {\n"))
+        le = src.find(b"\n", e)
+        le = len(src) if le < 0 else le
+        edits.append((le, le, "\n}  // namespace"))
+    if edits: _apply(path, src, edits)
+    return len(edits) // 2
+
+
+PASSES.insert(PASSES.index(("static", make_static)) + 1, ("anon_objects", anon_objects))
+
+
+# ---------------------------------------------------------------- early_returns
+def early_returns(path, flags):
+    """In a void function or method that makes heap objects and opens no Scope (one the verifier
+    copies into each caller, V63), `if (c) { A; return; } B;` at the top of its body becomes
+    `if (c) { A; } else { B; }`: the same paths, with no return in the middle, which a copied
+    body can't have."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes()
+    for fn, _ in _walk(tu.cursor):
+        if fn.kind not in (K.FUNCTION_DECL, K.CXX_METHOD) or not fn.is_definition() or not _mine(fn, path): continue
+        if fn.spelling in (ROOT, "main") or fn.result_type.kind != cl.TypeKind.VOID: continue
+        body = _body(fn)
+        if body is None: continue
+        txt = _txt(src, body)
+        # V63: one the verifier places at its calls: it makes objects, or it is a method (that
+        # may re-point its object's pointer fields)
+        if ("heap_new" not in txt and fn.kind != K.CXX_METHOD) or "topstack::Scope" in txt: continue
+        # the blocks whose end is the function's end: the body, and the branches of an if
+        # that is the last statement of such a block
+        def tails(blk):
+            yield blk
+            ks = _kids(blk)
+            if ks and ks[-1].kind == K.IF_STMT:
+                for br in _kids(ks[-1])[1:]:
+                    if br.kind == K.COMPOUND_STMT: yield from tails(br)
+        for stmts, st, i in ((_kids(b_), x, n_) for b_ in tails(body) for n_, x in enumerate(_kids(b_))):
+            if st.kind != K.IF_STMT or len(_kids(st)) != 2: continue
+            then = _kids(st)[1]
+            seq = _kids(then) if then.kind == K.COMPOUND_STMT else [then]
+            if not seq or seq[-1].kind != K.RETURN_STMT or _kids(seq[-1]): continue
+            if any(x.kind == K.RETURN_STMT for s_ in seq[:-1] for x, _ in _walk(s_)): continue
+            rest = stmts[i + 1:]
+            if not rest: continue
+            ind = _indent_at(src, st.extent.start.offset)
+            cond = _txt(src, _kids(st)[0])
+            keep = "".join("\n" + ind + "    " + src[s_.extent.start.offset:_semi_end(src, s_.extent.end.offset)].decode()
+                           for s_ in seq[:-1])
+            r0 = rest[0].extent.start.offset
+            r1 = _semi_end(src, rest[-1].extent.end.offset)
+            ls = src.rfind(b"\n", 0, r0) + 1
+            moved = src[ls:r1].decode()
+            moved = "\n".join(("    " + l if l.strip() else l) for l in moved.splitlines())
+            new = f"if ({cond}) {{{keep}\n{ind}}} else {{\n{moved}\n{ind}}}" if keep else \
+                f"if (!({cond})) {{\n{moved}\n{ind}}}"
+            _apply(path, src, [(st.extent.start.offset, r1, new)])
+            return 1 + early_returns(path, flags)
+    return 0
+
+
+PASSES.insert(PASSES.index(("anon_objects", anon_objects)), ("early_returns", early_returns))
+
+
+# ---------------------------------------------------------------- ptr_bufs
+_CONT = re.compile(r"^(?:const )?std::(queue|stack|vector)<(.*)>$")
+
+
+def _cont_kind(t):
+    """('queue'|'stack'|'vector', element type) for a std::queue/stack/vector of pointers to a
+    struct, or a queue/stack of numbers; else None."""
+    c = t.get_canonical()
+    m = _CONT.match(c.spelling)
+    if not m or c.get_num_template_arguments() < 1: return None
+    e = c.get_template_argument_type(0).get_canonical()
+    if e.kind == cl.TypeKind.POINTER and e.get_pointee().get_canonical().kind == cl.TypeKind.RECORD:
+        return m.group(1), e
+    if m.group(1) != "vector" and _scalar(e): return m.group(1), e
+    return None
+
+
+def ptr_bufs(path, flags):
+    """V63: a local `std::queue<T*>`, `std::stack<T*>` or `std::vector<T*>` (a queue or stack of
+    numbers too), in a void or bool function, becomes a `topstack::GrowBuf`. A pointer element is
+    held in a one-field struct `topstack_T_ref { T* p = nullptr; }` (a GrowBuf element is a number
+    or a struct), so `v[i]` becomes `v[i].p`.
+      push(e) / push_back(e)  ->  `if (!q.push(topstack_T_ref{e})) return;` (as vector_bufs does)
+      stack: top() / pop()    ->  `s[k].p` with k = s_n - 1 tested `k >= 0 && k < s.size()` / `s_n = s_n - 1;` (s_n counts
+                              the elements in use; a push reuses a popped slot: a GrowBuf of
+                              pointers is never truncated)
+      queue: front() / pop()  ->  `q[q_head].p` tested `q_head >= 0 && q_head < q.size()` / `q_head = q_head + 1;`
+      empty() / size()        ->  the same counts written with size() (and q_head)
+    `x = q.front();` (or `T* x = s.top();`) reads only when the container holds an element, as
+    the original does in a program whose behaviour is defined. A queue keeps its popped elements
+    until the function ends (the GrowBuf never shrinks from the front)."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes()
+    fns = _fns(tu, path)
+    done = 0
+    for f in fns:
+        ret = _return_for(f)
+        if ret is None: continue
+        if ret == "return;" and f.spelling != ROOT: ret = "return /*topstack:fail*/;"
+        parent = {}
+        for x, p in _walk(f): parent[x.hash] = p
+        for v, par in _walk(f):
+            if v.kind != K.VAR_DECL or par is None or par.kind != K.DECL_STMT or len(_kids(par)) != 1: continue
+            ck = _cont_kind(v.type)
+            if ck is None or v.type.kind == cl.TypeKind.LVALUEREFERENCE: continue
+            kind, et = ck
+            init = [k for k in _kids(v) if k.kind not in (K.TYPE_REF, K.NAMESPACE_REF, K.TEMPLATE_REF)]
+            if any(k.kind != K.CALL_EXPR or _kids(k) for k in init): continue          # only `std::queue<T*> q;`
+            isptr = et.kind == cl.TypeKind.POINTER
+            if isptr:
+                rec = et.get_pointee().get_canonical().get_declaration()
+                if rec is None or not _mine(rec, path): continue
+                tname = rec.spelling
+                wrap = f"topstack_{tname}_ref"
+            else:
+                tname = et.spelling
+            name = v.spelling
+            head = f"{name}_head"
+            edits = []
+            ok = True
+            # a vector used only as a stack (push_back, back, pop_back, size, empty) is one
+            used = {p.spelling for x, p in _walk(f) if x.kind == K.DECL_REF_EXPR and x.referenced is not None
+                    and x.referenced.hash == v.hash and p is not None and p.kind == K.MEMBER_REF_EXPR}
+            alias = {}
+            if kind == "vector" and "back" in used | {"pop_back"} and used <= {"push_back", "back", "pop_back", "size", "empty"} \
+                    and not any(x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.hash == v.hash
+                                and p is not None and p.kind == K.CALL_EXPR and p.spelling == "operator[]" for x, p in _walk(f)):
+                kind = "stack"
+                alias = {"push_back": "push", "back": "top", "pop_back": "pop"}
+            for x, p in _walk(f):
+                if x.kind != K.DECL_REF_EXPR or x.referenced is None or x.referenced.hash != v.hash: continue
+                p1 = p
+                while p1 is not None and p1.kind == K.UNEXPOSED_EXPR: p1 = parent.get(p1.hash)
+                if p1 is not None and p1.kind == K.CALL_EXPR and p1.spelling == "operator[]" and kind == "vector":
+                    if isptr: edits.append((p1.extent.end.offset, p1.extent.end.offset, ".p"))
+                    continue
+                if p1 is None or p1.kind != K.MEMBER_REF_EXPR: ok = False; break
+                m = alias.get(p1.spelling, p1.spelling)
+                call = parent.get(p1.hash)
+                if call is None or call.kind != K.CALL_EXPR: ok = False; break
+                st = parent.get(call.hash)
+                while st is not None and st.kind == K.UNEXPOSED_EXPR: st = parent.get(st.hash)
+                stmt_level = st is not None and st.kind == K.COMPOUND_STMT
+                cs, ce = call.extent.start.offset, call.extent.end.offset
+                ind = _indent_at(src, cs)
+                if m in ("push", "push_back") and kind == ("vector" if m == "push_back" else kind) and stmt_level:
+                    a = list(call.get_arguments())
+                    if len(a) != 1: ok = False; break
+                    a0 = _strip(a[0]); at = _txt(src, a[0])
+                    simple = a0.kind in (K.DECL_REF_EXPR, K.INTEGER_LITERAL, K.CXX_NULL_PTR_LITERAL_EXPR, K.GNU_NULL_EXPR) or at in ("NULL", "nullptr")
+                    pre = ""
+                    if not simple:
+                        t = _tmp("e")
+                        pre = f"{et.spelling} {t} = {at};\n{ind}"
+                        at = t
+                    val = f"{wrap}{{{at}}}" if isptr else at
+                    if kind == "stack":
+                        # a stack reuses its popped slots: s_n counts the elements in use
+                        cnt = f"{name}_n"
+                        edits.append((cs, _semi_end(src, ce),
+                                      f"{pre}if ({cnt} >= 0 && {cnt} < {name}.size()) {{ {name}[{cnt}]{'.p' if isptr else ''} = {at}; }} "
+                                      f"else {{ if (!{name}.push({val})) {ret} }}\n{ind}{cnt} = {cnt} + 1;"))
+                    else:
+                        edits.append((cs, _semi_end(src, ce), f"{pre}if (!{name}.push({val})) {ret}"))
+                elif m == "pop" and stmt_level and kind in ("queue", "stack"):
+                    edits.append((cs, _semi_end(src, ce),
+                                  f"{head} = {head} + 1;" if kind == "queue" else f"{name}_n = {name}_n - 1;"))
+                elif m in ("front", "top") and (m == "front") == (kind == "queue"):
+                    # only as the whole right side of `T x = q.front();` or `x = q.front();`
+                    if st is None: ok = False; break
+                    d = st
+                    if d.kind == K.VAR_DECL:
+                        ds = parent.get(d.hash)
+                        if ds is None or ds.kind != K.DECL_STMT or len(_kids(ds)) != 1 or d.type.is_const_qualified(): ok = False; break
+                        zero = "nullptr" if isptr else "0"
+                        lhs = d.spelling
+                        s0, s1 = ds.extent.start.offset, _semi_end(src, ds.extent.end.offset)
+                        decl = src[s0:d.location.offset + len(lhs)].decode()
+                        first = f"{decl} = {zero};\n{ind}"
+                    elif d.kind == K.BINARY_OPERATOR and parent.get(d.hash) is not None and parent[d.hash].kind == K.COMPOUND_STMT \
+                            and _strip(_kids(d)[0]).kind == K.DECL_REF_EXPR:
+                        lhs = _txt(src, _kids(d)[0])
+                        s0, s1 = d.extent.start.offset, _semi_end(src, d.extent.end.offset)
+                        first = ""
+                    else:
+                        ok = False; break
+                    if kind == "queue":
+                        idx = head
+                    else:
+                        idx = _tmp("k")
+                        first += f"int {idx} = {name}_n - 1;\n{ind}"
+                    edits.append((s0, s1, f"{first}if ({idx} >= 0 && {idx} < {name}.size()) {{ {lhs} = {name}[{idx}]{'.p' if isptr else ''}; }}"))
+                elif m == "empty":
+                    edits.append((cs, ce, f"({head} >= {name}.size())" if kind == "queue" else
+                                  f"({name}_n == 0)" if kind == "stack" else f"({name}.size() == 0)"))
+                elif m == "size":
+                    if kind == "queue": edits.append((cs, ce, f"({name}.size() - {head})"))
+                    if kind == "stack": edits.append((cs, ce, f"{name}_n"))
+                elif m == "clear" and stmt_level and kind == "vector":
+                    pass
+                else:
+                    ok = False; break
+            if not ok: continue
+            elt = wrap if isptr else tname
+            dpre = f"topstack::GrowBuf<{elt}> {name};"
+            if kind == "queue": dpre += f"\n{_indent_at(src, par.extent.start.offset)}int {head} = 0;"
+            if kind == "stack": dpre += f"\n{_indent_at(src, par.extent.start.offset)}int {name}_n = 0;"
+            edits.append((par.extent.start.offset, _semi_end(src, par.extent.end.offset), dpre))
+            if isptr and f"struct {wrap}".encode() not in src:
+                # the holder struct, right after the pointee's definition
+                rd = rec.get_definition() or rec
+                e = _semi_end(src, rd.extent.end.offset)
+                edits.append((e, e, f"\nstruct {wrap} {{\n    {tname}* p = nullptr;\n}};"))
+            if b"topstack/grow_buf.hpp" not in src: edits.append((0, 0, "#include <topstack/grow_buf.hpp>\n"))
+            _apply(path, src, edits)
+            return 1 + ptr_bufs(path, flags)
+    return done
+
+
+PASSES.insert(PASSES.index(("vector_bufs", vector_bufs)) + 1, ("ptr_bufs", ptr_bufs))
+
+
+# ---------------------------------------------------------------- brace_ifs
+def brace_ifs(path, flags):
+    """An if or else branch that is one statement gets braces too (V63), so later rewrites can put
+    a statement in front of it; not an `else if`, and not a bare jump (`return;`, `return false;`,
+    `break;`, `continue;`), which the checked forms take either way."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for c, _ in _walk(tu.cursor):
+        if c.kind != K.IF_STMT or not _mine(c, path): continue
+        for b in _kids(c)[1:]:
+            if b.kind in (K.COMPOUND_STMT, K.NULL_STMT, K.IF_STMT, K.BREAK_STMT, K.CONTINUE_STMT): continue
+            if b.kind in (K.FOR_STMT, K.WHILE_STMT, K.CXX_FOR_RANGE_STMT, K.DO_STMT, K.SWITCH_STMT): continue
+            if b.kind == K.RETURN_STMT and (not _kids(b) or [t.spelling for t in b.get_tokens()][1:2] in (["false"], ["true"])): continue
+            end = _semi_end(src, b.extent.end.offset)
+            edits.append((b.extent.start.offset, b.extent.start.offset, "{ "))
+            edits.append((end, end, " }"))
+    if edits: _apply(path, src, edits)
+    return len(edits) // 2
+
+
+PASSES.insert(PASSES.index(("brace_bodies", brace_bodies)) + 1, ("brace_ifs", brace_ifs))
+
+
+# ---------------------------------------------------------------- loop_returns
+def loop_returns(path, flags):
+    """In a void function or method that makes heap objects and opens no Scope, whose body ends
+    with a loop, a `return;` inside that loop (not in a loop within it) becomes `break;`: the
+    function ends right after the loop either way."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for fn, _ in _walk(tu.cursor):
+        if fn.kind not in (K.FUNCTION_DECL, K.CXX_METHOD) or not fn.is_definition() or not _mine(fn, path): continue
+        if fn.spelling in (ROOT, "main") or fn.result_type.kind != cl.TypeKind.VOID: continue
+        body = _body(fn)
+        if body is None: continue
+        txt = _txt(src, body)
+        # V63: one the verifier places at its calls: it makes objects, or it is a method (that
+        # may re-point its object's pointer fields)
+        if ("heap_new" not in txt and fn.kind != K.CXX_METHOD) or "topstack::Scope" in txt: continue
+        ks = _kids(body)
+        if not ks or ks[-1].kind not in (K.WHILE_STMT, K.FOR_STMT): continue
+        loop = ks[-1]
+        def find(n):
+            for k in _kids(n):
+                if k.kind in (K.FOR_STMT, K.WHILE_STMT, K.DO_STMT, K.CXX_FOR_RANGE_STMT, K.SWITCH_STMT, K.LAMBDA_EXPR): continue
+                if k.kind == K.RETURN_STMT and not _kids(k):
+                    edits.append((k.extent.start.offset, _semi_end(src, k.extent.end.offset), "break;"))
+                find(k)
+        find(_kids(loop)[-1])
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+PASSES.insert(PASSES.index(("early_returns", early_returns)), ("loop_returns", loop_returns))
+# V63: a function or method that opens no Scope may make heap objects for its caller as it is;
+# the Scope-and-Escape forms of V59 are no longer needed
+PASSES = [p for p in PASSES if p[0] not in ("helper_escape",)]
+
+
+# ---------------------------------------------------------------- ptr_ternary
+def ptr_ternary(path, flags):
+    """`T* x = c ? a : b;` becomes `T* x = nullptr; if (c) { x = a; } else { x = b; }`: the checked
+    subset declares a pointer from one value. Only one of a and b is read, as before."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for blk, stmts in _stmt_lists(tu, path):
+        for st in stmts:
+            if st.kind != K.DECL_STMT or len(_kids(st)) != 1: continue
+            v = _kids(st)[0]
+            if v.kind != K.VAR_DECL or v.type.get_canonical().kind != cl.TypeKind.POINTER or v.type.is_const_qualified(): continue
+            ks = [k for k in _kids(v) if k.kind not in (K.TYPE_REF, K.NAMESPACE_REF)]
+            if not ks: continue
+            e = _strip(ks[-1])
+            if e.kind != K.CONDITIONAL_OPERATOR or len(_kids(e)) != 3: continue
+            c, a, b = _kids(e)
+            ind = _indent_at(src, st.extent.start.offset)
+            head = src[st.extent.start.offset:v.location.offset + len(v.spelling)].decode()
+            edits.append((st.extent.start.offset, _semi_end(src, st.extent.end.offset),
+                          f"{head} = nullptr;\n{ind}if ({_txt(src, c)}) {{ {v.spelling} = {_txt(src, a)}; }} "
+                          f"else {{ {v.spelling} = {_txt(src, b)}; }}"))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+PASSES.insert(PASSES.index(("call_args", call_args)), ("ptr_ternary", ptr_ternary))
+
+
+# ---------------------------------------------------------------- inline_methods
+def inline_methods(path, flags):
+    """A void method with no return, called as a statement `m(args);` from another method of its
+    class, is copied in at that call: its parameters become locals set from the arguments and
+    its locals get a prefix. A method that makes objects for its caller (V63) is placed at a
+    call from the caller's own code only, so a method that calls it is copied out first."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes()
+    n = 0
+    for cls, _ in _walk(tu.cursor):
+        if cls.kind not in (K.CLASS_DECL, K.STRUCT_DECL) or not cls.is_definition() or not _mine(cls, path): continue
+        meths = {}
+        for c, _ in _walk(tu.cursor):
+            if c.kind == K.CXX_METHOD and c.is_definition() and c.semantic_parent is not None and c.semantic_parent.hash == cls.hash:
+                meths[c.spelling] = meths.get(c.spelling, []) + [c]
+        for name, defs in meths.items():
+            if len(defs) != 1: continue                       # overloads: leave alone
+            h = defs[0]
+            if h.result_type.kind != cl.TypeKind.VOID or h.is_static_method(): continue
+            body = _body(h)
+            if body is None or any(x.kind == K.RETURN_STMT for x, _ in _walk(body)): continue
+            if any(x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.hash == h.hash for x, _ in _walk(body)): continue
+            ps = list(h.get_arguments())
+            local = {x.hash for x, _ in _walk(body) if x.kind == K.VAR_DECL} | {q.hash for q in ps}
+            for other in [d for ds in meths.values() for d in ds if d.hash != h.hash]:
+                ob = _body(other)
+                if ob is None: continue
+                for call, par in _walk(ob):
+                    if call.kind != K.CALL_EXPR or call.referenced is None or call.referenced.hash != h.hash: continue
+                    if par is None or par.kind != K.COMPOUND_STMT: continue
+                    mref = _kids(call)[0] if _kids(call) else None
+                    toks = [t.spelling for t in mref.get_tokens()] if mref is not None else []
+                    if toks not in ([name], ["this", "->", name]): continue
+                    pre = f"{name}{call.extent.start.line}_"
+                    args = list(call.get_arguments())
+                    if len(args) != len(ps): continue
+                    ed = []
+                    for x, _ in _walk(body):
+                        if x.kind == K.VAR_DECL and x.hash in local:
+                            ed.append((x.location.offset, x.location.offset + len(x.spelling), pre + x.spelling))
+                        elif x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.hash in local:
+                            ed.append((x.extent.start.offset, x.extent.end.offset, pre + x.spelling))
+                    b0, b1 = body.extent.start.offset + 1, body.extent.end.offset - 1
+                    # a name inside a macro's arguments (`assert(x)`) has the macro's extent: only
+                    # copy a body whose every renamed name is where its text says it is
+                    if any(src[s0:e0].decode(errors="replace") != t[len(pre):] for s0, e0, t in ed): continue
+                    if len(set((s0, e0) for s0, e0, _ in ed)) != len(ed): continue
+                    piece = bytearray(src[b0:b1])
+                    for s0, e0, t in sorted(ed, reverse=True):
+                        piece[s0 - b0:e0 - b0] = t.encode()
+                    ind = _indent_at(src, call.extent.start.offset)
+                    raw = [l for l in piece.decode().splitlines() if l.strip()]
+                    base = min(len(l) - len(l.lstrip()) for l in raw) if raw else 0
+                    decl = "".join(f"{q.type.spelling} {pre}{q.spelling} = {_txt(src, a)};\n{ind}" for q, a in zip(ps, args))
+                    text = decl + ("\n" + ind).join(l[base:] for l in raw)
+                    _apply(path, src, [(call.extent.start.offset, _semi_end(src, call.extent.end.offset), text)])
+                    return 1 + inline_methods(path, flags)
+    return n
+
+
+PASSES.insert(PASSES.index(("early_returns", early_returns)), ("inline_methods", inline_methods))
+
+
+# ---------------------------------------------------------------- quiet_dtors
+def quiet_dtors(path, flags):
+    """A destructor that only moves the object's own pointers about (it calls nothing but the
+    class's own methods, which call nothing else and free nothing: once the deletes are gone,
+    `~Queue() { while (front) dequeue(); }` is such a one) goes. It changes nothing a program
+    can see: the object is dead right after. The Scope frees the nodes (a `heap_delete` in them
+    only frees one earlier)."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for cls, _ in _walk(tu.cursor):
+        if cls.kind not in (K.CLASS_DECL, K.STRUCT_DECL) or not cls.is_definition() or not _mine(cls, path): continue
+        dt = next((c for c, _ in _walk(tu.cursor) if c.kind == K.DESTRUCTOR and c.is_definition()
+                   and c.semantic_parent is not None and c.semantic_parent.hash == cls.hash), None)
+        if dt is None or _body(dt) is None: continue
+        seen = set(); todo = [dt]; ok = True
+        while todo and ok:
+            f = todo.pop()
+            if f.hash in seen: continue
+            seen.add(f.hash)
+            b = _body(f)
+            if b is None: ok = False; break
+            for x, _ in _walk(b):
+                if x.kind == K.CALL_EXPR:
+                    r = x.referenced
+                    if r is not None and r.spelling == "heap_delete": continue     # the Scope frees it anyway
+                    if r is None or r.kind != K.CXX_METHOD or r.semantic_parent is None or r.semantic_parent.hash != cls.hash:
+                        ok = False; break
+                    todo.append(r.get_definition() or r)
+                elif x.kind in (K.CXX_DELETE_EXPR, K.CXX_NEW_EXPR): ok = False; break
+                elif x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.kind == K.VAR_DECL and \
+                        x.referenced.semantic_parent is not None and x.referenced.semantic_parent.kind in (K.TRANSLATION_UNIT, K.NAMESPACE):
+                    ok = False; break
+        if not ok: continue
+        # the declaration in the class and a definition outside it both go
+        for c, _ in _walk(tu.cursor):
+            if c.kind == K.DESTRUCTOR and _mine(c, path) and c.semantic_parent is not None and c.semantic_parent.hash == cls.hash:
+                s0, e0 = c.extent.start.offset, _semi_end(src, c.extent.end.offset)
+                ls = src.rfind(b"\n", 0, s0) + 1
+                le = src.find(b"\n", e0)
+                if src[ls:s0].strip() == b"" and src[e0:le].strip() == b"": edits.append((ls, le + 1, ""))
+                else: edits.append((s0, e0, ""))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+PASSES.insert(PASSES.index(("inline_methods", inline_methods)), ("quiet_dtors", quiet_dtors))
+
+
+# ---------------------------------------------------------------- const_ptr_locals
+def const_ptr_locals(path, flags):
+    """A local `const T* p` (or `T* const p`) loses its const: it only stops the function writing
+    through p or re-pointing it, which a program that compiles never does, and the checked
+    subset compares and copies pointers of one type, `T*`."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for fn in _fns(tu, path) + [c for c, _ in _walk(tu.cursor) if c.kind == K.CXX_METHOD and c.is_definition() and _mine(c, path)]:
+        for v, par in _walk(fn):
+            if v.kind != K.VAR_DECL or par is None or par.kind != K.DECL_STMT: continue
+            t = v.type
+            if t.get_canonical().kind != cl.TypeKind.POINTER: continue
+            if not (t.is_const_qualified() or t.get_pointee().is_const_qualified()): continue
+            toks = list(v.get_tokens())
+            for k, tk in enumerate(toks):
+                if tk.extent.start.offset >= v.location.offset: break
+                if tk.spelling == "const":
+                    e = tk.extent.end.offset
+                    while src[e:e + 1] in (b" ", b"\t"): e += 1
+                    edits.append((tk.extent.start.offset, e, ""))
+    edits = sorted(set(edits))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+PASSES.insert(PASSES.index(("param_const", param_const)) + 1, ("const_ptr_locals", const_ptr_locals))
+
+
+# ---------------------------------------------------------------- bool_methods
+def bool_methods(path, flags):
+    """A void method that prints or reads (ordinary C++ statements, which a certified function
+    may hold only if it can report a failure) returns bool, as bool_helpers does for functions:
+    `return;` becomes `return true;`, it ends with `return true;`, and each call `x.m(...);` in
+    a free function becomes `if (!x.m(...)) return;` (`return false;` in a bool function)."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes()
+    defs = [c for c, _ in _walk(tu.cursor) if c.kind == K.CXX_METHOD and c.is_definition() and _mine(c, path)
+            and c.result_type.kind == cl.TypeKind.VOID and _body(c) is not None]
+    # only methods of a class the verifier can certify (one in an unnamed namespace, as
+    # anon_objects leaves it): a method of any other class stays ordinary code, which the root
+    # calls as a statement of its own
+    def anon(d):
+        c = d.semantic_parent
+        n = c.semantic_parent if c is not None else None
+        return n is not None and n.kind == K.NAMESPACE and n.spelling == ""
+    def uses_globals(cls):
+        for c, _ in _walk(tu.cursor):
+            if c.kind in (K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR) and c.is_definition() and \
+                    c.semantic_parent is not None and c.semantic_parent.hash == cls.hash:
+                for x, _ in _walk(c):
+                    r = x.referenced if x.kind == K.DECL_REF_EXPR else None
+                    if r is not None and r.kind == K.VAR_DECL and _mine(r, path) and r.semantic_parent is not None and \
+                            r.semantic_parent.kind in (K.TRANSLATION_UNIT, K.NAMESPACE) and not r.type.is_const_qualified():
+                        return True               # a global of the program (not std::cout)
+        return False
+    # a class with a value method that prints can't be certified: its methods stay as written
+    def value_prints(cls):
+        return any(c.kind == K.CXX_METHOD and c.is_definition() and c.semantic_parent is not None and
+                   c.semantic_parent.hash == cls.hash and _body(c) is not None and
+                   c.result_type.kind not in (cl.TypeKind.VOID, cl.TypeKind.BOOL) and ORDINARY.search(_txt(src, _body(c)))
+                   for c, _ in _walk(tu.cursor))
+    conv = [d for d in defs if ORDINARY.search(_txt(src, _body(d))) and anon(d) and not uses_globals(d.semantic_parent)
+            and not value_prints(d.semantic_parent)]
+    if not conv: return 0
+    ch = {d.canonical.hash for d in conv}
+    edits = []
+    # calls: only from free functions, as statements
+    for c, par in _walk(tu.cursor):
+        if c.kind != K.CALL_EXPR or c.referenced is None or c.referenced.canonical.hash not in ch or not _mine(c, path): continue
+        f = c
+        fn = None
+        for x, _ in _walk(tu.cursor):
+            if x.kind in (K.FUNCTION_DECL, K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR) and x.is_definition() and _mine(x, path) \
+                    and x.extent.start.offset <= c.extent.start.offset < x.extent.end.offset:
+                fn = x
+        if fn is None or fn.kind != K.FUNCTION_DECL or par is None or par.kind != K.COMPOUND_STMT: return 0
+        fail = "return;" if fn.result_type.kind == cl.TypeKind.VOID else "return false;" if fn.result_type.kind == cl.TypeKind.BOOL else None
+        if fail is None: return 0
+        edits.append((c.extent.start.offset, _semi_end(src, c.extent.end.offset), f"if (!{_txt(src, c)}) {fail}"))
+    for d in conv:
+        for decl in {d.canonical.hash: d.canonical, d.hash: d}.values():
+            v = next((t for t in decl.get_tokens() if t.spelling == "void"), None)
+            if v is None or v.extent.start.offset > decl.location.offset: return 0
+            edits.append((v.extent.start.offset, v.extent.end.offset, "bool"))
+        body = _body(d)
+        for x, _ in _walk(body):
+            if x.kind == K.RETURN_STMT and not _kids(x):
+                edits.append((x.extent.start.offset, _semi_end(src, x.extent.end.offset), "return true;"))
+        st = _kids(body)
+        if not st or st[-1].kind != K.RETURN_STMT:
+            edits.append((body.extent.end.offset - 1, body.extent.end.offset - 1, "    return true;\n"))
+    _apply(path, src, sorted(set(edits)))
+    return len(conv)
+
+
+PASSES.insert(PASSES.index(("bool_helpers", bool_helpers)) + 1, ("bool_methods", bool_methods))
+
+
+# ---------------------------------------------------------------- struct_kw
+def struct_kw(path, flags):
+    """`struct node* next;` (C's way of naming a struct type) becomes `node* next;`: the same
+    type, spelled as the checked form spells it. Fields, locals, parameters and results."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for c, _ in _walk(tu.cursor):
+        if not _mine(c, path) or c.kind not in (K.FIELD_DECL, K.VAR_DECL, K.PARM_DECL, K.FUNCTION_DECL, K.CXX_METHOD): continue
+        toks = list(c.get_tokens())
+        for k in range(len(toks) - 1):
+            if toks[k].extent.start.offset >= c.location.offset: break
+            if toks[k].spelling in ("struct", "class") and toks[k + 1].kind == cl.TokenKind.IDENTIFIER and \
+                    (k + 2 >= len(toks) or toks[k + 2].spelling != "{"):
+                e = toks[k].extent.end.offset
+                while src[e:e + 1] in (b" ", b"\t"): e += 1
+                edits.append((toks[k].extent.start.offset, e, ""))
+    edits = sorted(set(edits))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+PASSES.insert(PASSES.index(("field_defaults", field_defaults)) + 1, ("struct_kw", struct_kw))
+
+
+# ---------------------------------------------------------------- chain_assign
+def chain_assign(path, flags):
+    """`a = b = e;` becomes `b = e; a = b;`: what the chain does, one store at a time (the checked
+    subset assigns one variable per statement)."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for blk, stmts in _stmt_lists(tu, path):
+        for st in stmts:
+            e = _strip(st)
+            if e.kind != K.BINARY_OPERATOR: continue
+            ks = _kids(e)
+            if len(ks) != 2: continue
+            op = [t.spelling for t in e.get_tokens()][len(list(ks[0].get_tokens())):][:1]
+            if op != ["="]: continue
+            inner = _strip(ks[1])
+            if inner.kind != K.BINARY_OPERATOR or len(_kids(inner)) != 2: continue
+            op2 = [t.spelling for t in inner.get_tokens()][len(list(_kids(inner)[0].get_tokens())):][:1]
+            if op2 != ["="]: continue
+            a, b = _txt(src, ks[0]), _txt(src, _kids(inner)[0])
+            if not re.fullmatch(r"[\w.]+(->\w+)?", a) or not re.fullmatch(r"[\w.]+(->\w+)?", b): continue
+            ind = _indent_at(src, st.extent.start.offset)
+            edits.append((st.extent.start.offset, _semi_end(src, st.extent.end.offset),
+                          f"{b} = {_txt(src, _kids(inner)[1])};\n{ind}{a} = {b};"))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+# ---------------------------------------------------------------- ctor_defaults
+def ctor_defaults(path, flags):
+    """A class's constructor with no parameters that only sets fields to constants
+    (`list() { head = nullptr; }`, `Q() { front = rear = NULL; }`) gives those values to the
+    fields' declarations instead and keeps an empty body: the object starts the same."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for cls, _ in _walk(tu.cursor):
+        if cls.kind not in (K.CLASS_DECL, K.STRUCT_DECL) or not cls.is_definition() or not _mine(cls, path): continue
+        fields = {f.spelling: f for f in _kids(cls) if f.kind == K.FIELD_DECL}
+        for ct, _ in _walk(tu.cursor):
+            if ct.kind != K.CONSTRUCTOR or not ct.is_definition() or ct.semantic_parent is None or ct.semantic_parent.hash != cls.hash: continue
+            if list(ct.get_arguments()): continue
+            body = _body(ct)
+            if body is None or not _kids(body): continue
+            vals = {}
+            ok = True
+            def take(e):
+                e = _strip(e)
+                if e.kind != K.BINARY_OPERATOR or len(_kids(e)) != 2: return None
+                l = _strip(_kids(e)[0])
+                if l.kind != K.MEMBER_REF_EXPR or l.spelling not in fields: return None
+                r = _strip(_kids(e)[1])
+                if r.kind == K.BINARY_OPERATOR:            # a chain: `front = rear = NULL`
+                    v = take(r)
+                    if v is None: return None
+                else:
+                    v = _txt(src, r).strip()
+                    if not re.fullmatch(r"-?\d+|NULL|nullptr|true|false|'.'", v): return None
+                vals[l.spelling] = v
+                return v
+            for st in _kids(body):
+                if take(st) is None: ok = False; break
+            if not ok: continue
+            for n, v in vals.items():
+                f = fields[n]
+                ftoks = [t.spelling for t in f.get_tokens()]
+                if "=" in ftoks or "{" in ftoks: ok = False; break
+            if not ok: continue
+            for n, v in vals.items():
+                f = fields[n]
+                if f.type.get_canonical().kind == cl.TypeKind.POINTER and v in ("NULL", "0"): v = "nullptr"
+                edits.append((f.extent.end.offset, f.extent.end.offset, f" = {v}"))
+            edits.append((body.extent.start.offset, body.extent.end.offset, "{}"))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+PASSES.insert(PASSES.index(("class_ctors", class_ctors)), ("ctor_defaults", ctor_defaults))
+PASSES.insert(PASSES.index(("split_decls", split_decls)) + 1, ("chain_assign", chain_assign))
+
+# V63: asserts become plain ifs first, so no later rewrite renames a name inside the macro's
+# arguments (whose extent is the macro's)
+PASSES = [p for p in PASSES if p[0] != "assert"]
+PASSES.insert(PASSES.index(("doc_comments", doc_comments)) + 1, ("assert", assert_if))
+
+
+# ---------------------------------------------------------------- field_cmp
+def field_cmp(path, flags):
+    """In an if's test, `p->f == q` (or `!=`) with f a pointer field: the field is read into a
+    pointer first, `T* t = p->f; if (t == q)`: the checked comparison takes two pointers. Not
+    when the read sits on the right of && or || (it might not run)."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for blk, stmts in _stmt_lists(tu, path):
+        for st in stmts:
+            if st.kind != K.IF_STMT: continue
+            cond = _kids(st)[0]
+            parent = {}
+            for x, p in _walk(cond): parent[x.hash] = p
+            hits = []
+            # a field the test reads unconditionally anyway (`p->f != NULL && q != p->f`) can be
+            # read first wherever else it appears: the read happens either way
+            always = {_txt(src, y) for y, _ in _walk(cond) if y.kind == K.MEMBER_REF_EXPR and not _conditional_part(y, cond, parent)}
+            for x, _ in _walk(cond):
+                if x.kind != K.BINARY_OPERATOR or len(_kids(x)) != 2: continue
+                op = [t.spelling for t in x.get_tokens()][len(list(_kids(x)[0].get_tokens())):][:1]
+                if op not in (["=="], ["!="]): continue
+                for side in _kids(x):
+                    s0 = _strip(side)
+                    if s0.kind == K.MEMBER_REF_EXPR and s0.type.get_canonical().kind == cl.TypeKind.POINTER and \
+                            "->" in [t.spelling for t in s0.get_tokens()] and \
+                            (not _conditional_part(s0, cond, parent) or _txt(src, s0) in always):
+                        other = _strip([k for k in _kids(x) if k.hash != side.hash][0]) if len(_kids(x)) == 2 else None
+                        if other is not None and other.type.get_canonical().kind == cl.TypeKind.POINTER:
+                            hits.append(s0)
+            if not hits: continue
+            ind = _indent_at(src, st.extent.start.offset)
+            pre = []
+            for h in sorted(hits, key=lambda h: h.extent.start.offset):
+                n = _tmp("c")
+                pre.append(f"{h.type.get_canonical().spelling} {n} = {_txt(src, h)};")
+                edits.append((h.extent.start.offset, h.extent.end.offset, n))
+            edits.append((st.extent.start.offset, st.extent.start.offset, ("\n" + ind).join(pre) + "\n" + ind))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+PASSES.insert(PASSES.index(("chain_reads", chain_reads)), ("field_cmp", field_cmp))
+
+
+# ---------------------------------------------------------------- const_ptr_params
+def const_ptr_params(path, flags):
+    """A parameter `const T* p` (T a struct of the file) becomes `T* p` when every call passes a
+    pointer to a non-const T: the function compiles with p const, so it never writes through it,
+    and the checked subset passes node pointers of one type."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    fns = _fns(tu, path)
+    for f in fns:
+        ps = list(f.get_arguments())
+        for i, q in enumerate(ps):
+            t = q.type
+            if t.kind != cl.TypeKind.POINTER or not t.get_pointee().is_const_qualified(): continue
+            rec = t.get_pointee().get_canonical().get_declaration()
+            if rec is None or rec.kind not in (K.STRUCT_DECL, K.CLASS_DECL) or not _mine(rec, path): continue
+            ok = True
+            for c, _ in _walk(tu.cursor):
+                if c.kind != K.CALL_EXPR or c.referenced is None or c.referenced.canonical.hash != f.canonical.hash: continue
+                args = list(c.get_arguments())
+                if i >= len(args): ok = False; break
+                a = _strip(args[i])
+                at = a.type.get_canonical()
+                if at.kind == cl.TypeKind.POINTER and at.get_pointee().is_const_qualified(): ok = False; break
+            if not ok: continue
+            if any(d.kind == K.FUNCTION_DECL and not d.is_definition() and d.spelling == f.spelling and _mine(d, path)
+                   for d, _ in _walk(tu.cursor)): continue
+            toks = list(q.get_tokens())
+            for tk in toks:
+                if tk.extent.start.offset >= q.location.offset: break
+                if tk.spelling == "const":
+                    e = tk.extent.end.offset
+                    while src[e:e + 1] in (b" ", b"\t"): e += 1
+                    edits.append((tk.extent.start.offset, e, ""))
+                    break
+    edits = sorted(set(edits))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+# ---------------------------------------------------------------- rec_calls
+def rec_calls(path, flags):
+    """A call of a recursive function of the file inside a larger expression (`return
+    height(l) - height(r);`) is read into a local first, in front of the statement: the checked
+    subset keeps a recursive call in an expression only in some forms. Not from the right of
+    &&, || or ?:, nor out of a statement that has a block of its own."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    fns = _fns(tu, path)
+    rec = {f.canonical.hash for f in fns if any(x.kind == K.CALL_EXPR and x.referenced is not None
+                                                 and x.referenced.canonical.hash == f.canonical.hash for x, _ in _walk(_body(f) or f))}
+    if not rec: return 0
+    for blk, stmts in _stmt_lists(tu, path):
+        for st in stmts:
+            if st.kind in (K.IF_STMT, K.SWITCH_STMT):
+                scan = _kids(st)[0]
+            elif st.kind in (K.WHILE_STMT, K.FOR_STMT, K.CXX_FOR_RANGE_STMT, K.COMPOUND_STMT, K.DO_STMT):
+                continue
+            else:
+                scan = st
+                if _has_block(st): continue
+            parent = {}
+            for x, p in _walk(scan): parent[x.hash] = p
+            hits = []
+            for x, _ in _walk(scan):
+                if x.kind != K.CALL_EXPR or x.referenced is None or x.referenced.canonical.hash not in rec: continue
+                if x.type.get_canonical().kind not in _SCALARS: continue
+                p = parent.get(x.hash)
+                while p is not None and p.kind == K.UNEXPOSED_EXPR: p = parent.get(p.hash)
+                # already a whole initializer, assignment right side or return value: leave it
+                if p is None or p.kind in (K.VAR_DECL, K.RETURN_STMT, K.COMPOUND_STMT) or \
+                        (p.kind == K.BINARY_OPERATOR and [t.spelling for t in p.get_tokens()][len(list(_kids(p)[0].get_tokens())):][:1] == ["="]):
+                    continue
+                if _conditional_part(x, scan, parent): continue
+                if any(h.extent.start.offset <= x.extent.start.offset < h.extent.end.offset for h in hits): continue
+                hits.append(x)
+            if not hits: continue
+            ind = _indent_at(src, st.extent.start.offset)
+            pre = []
+            for h in sorted(hits, key=lambda h: h.extent.start.offset):
+                n = _tmp("h")
+                pre.append(f"{h.type.get_canonical().spelling} {n} = {_txt(src, h)};")
+                edits.append((h.extent.start.offset, h.extent.end.offset, n))
+            edits.append((st.extent.start.offset, st.extent.start.offset, ("\n" + ind).join(pre) + "\n" + ind))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+PASSES.insert(PASSES.index(("param_const", param_const)) + 1, ("const_ptr_params", const_ptr_params))
+PASSES.insert(PASSES.index(("call_args", call_args)) + 1, ("rec_calls", rec_calls))
+
+
+# ---------------------------------------------------------------- vec_returns
+def _enclosing_stmt(x, parent):
+    """The statement of a block that x is part of, and that block; or (None, None) when x sits
+    in a loop's head (it would then run more than once)."""
+    c = x
+    while True:
+        p = parent.get(c.hash)
+        if p is None: return None, None
+        if p.kind == K.COMPOUND_STMT: return c, p
+        if p.kind in (K.WHILE_STMT, K.FOR_STMT, K.DO_STMT, K.CXX_FOR_RANGE_STMT) and c.hash != _kids(p)[-1].hash:
+            return None, None
+        if p.kind == K.IF_STMT and c.hash != _kids(p)[0].hash:
+            return None, None
+        c = p
+
+
+def vec_returns(path, flags):
+    """V65 (tool): a function returning `std::vector<T>` of numbers becomes
+    `bool f(..., std::vector<T>& topstack_out)`: the local vector it returns is
+    `topstack_out` itself (the caller's, which starts empty), `return v;` becomes `return true;`,
+    `return g(a);` (g converted too) becomes `return g(a, topstack_out);`. Each call
+    `std::vector<T> x = f(a);` becomes `std::vector<T> x; if (!f(a, x)) return;`, and a call
+    used as a value goes through such a local first. A `std::vector<T>` parameter taken by value
+    that the function only reads becomes `const std::vector<T>&`. vector_bufs then turns the
+    vectors into GrowBufs, so a failed push stops the program where the vector would have thrown
+    on running out of memory."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes()
+    fns = _fns(tu, path)
+    byname = {}
+    for f in fns: byname.setdefault(f.spelling, []).append(f)
+    # value parameters that are only read -> const&
+    edits = []
+    for f in fns:
+        for q in f.get_arguments():
+            if q.type.kind == cl.TypeKind.LVALUEREFERENCE or _vec_elem(q.type) is None: continue
+            body = _body(f)
+            if body is None: continue
+            ro = True
+            for x, par in _walk(body):
+                if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.hash == q.hash:
+                    if par is not None and par.kind == K.MEMBER_REF_EXPR and par.spelling not in ("size", "empty", "operator[]", "at", "begin", "end"):
+                        ro = False
+                    if par is not None and par.kind == K.BINARY_OPERATOR and _strip(_kids(par)[0]).hash == x.hash:
+                        ro = False
+            # an indexed write, `v[i] = e`
+            for x, par in _walk(body):
+                if x.kind == K.BINARY_OPERATOR and [t.spelling for t in x.get_tokens()][len(list(_kids(x)[0].get_tokens())):][:1] in (["="], ["+="], ["-="]):
+                    l = _strip(_kids(x)[0])
+                    if l.kind == K.CALL_EXPR and l.spelling == "operator[]" and any(
+                            y.kind == K.DECL_REF_EXPR and y.referenced is not None and y.referenced.hash == q.hash for y, _ in _walk(l)):
+                        ro = False
+            if not ro: continue
+            if any(d.kind == K.FUNCTION_DECL and not d.is_definition() and d.spelling == f.spelling and _mine(d, path)
+                   for d, _ in _walk(tu.cursor)):
+                # prototypes ahead: change them alike
+                for d, _ in _walk(tu.cursor):
+                    if d.kind == K.FUNCTION_DECL and not d.is_definition() and d.spelling == f.spelling and _mine(d, path):
+                        ps = list(d.get_arguments())
+                        i = [p.spelling for p in f.get_arguments()].index(q.spelling)
+                        if i < len(ps):
+                            edits.append((ps[i].extent.start.offset, ps[i].location.offset if ps[i].spelling else ps[i].extent.end.offset,
+                                          f"const {q.type.spelling}& "))
+            edits.append((q.extent.start.offset, q.location.offset, f"const {q.type.spelling}& "))
+    if edits:
+        _apply(path, src, sorted(set(edits)))
+        return len(edits) + vec_returns(path, flags)
+    # functions to convert
+    conv = {}
+    for f in fns:
+        if f.spelling in ("main", ROOT) or _vec_elem(f.result_type) is None or f.kind != K.FUNCTION_DECL: continue
+        if len(byname.get(f.spelling, [])) != 1: continue
+        conv[f.canonical.hash] = f
+    if not conv: return 0
+    # every return: a local vector declared `std::vector<T> v;` (one per function) or a call of a converted function
+    plan = {}
+    for h, f in list(conv.items()):
+        body = _body(f)
+        if body is None: del conv[h]; continue
+        local = None; ok = True; rets = []
+        for x, _ in _walk(body):
+            if x.kind != K.RETURN_STMT: continue
+            ks = _kids(x)
+            if not ks: ok = False; break
+            e = _strip(ks[0])
+            # `return v;` reads v through the vector's (implicit) move or copy constructor
+            while e.kind == K.CALL_EXPR and e.referenced is not None and e.referenced.kind == K.CONSTRUCTOR and len(_kids(e)) == 1:
+                e = _strip(_kids(e)[0])
+            if e.kind == K.DECL_REF_EXPR and e.referenced is not None and e.referenced.kind == K.VAR_DECL and \
+                    e.referenced.semantic_parent is not None and e.referenced.semantic_parent.hash == f.hash:
+                if local is not None and local.hash != e.referenced.hash: ok = False; break
+                local = e.referenced; rets.append((x, "local", e))
+            elif e.kind == K.CALL_EXPR and e.referenced is not None and e.referenced.canonical.hash in conv:
+                rets.append((x, "call", e))
+            else:
+                ok = False; break
+        if ok and local is not None:
+            init = [k for k in _kids(local) if k.kind not in (K.TYPE_REF, K.NAMESPACE_REF, K.TEMPLATE_REF)]
+            if any(k.kind != K.CALL_EXPR or _kids(k) for k in init): ok = False
+        if not ok: del conv[h]; continue
+        plan[h] = (f, local, rets)
+    # drop functions whose returns call a dropped one, to a fixpoint
+    changed = True
+    while changed:
+        changed = False
+        for h, (f, local, rets) in list(plan.items()):
+            if any(k == "call" and e.referenced.canonical.hash not in plan for _, k, e in rets):
+                del plan[h]; changed = True
+    if not plan: return 0
+    # call sites
+    sites = []
+    for c, _ in _walk(tu.cursor):
+        if c.kind == K.CALL_EXPR and c.referenced is not None and c.referenced.canonical.hash in plan and _mine(c, path):
+            sites.append(c)
+    parent = {}
+    for x, p in _walk(tu.cursor): parent[x.hash] = p
+    ret_calls = {e.hash for (f, l, rets) in plan.values() for (_, k, e) in rets if k == "call"}
+    def fail_for(caller):
+        if caller is None: return None
+        if caller.canonical.hash in plan: return "return false;"          # becomes a bool function
+        r = _return_for(caller)
+        if r == "return;" and caller.spelling != ROOT: r = "return /*topstack:fail*/;"
+        return r
+    for c in sites:
+        if c.hash in ret_calls: continue
+        if fail_for(_enclosing_fn(fns, c)) is None: return 0
+    edits = []
+    for h, (f, local, rets) in plan.items():
+        et = _vec_elem(f.result_type).spelling
+        out = "topstack_out"
+        # the result type and the new parameter, here and on any declaration ahead
+        for d, _ in _walk(tu.cursor):
+            if d.kind == K.FUNCTION_DECL and d.spelling == f.spelling and _mine(d, path):
+                toks = list(d.get_tokens())
+                nm = next(t for t in toks if t.spelling == f.spelling)
+                edits.append((d.extent.start.offset, nm.extent.start.offset, "bool "))
+                rp = next(t for t in toks if t.spelling == ")" and t.extent.start.offset > nm.extent.start.offset)
+                has = bool(list(d.get_arguments()))
+                edits.append((rp.extent.start.offset, rp.extent.start.offset,
+                              (", " if has else "") + f"std::vector<{et}>& {out}"))
+        for x, k, e in rets:
+            if k == "local":
+                edits.append((x.extent.start.offset, _semi_end(src, x.extent.end.offset), "return true;"))
+            else:
+                # `return g(a);` -> `if (!g(a, out)) return false; return true;` (the form of a bool helper)
+                p = e.extent.end.offset - 1
+                call = src[e.extent.start.offset:p].decode() + (", " if list(e.get_arguments()) else "") + out + ")"
+                ind = _indent_at(src, x.extent.start.offset)
+                edits.append((x.extent.start.offset, _semi_end(src, x.extent.end.offset),
+                              f"if (!{call}) return false;\n{ind}return true;"))
+        if local is not None:
+            ds = parent.get(local.hash)
+            edits.append((ds.extent.start.offset, _semi_end(src, ds.extent.end.offset), ""))
+            for x, _ in _walk(f):
+                if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.hash == local.hash:
+                    if any(x.hash == e.hash for _, kk, e in rets if kk == "local"): continue
+                    edits.append((x.extent.start.offset, x.extent.end.offset, out))
+    for c in sites:
+        if c.hash in ret_calls: continue
+        fail = fail_for(_enclosing_fn(fns, c))
+        et = _vec_elem(c.type).spelling
+        st, blk = _enclosing_stmt(c, parent)
+        if st is None: return 0
+        ind = _indent_at(src, st.extent.start.offset)
+        p = c.extent.end.offset - 1
+        sep = ", " if list(c.get_arguments()) else ""
+        # `std::vector<T> x = f(a);`
+        def unwrap(k):
+            k = _strip(k)
+            while k.kind == K.CALL_EXPR and k.referenced is not None and k.referenced.kind == K.CONSTRUCTOR and len(_kids(k)) == 1:
+                k = _strip(_kids(k)[0])
+            return k
+        if st.kind == K.DECL_STMT and len(_kids(st)) == 1 and _kids(st)[0].kind == K.VAR_DECL and \
+                [k for k in _kids(_kids(st)[0]) if unwrap(k).hash == c.hash]:
+            v = _kids(st)[0]
+            edits.append((st.extent.start.offset, _semi_end(src, st.extent.end.offset),
+                          f"std::vector<{et}> {v.spelling};\n{ind}if (!{src[c.extent.start.offset:p].decode()}{sep}{v.spelling})) {fail}"))
+            continue
+        t = _tmp("v")
+        edits.append((st.extent.start.offset, st.extent.start.offset,
+                      f"std::vector<{et}> {t};\n{ind}if (!{src[c.extent.start.offset:p].decode()}{sep}{t})) {fail}\n{ind}"))
+        edits.append((c.extent.start.offset, c.extent.end.offset, t))
+    edits = sorted(set(edits))
+    for a, b in zip(edits, edits[1:]):
+        if a[1] > b[0] and not (a[0] == a[1] == b[0]): return 0          # overlapping: leave the file
+    _apply(path, src, edits)
+    return len(plan)
+
+
+PASSES.insert(PASSES.index(("vector_bufs", vector_bufs)), ("vec_returns", vec_returns))
+
+
+# ---------------------------------------------------------------- single_return
+def single_return(path, flags):
+    """A value function (a number or pointer result) shaped `if (c) return a; ...; return b;`, with
+    no other return, becomes `R r = 0; if (c) { r = a; } else { ...; r = b; } return r;`: one
+    return at the end, so inline_value can copy it into a caller that calls it once."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes()
+    for f in _fns(tu, path):
+        if f.spelling in ("main", ROOT): continue
+        rt = f.result_type.get_canonical()
+        if rt.kind not in _SCALARS + (cl.TypeKind.POINTER,): continue
+        body = _body(f)
+        if body is None: continue
+        st = _kids(body)
+        if len(st) < 3 or st[0].kind != K.IF_STMT or len(_kids(st[0])) != 2 or st[-1].kind != K.RETURN_STMT: continue
+        then = _kids(st[0])[1]
+        seq = _kids(then) if then.kind == K.COMPOUND_STMT else [then]
+        if len(seq) != 1 or seq[0].kind != K.RETURN_STMT or not _kids(seq[0]): continue
+        if any(x.kind == K.RETURN_STMT for s_ in st[1:-1] for x, _ in _walk(s_)): continue
+        if any(x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.canonical.hash == f.canonical.hash
+               for x, _ in _walk(body)): continue
+        ind = _indent_at(src, st[0].extent.start.offset)
+        zero = "nullptr" if rt.kind == cl.TypeKind.POINTER else ("false" if rt.kind == cl.TypeKind.BOOL else "0")
+        rty = f.result_type.spelling
+        cond = _txt(src, _kids(st[0])[0])
+        a = _txt(src, _kids(seq[0])[0])
+        b = _txt(src, _kids(st[-1])[0])
+        r0 = st[1].extent.start.offset
+        ls = src.rfind(b"\n", 0, r0) + 1
+        mid_end = src.rfind(b"\n", 0, st[-1].extent.start.offset)
+        mid = src[ls:mid_end].decode() if mid_end > ls else ""
+        mid = "\n".join(("    " + l if l.strip() else l) for l in mid.splitlines())
+        new = (f"{rty} topstack_ret = {zero};\n{ind}if ({cond}) {{\n{ind}    topstack_ret = {a};\n{ind}}} else {{\n"
+               f"{mid}\n{ind}    topstack_ret = {b};\n{ind}}}\n{ind}return topstack_ret;")
+        _apply(path, src, [(st[0].extent.start.offset, _semi_end(src, st[-1].extent.end.offset), new)])
+        return 1 + single_return(path, flags)
+    return 0
+
+
+# ---------------------------------------------------------------- ptr_arrays
+def ptr_arrays(path, flags):
+    """`T** a = new T*[n];` (an array of node pointers, T a struct of the file) in a void or bool
+    function, used as `a[i]` and freed with `delete[] a;`, becomes a GrowBuf of
+    `topstack_T_ref { T* p = nullptr; }` filled with n null pointers (`a[i]` -> `a[i].p`); the
+    delete goes, as the GrowBuf frees itself."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes()
+    for f in _fns(tu, path):
+        ret = _return_for(f)
+        if ret is None: continue
+        if ret == "return;" and f.spelling != ROOT: ret = "return /*topstack:fail*/;"
+        for v, par in _walk(f):
+            if v.kind != K.VAR_DECL or par is None or par.kind != K.DECL_STMT or len(_kids(par)) != 1: continue
+            t = v.type.get_canonical()
+            if t.kind != cl.TypeKind.POINTER or t.get_pointee().kind != cl.TypeKind.POINTER: continue
+            rec = t.get_pointee().get_pointee().get_canonical().get_declaration()
+            if rec is None or not _mine(rec, path): continue
+            m = re.fullmatch(r".*=\s*new\s+[\w:]+\s*\*\s*\[(.+)\]\s*", _txt(src, v), re.S)
+            if not m: continue
+            n = m.group(1).strip()
+            edits = []; ok = True
+            for x, p in _walk(f):
+                if x.kind != K.DECL_REF_EXPR or x.referenced is None or x.referenced.hash != v.hash: continue
+                p1 = p
+                while p1 is not None and p1.kind == K.UNEXPOSED_EXPR:
+                    p1 = next((q for q, pp in _walk(f) if any(k.hash == p1.hash for k in _kids(q))), None)
+                if p1 is not None and p1.kind == K.ARRAY_SUBSCRIPT_EXPR:
+                    edits.append((p1.extent.end.offset, p1.extent.end.offset, ".p")); continue
+                if p1 is not None and p1.kind == K.CXX_DELETE_EXPR:
+                    edits.append((p1.extent.start.offset, _semi_end(src, p1.extent.end.offset), "")); continue
+                ok = False; break
+            if not ok: continue
+            wrap = f"topstack_{rec.spelling}_ref"
+            ind = _indent_at(src, par.extent.start.offset)
+            k = _tmp("i")
+            edits.append((par.extent.start.offset, _semi_end(src, par.extent.end.offset),
+                          f"topstack::GrowBuf<{wrap}> {v.spelling};\n{ind}for (int {k} = 0; {k} < {n}; {k}++) {{\n"
+                          f"{ind}    if (!{v.spelling}.push({wrap}{{nullptr}})) {ret}\n{ind}}}"))
+            if f"struct {wrap}".encode() not in src:
+                rd = rec.get_definition() or rec
+                e = _semi_end(src, rd.extent.end.offset)
+                edits.append((e, e, f"\nstruct {wrap} {{\n    {rec.spelling}* p = nullptr;\n}};"))
+            if b"topstack/grow_buf.hpp" not in src: edits.append((0, 0, "#include <topstack/grow_buf.hpp>\n"))
+            _apply(path, src, edits)
+            return 1 + ptr_arrays(path, flags)
+    return 0
+
+
+PASSES.insert(PASSES.index(("inline_value", inline_value)), ("single_return", single_return))
+PASSES.insert(PASSES.index(("ptr_bufs", ptr_bufs)) + 1, ("ptr_arrays", ptr_arrays))
+
+
+# ---------------------------------------------------------------- null_casts
+def null_casts(path, flags):
+    """`(T*)NULL`, `(T*)0` and `static_cast<T*>(NULL)` become `nullptr` where the pointer type
+    comes from the context anyway (an argument, an assignment, a declared pointer)."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for c, par in _walk(tu.cursor):
+        if c.kind not in (K.CSTYLE_CAST_EXPR, K.CXX_STATIC_CAST_EXPR) or not _mine(c, path): continue
+        if c.type.get_canonical().kind != cl.TypeKind.POINTER: continue
+        inner = _strip(_kids(c)[-1]) if _kids(c) else None
+        if inner is None: continue
+        it = _txt(src, inner).strip()
+        if it not in ("NULL", "0", "nullptr") and inner.kind not in (K.GNU_NULL_EXPR, K.CXX_NULL_PTR_LITERAL_EXPR): continue
+        if par is not None and par.kind == K.VAR_DECL and "auto" in [t.spelling for t in par.get_tokens()][:2]: continue
+        edits.append((c.extent.start.offset, c.extent.end.offset, "nullptr"))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+# ---------------------------------------------------------------- lib_calls
+_LIBCALLS = {"random", "rand", "abs", "getchar", "atoi"}        # results that fit an int
+
+
+def lib_calls(path, flags):
+    """A call of a C library function (`random()`, `rand()`, `abs(x)`, `atoi(s)`) inside an if's
+    test or a statement becomes a local set right before it (`long r = random();`), a statement of
+    ordinary code of its own. Not from the right of &&, || or ?:, and not out of a loop's test."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for blk, stmts in _stmt_lists(tu, path):
+        for st in stmts:
+            if st.kind in (K.IF_STMT, K.SWITCH_STMT):
+                scan = _kids(st)[0]
+            elif st.kind in (K.WHILE_STMT, K.FOR_STMT, K.CXX_FOR_RANGE_STMT, K.COMPOUND_STMT, K.DO_STMT):
+                continue
+            else:
+                scan = st
+                if _has_block(st): continue
+            parent = {}
+            for x, p in _walk(scan): parent[x.hash] = p
+            hits = []
+            for x, _ in _walk(scan):
+                if x.kind != K.CALL_EXPR or x.spelling not in _LIBCALLS or x.referenced is None or _mine(x.referenced, path): continue
+                if x.type.get_canonical().kind not in _SCALARS: continue
+                p = parent.get(x.hash)
+                while p is not None and p.kind == K.UNEXPOSED_EXPR: p = parent.get(p.hash)
+                if p is not None and p.kind == K.VAR_DECL and p.hash == (_kids(st)[0].hash if st.kind == K.DECL_STMT and len(_kids(st)) == 1 else None):
+                    continue                                     # already `T x = random();`
+                if _conditional_part(x, scan, parent): continue
+                if any(h.extent.start.offset <= x.extent.start.offset < h.extent.end.offset for h in hits): continue
+                hits.append(x)
+            if not hits: continue
+            ind = _indent_at(src, st.extent.start.offset)
+            pre = []
+            for h in sorted(hits, key=lambda h: h.extent.start.offset):
+                n = _tmp("l")
+                # the local is the checked code's; the library call that sets it is ordinary code
+                pre.append(f"int {n} = 0;\n{ind}{n} = static_cast<int>({_txt(src, h)});")
+                edits.append((h.extent.start.offset, h.extent.end.offset, n))
+            edits.append((st.extent.start.offset, st.extent.start.offset, ("\n" + ind).join(pre) + "\n" + ind))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+# ---------------------------------------------------------------- for_and / post_inc
+def for_and(path, flags):
+    """`for (init; A && B; inc) body` becomes `for (init; A; inc) { if (!(B)) break; body }`: the
+    same tests in the same order each time round (a continue still runs inc, then A, then B)."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for c, par in _walk(tu.cursor):
+        if c.kind != K.FOR_STMT or not _mine(c, path): continue
+        ks = _kids(c)
+        if len(ks) != 4 or ks[3].kind != K.COMPOUND_STMT: continue
+        cond = _strip(ks[1])
+        if cond.kind != K.BINARY_OPERATOR: continue
+        ck = _kids(cond)
+        op = [t.spelling for t in cond.get_tokens()][len(list(ck[0].get_tokens())):][:1]
+        if op != ["&&"]: continue
+        if any(e[0] <= c.extent.start.offset < e[1] for e in edits): continue
+        a, b = _txt(src, ck[0]), _txt(src, ck[1])
+        edits.append((cond.extent.start.offset, cond.extent.end.offset, a))
+        o = ks[3].extent.start.offset + 1
+        edits.append((o, o, f" if (!({b})) break;"))
+    if edits: _apply(path, src, edits)
+    return len(edits) // 2
+
+
+def post_inc(path, flags):
+    """`x = a[i++]...;` (an index counted up inside a statement) becomes `x = a[i]...; i = i + 1;`
+    when i is used nowhere else in that statement."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for blk, stmts in _stmt_lists(tu, path):
+        for st in stmts:
+            if st.kind in (K.IF_STMT, K.WHILE_STMT, K.FOR_STMT, K.CXX_FOR_RANGE_STMT, K.COMPOUND_STMT, K.DO_STMT, K.SWITCH_STMT, K.RETURN_STMT):
+                continue
+            if _has_block(st): continue
+            incs = [x for x, _ in _walk(st) if x.kind == K.UNARY_OPERATOR and
+                    [t.spelling for t in x.get_tokens()][-1:] == ["++"] and _strip(_kids(x)[0]).kind == K.DECL_REF_EXPR]
+            if len(incs) != 1 or _strip(st).hash == incs[0].hash: continue
+            u = incs[0]; v = _strip(_kids(u)[0])
+            if sum(1 for x, _ in _walk(st) if x.kind == K.DECL_REF_EXPR and x.referenced is not None and v.referenced is not None
+                   and x.referenced.hash == v.referenced.hash) != 1: continue
+            ind = _indent_at(src, st.extent.start.offset)
+            e = _semi_end(src, st.extent.end.offset)
+            edits.append((u.extent.start.offset, u.extent.end.offset, v.spelling))
+            edits.append((e, e, f"\n{ind}{v.spelling} = {v.spelling} + 1;"))
+    if edits: _apply(path, src, edits)
+    return len(edits) // 2
+
+
+PASSES.insert(PASSES.index(("brace_ifs", brace_ifs)) + 1, ("null_casts", null_casts))
+PASSES.insert(PASSES.index(("null_casts", null_casts)) + 1, ("for_and", for_and))
+PASSES.insert(PASSES.index(("call_args", call_args)), ("lib_calls", lib_calls))
+PASSES.insert(PASSES.index(("lib_calls", lib_calls)) + 1, ("post_inc", post_inc))
+
+
+# ---------------------------------------------------------------- ref_access
+def ref_access(path, flags):
+    """`a[i].p` of a GrowBuf of node-pointer holders (as ptr_bufs and ptr_arrays leave them),
+    with i a name or a number, is read through a pointer local tested in range:
+    `T* t = nullptr; if (i >= 0 && i < a.size()) { t = a[i].p; }`, and `a[i].p = x;` becomes
+    `if (i >= 0 && i < a.size()) { a[i].p = x; }`. In a program whose behaviour is defined i is
+    always in range, so nothing changes; the checker sees the test it needs."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    pat = re.compile(r"(\w+)\s*\[\s*(\w+)\s*\]\s*\.\s*p\b")
+    for blk, stmts in _stmt_lists(tu, path):
+        for st in stmts:
+            if st.kind in (K.WHILE_STMT, K.FOR_STMT, K.CXX_FOR_RANGE_STMT, K.COMPOUND_STMT, K.DO_STMT, K.SWITCH_STMT): continue
+            if st.kind == K.IF_STMT:
+                head = _kids(st)[0]; h0, h1 = head.extent.start.offset, head.extent.end.offset
+            else:
+                if _has_block(st): continue
+                h0, h1 = st.extent.start.offset, _semi_end(src, st.extent.end.offset)
+            text = src[h0:h1].decode()
+            hits = [m for m in pat.finditer(text) if f"topstack::GrowBuf<topstack_" in "".join(
+                d for d in [_decl_type_text(tu, path, m.group(1), st)] if d)]
+            if not hits: continue
+            ind = _indent_at(src, st.extent.start.offset)
+            stx = text.strip()
+            # a write `a[i].p = x;` as the whole statement
+            mw = re.fullmatch(r"(\w+)\s*\[\s*(\w+)\s*\]\s*\.\s*p\s*=\s*(.+);", stx, re.S) if st.kind != K.IF_STMT else None
+            if mw and not pat.search(mw.group(3)) and len(hits) == 1:
+                a, i = mw.group(1), mw.group(2)
+                if f"if ({i} >= 0 && {i} < {a}.size())" in src[max(0, h0 - 80):h0].decode(errors="replace"): continue
+                edits.append((h0, h1, f"if ({i} >= 0 && {i} < {a}.size()) {{ {stx} }}"))
+                continue
+            pre = []; new = text; seen = {}
+            for m in hits:
+                key = (m.group(1), m.group(2))
+                if key not in seen:
+                    t = _tmp("q")
+                    ty = _ref_target(src, m.group(1), tu, path, st)
+                    if ty is None: pre = None; break
+                    seen[key] = t
+                    pre.append(f"{ty}* {t} = nullptr;\n{ind}if ({m.group(2)} >= 0 && {m.group(2)} < {m.group(1)}.size()) {{ {t} = {m.group(0)}; }}")
+            if pre is None: continue
+            new = pat.sub(lambda m: seen[(m.group(1), m.group(2))], text)
+            edits.append((h0, h1, new))
+            edits.append((st.extent.start.offset, st.extent.start.offset, ("\n" + ind).join(pre) + "\n" + ind))
+    if edits:
+        edits = sorted(set(edits))
+        for x, y in zip(edits, edits[1:]):
+            if x[1] > y[0] and not (x[0] == x[1] == y[0]): return 0
+        _apply(path, src, edits)
+    return len(edits)
+
+
+def _decl_type_text(tu, path, name, near):
+    """The written type of the variable `name` declared in the function holding `near`."""
+    for f, _ in _walk(tu.cursor):
+        if f.kind in (K.FUNCTION_DECL, K.CXX_METHOD) and f.is_definition() and _mine(f, path) and \
+                f.extent.start.offset <= near.extent.start.offset < f.extent.end.offset:
+            for v, _ in _walk(f):
+                if v.kind in (K.VAR_DECL, K.PARM_DECL) and v.spelling == name:
+                    return v.type.spelling
+    return None
+
+
+def _ref_target(src, name, tu, path, near):
+    t = _decl_type_text(tu, path, name, near)
+    m = re.search(r"topstack_(\w+)_ref", t or "")
+    return m.group(1) if m else None
+
+
+PASSES.insert(PASSES.index(("ptr_arrays", ptr_arrays)) + 1, ("ref_access", ref_access))
+
+# post_inc early, so the passes that read `a[i]` see a plain index
+PASSES = [p for p in PASSES if p[0] != "post_inc"]
+PASSES.insert(PASSES.index(("for_and", for_and)) + 1, ("post_inc", post_inc))
+
+
+# ---------------------------------------------------------------- comment_splices
+def comment_splices(path, flags):
+    """A backslash at the end of a line inside a comment (ASCII-art trees: `/   \\`) is a line
+    splice, which the verifier refuses anywhere in the file. In a /* */ comment it becomes `\\.`;
+    in a // comment, whose splice carries the comment onto the next line, that line gets its own
+    `//` instead. The program's code is unchanged."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for t in tu.get_tokens(extent=tu.cursor.extent):
+        if t.kind != cl.TokenKind.COMMENT or t.location.file is None or Path(t.location.file.name).resolve() != path.resolve():
+            continue
+        a, b = t.extent.start.offset, t.extent.end.offset
+        txt = src[a:b]
+        if txt.startswith(b"/*"):
+            new = re.sub(rb"\\([ \t]*)\n", rb"\\.\1\n", txt)
+        else:
+            new = re.sub(rb"\\[ \t]*\n", b"\n// ", txt)
+        if new != txt: edits.append((a, b, new.decode("latin-1").encode("latin-1").decode("utf-8", "replace")))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+PASSES.insert(PASSES.index(("doc_comments", doc_comments)), ("comment_splices", comment_splices))
+
+
+# ---------------------------------------------------------------- string_bufs
+def _is_str(t):
+    """Is t std::string (or a reference to one)?"""
+    t = t.get_pointee() if t.kind == cl.TypeKind.LVALUEREFERENCE else t
+    s = re.sub(r"^const ", "", t.get_canonical().spelling)
+    return bool(re.match(r"std::(__cxx11::)?basic_string<char[,>]", s))
+
+
+def _char_lits(tok):
+    """The characters of a plain string literal token as C char literals, else None."""
+    if not (tok.startswith('"') and tok.endswith('"')) or len(tok) < 2: return None
+    body, out, i = tok[1:-1], [], 0
+    while i < len(body):
+        ch = body[i]
+        if ch == "\\":
+            if i + 1 >= len(body) or body[i + 1] not in "ntr0\\\"'": return None
+            e = body[i + 1]
+            out.append("'\"'" if e == '"' else f"'\\{e}'"); i += 2; continue
+        if ch == "'": out.append("'\\''")
+        elif 32 <= ord(ch) < 127: out.append(f"'{ch}'")
+        else: return None
+        i += 1
+    return out
+
+
+def _str_arg(a):
+    """An argument with its conversions to std::string taken off: a literal or a variable."""
+    a = _strip(a)
+    while a.kind in (K.CALL_EXPR, K.UNEXPOSED_EXPR) and (a.spelling in ("basic_string", "") or a.kind == K.UNEXPOSED_EXPR) and _kids(a):
+        a = _strip(_kids(a)[0])
+    return a
+
+
+def _chain_head(stmt):
+    toks = [t.spelling for t in stmt.get_tokens()][:3]
+    for h in (["std", "::", "cout"], ["std", "::", "cerr"]):
+        if toks[:3] == h: return "".join(h)
+    if toks[:1] in (["cout"], ["cerr"]): return toks[0]
+    return None
+
+
+def string_bufs(path, flags):
+    """`std::string` locals and parameters used as a sequence of chars become
+    `topstack::GrowBuf<char>`. A local starts empty or from a string literal (pushed a char at a
+    time); the uses kept are s[i], s.size(), s.length() (as size), s.empty() (as size() == 0),
+    s.push_back(c) and s += c or s += "lit" (pushes, stopping where std::string would have
+    thrown on running out of memory), s.pop_back() (a truncate), s.clear(), a range for, and
+    printing with cout (a loop over the chars). A parameter (by value, by reference or by const
+    reference) changes when every caller passes such a string or a literal; a literal is built
+    into a buffer of its own just before the statement that passes it. A by-value parameter
+    changes only when the function does not change it (a reference would then change the
+    caller's)."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes()
+    fns = _fns(tu, path)
+    parents = {}
+    for f in fns:
+        for x, par in _walk(f):
+            for k in _kids(x): parents[k.hash] = x
+    def up(c):
+        p = parents.get(c.hash)
+        while p is not None and p.kind == K.UNEXPOSED_EXPR: p = parents.get(p.hash)
+        return p
+    cands = {}
+    for f in fns:
+        can = _return_for(f) is not None
+        for x, par in _walk(f):
+            if x.kind == K.VAR_DECL and _is_str(x.type) and x.type.kind != cl.TypeKind.LVALUEREFERENCE and can:
+                lit = [y for y, _ in _walk(x) if y.kind == K.STRING_LITERAL]
+                other = [y for y, _ in _walk(x) if y.kind in (K.DECL_REF_EXPR, K.CALL_EXPR) and y.spelling not in ("basic_string", "")]
+                if len(lit) > 1 or (lit and _char_lits(_txt(src, lit[0])) is None): continue
+                if any(y.kind == K.DECL_REF_EXPR for y, _ in _walk(x)): continue
+                cands[x.hash] = (x, f, lit[0] if lit else None)
+            elif x.kind == K.PARM_DECL and _is_str(x.type):
+                cands[x.hash] = (x, f, None)
+    if not cands: return 0
+    calls = {}
+    for f in fns:
+        for x, par in _walk(f):
+            if x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.kind in (K.FUNCTION_DECL, K.CXX_METHOD):
+                calls.setdefault((x.referenced.get_definition() or x.referenced).hash, []).append((x, f))
+    def char_typed(e):
+        return _strip(e).type.get_canonical().kind in (cl.TypeKind.CHAR_S, cl.TypeKind.SCHAR, cl.TypeKind.UCHAR)
+    uses, modified, passed = {}, set(), {}
+    changed = True
+    while changed:
+        changed = False
+        for h, (d, f, _) in list(cands.items()):
+            can = _return_for(f) is not None
+            ok, us = True, []
+            for x, par in _walk(f):
+                if x.kind != K.DECL_REF_EXPR or x.referenced is None or x.referenced.hash != h: continue
+                p1 = up(x)
+                while p1 is not None and p1.kind == K.CALL_EXPR and p1.spelling == "basic_string": p1 = up(p1)   # a copy
+                p2 = up(p1) if p1 is not None else None
+                stmt_ok = lambda c: c is not None and parents.get(c.hash) is not None and parents[c.hash].kind == K.COMPOUND_STMT
+                if p1 is None: ok = False; break
+                if p1.kind == K.CALL_EXPR and p1.spelling == "operator[]":
+                    w = p2 is not None and (p2.kind == K.COMPOUND_ASSIGNMENT_OPERATOR or
+                                             p2.kind == K.BINARY_OPERATOR and _kids(p2) and _strip(_kids(p2)[0]).hash == p1.hash
+                                             and "=" in [t.spelling for t in p2.get_tokens()][len(list(p1.get_tokens())):][:1] or
+                                             p2.kind == K.UNARY_OPERATOR)
+                    if w: modified.add(h)
+                    us.append(("index", x, p1)); continue
+                if p1.kind == K.MEMBER_REF_EXPR and p1.spelling in ("size", "length", "empty") and p2 is not None and p2.kind == K.CALL_EXPR:
+                    us.append((p1.spelling, x, p2)); continue
+                if p1.kind == K.MEMBER_REF_EXPR and p1.spelling in ("push_back", "pop_back", "clear") and p2 is not None \
+                        and p2.kind == K.CALL_EXPR and stmt_ok(p2) and (can or p1.spelling != "push_back"):
+                    if p1.spelling == "push_back" and not char_typed(list(p2.get_arguments())[0]): ok = False; break
+                    modified.add(h); us.append((p1.spelling, x, p2)); continue
+                if p1.kind == K.CALL_EXPR and p1.spelling == "operator+=" and can and stmt_ok(p1):
+                    a = list(p1.get_arguments())
+                    if len(a) == 2 and _strip(a[0]).hash == x.hash:
+                        r = _strip(a[1])
+                        if char_typed(r) or (r.kind == K.STRING_LITERAL and _char_lits(_txt(src, r)) is not None):
+                            modified.add(h); us.append(("append", x, p1)); continue
+                    ok = False; break
+                if p1.kind == K.CXX_FOR_RANGE_STMT:
+                    us.append(("range", x, p1)); continue
+                if p1.kind == K.CALL_EXPR and p1.spelling == "operator<<":
+                    st = p1
+                    while parents.get(st.hash) is not None and parents[st.hash].kind in (K.CALL_EXPR, K.UNEXPOSED_EXPR) \
+                            and parents[st.hash].spelling in ("operator<<", ""):
+                        st = parents[st.hash]
+                    hd, ops = _chain_operands(st)
+                    if hd and _chain_head(st) and any(_strip(o).hash == x.hash for o in ops) and stmt_ok(st):
+                        us.append(("print", x, st)); continue
+                    ok = False; break
+                if p1.kind == K.CALL_EXPR and p1.referenced is not None and p1.referenced.kind in (K.FUNCTION_DECL, K.CXX_METHOD):
+                    args = [_str_arg(a).hash for a in p1.get_arguments()]
+                    tgt = p1.referenced.get_definition() or p1.referenced
+                    ps = [k for k in _kids(tgt) if k.kind == K.PARM_DECL]
+                    if x.hash in args and args.index(x.hash) < len(ps) and ps[args.index(x.hash)].hash in cands:
+                        passed.setdefault(h, set()).add(ps[args.index(x.hash)].hash); continue
+                ok = False; break
+            if ok and d.kind == K.PARM_DECL:
+                if d.type.kind != cl.TypeKind.LVALUEREFERENCE and h in modified: ok = False
+                cs = calls.get(f.hash, [])
+                if not cs: ok = False
+                ps = [k for k in _kids(f) if k.kind == K.PARM_DECL]
+                i = next(i for i, q in enumerate(ps) if q.hash == h)
+                for c, cf in cs:
+                    a = list(c.get_arguments())
+                    if i >= len(a): ok = False; break
+                    a = _str_arg(a[i])
+                    if a.kind == K.DECL_REF_EXPR and a.referenced is not None and a.referenced.hash in cands: continue
+                    if a.kind == K.STRING_LITERAL and _char_lits(_txt(src, a)) is not None and _return_for(cf) is not None \
+                            and _enclosing_stmt(c, parents)[0] is not None:
+                        continue
+                    ok = False; break
+            if ok:
+                for q in passed.get(h, ()):
+                    if q not in cands: ok = False
+            if not ok:
+                del cands[h]; changed = True
+            else:
+                uses[h] = us
+    if not cands: return 0
+    edits, n = [], [0]
+    def ret_of(f):
+        r = _return_for(f)
+        return "return /*topstack:fail*/;" if r == "return;" and f.spelling != ROOT else r
+    def pushes(name, chars, ret):
+        return " ".join(f"if (!{name}.push({c})) {ret}" for c in chars)
+    built = set()
+    for h, (d, f, lit) in cands.items():
+        ref = "&" if d.kind == K.PARM_DECL else ""
+        if d.kind == K.PARM_DECL:
+            edits.append((d.extent.start.offset, d.location.offset, f"topstack::GrowBuf<char>{ref} "))
+            i = [q.hash for q in f.get_arguments()].index(d.hash)
+            for pd, _ in _walk(tu.cursor):
+                if pd.kind in (K.FUNCTION_DECL, K.CXX_METHOD) and not pd.is_definition() and pd.spelling == f.spelling and _mine(pd, path):
+                    pps = list(pd.get_arguments())
+                    if i < len(pps):
+                        q = pps[i]
+                        edits.append((q.extent.start.offset, q.location.offset if q.spelling else q.extent.end.offset,
+                                      "topstack::GrowBuf<char>& "))
+            # literals passed to it: a buffer of their own, just before the statement
+            for c, cf in calls.get(f.hash, []):
+                a = _str_arg(list(c.get_arguments())[i])
+                if a.kind != K.STRING_LITERAL or a.hash in built: continue
+                built.add(a.hash)
+                st, _ = _enclosing_stmt(c, parents)
+                nm = f"topstack_s{n[0]}"; n[0] += 1
+                ind = _indent_at(src, st.extent.start.offset)
+                edits.append((st.extent.start.offset, st.extent.start.offset,
+                              f"topstack::GrowBuf<char> {nm};\n{ind}{pushes(nm, _char_lits(_txt(src, a)), ret_of(cf))}\n{ind}"))
+                arg = list(c.get_arguments())[i]
+                edits.append((arg.extent.start.offset, arg.extent.end.offset, nm))
+        else:
+            end = _semi_end(src, d.extent.end.offset)
+            ind = _indent_at(src, d.extent.start.offset)
+            stmt = parents.get(d.hash)
+            s0 = stmt.extent.start.offset if stmt is not None and stmt.kind == K.DECL_STMT else d.extent.start.offset
+            tail = f"\n{ind}{pushes(d.spelling, _char_lits(_txt(src, lit)), ret_of(f))}" if lit is not None and _char_lits(_txt(src, lit)) else ""
+            edits.append((s0, end, f"topstack::GrowBuf<char> {d.spelling};{tail}"))
+        ret = ret_of(f)
+        for kind, x, p in uses.get(h, []):
+            nm = x.spelling
+            if kind == "length":
+                mr = up(x)
+                edits.append((mr.location.offset, mr.location.offset + len("length"), "size"))
+            elif kind == "empty":
+                edits.append((p.extent.start.offset, p.extent.end.offset, f"({nm}.size() == 0)"))
+            elif kind == "push_back":
+                arg = list(p.get_arguments())[0]
+                edits.append((p.extent.start.offset, _semi_end(src, p.extent.end.offset), f"if (!{nm}.push({_txt(src, arg)})) {ret}"))
+            elif kind == "pop_back":
+                edits.append((p.extent.start.offset, _semi_end(src, p.extent.end.offset), f"{nm}.truncate({nm}.size() - 1);"))
+            elif kind == "append":
+                r = _strip(list(p.get_arguments())[1])
+                chars = _char_lits(_txt(src, r)) if r.kind == K.STRING_LITERAL else [_txt(src, r)]
+                edits.append((p.extent.start.offset, _semi_end(src, p.extent.end.offset), pushes(nm, chars, ret)))
+            elif kind == "print":
+                hd, ops = _chain_operands(p)
+                head = _chain_head(p); ind = _indent_at(src, p.extent.start.offset)
+                parts, seg = [], []
+                for o in ops:
+                    so = _strip(o)
+                    if so.kind == K.DECL_REF_EXPR and so.referenced is not None and so.referenced.hash in cands:
+                        if seg: parts.append(f"{head} << {' << '.join(seg)};"); seg = []
+                        k = n[0]; n[0] += 1
+                        parts.append(f"int topstack_n{k} = static_cast<int>({so.spelling}.size());\n{ind}"
+                                     f"for (int topstack_k{k} = 0; topstack_k{k} < topstack_n{k}; ++topstack_k{k}) {{\n{ind}    "
+                                     f"if (topstack_k{k} >= 0 && topstack_k{k} < {so.spelling}.size()) {{\n{ind}        "
+                                     f"char topstack_c{k} = {so.spelling}[topstack_k{k}];\n{ind}        {head} << topstack_c{k};\n{ind}    }}\n{ind}}}")
+                    else:
+                        seg.append(_txt(src, o))
+                if seg: parts.append(f"{head} << {' << '.join(seg)};")
+                if p.hash not in built:
+                    built.add(p.hash)
+                    edits.append((p.extent.start.offset, _semi_end(src, p.extent.end.offset), f"\n{ind}".join(parts)))
+    if edits:
+        if b"topstack/grow_buf.hpp" not in src: edits.append((0, 0, "#include <topstack/grow_buf.hpp>\n"))
+        # one edit per place (a print with two strings is one edit)
+        seen, uniq = set(), []
+        for e in edits:
+            if e in seen: continue
+            seen.add(e); uniq.append(e)
+        _apply(path, src, uniq)
+    return len(cands)
+
+
+PASSES.insert(PASSES.index(("vector_bufs", vector_bufs)) + 1, ("string_bufs", string_bufs))
+
+
+# ---------------------------------------------------------------- down_loops
+def down_loops(path, flags):
+    """`for (int i = a; i >= b; i--) body` (or `i > b`, `--i`, `i -= 1`; and a loop that counts up
+    with any test but `i < n`, such as `i <= n`) becomes
+    `int i = a; while (i >= b) { body i = i - 1; }` (the counter renamed when the function
+    declares its name elsewhere too): the checked for loop counts up. Not when the
+    body has a `continue` of this loop (it would skip the decrement)."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    fns = _fns(tu, path)
+    for c, par in _walk(tu.cursor):
+        if c.kind != K.FOR_STMT or not _mine(c, path) or par is None or par.kind != K.COMPOUND_STMT: continue
+        if any(e[0] <= c.extent.start.offset < e[1] for e in edits): continue
+        t = _txt(src, c)
+        m = re.match(r"for\s*\(\s*(int\s+(\w+)\s*=[^;{}]*);([^;{}]+);\s*(?:--\s*(\w+)|(\w+)\s*--|(\w+)\s*-=\s*1|\+\+\s*(\w+)|(\w+)\s*\+\+|(\w+)\s*\+=\s*1)\s*\)\s*", t, re.S)
+        if not m: continue
+        v = m.group(2)
+        down = bool(m.group(4) or m.group(5) or m.group(6))
+        if (m.group(4) or m.group(5) or m.group(6) or m.group(7) or m.group(8) or m.group(9)) != v: continue
+        if not re.search(rf"\b{v}\b", m.group(3)): continue
+        if not down and re.match(rf"\s*{v}\s*<(?!=)", m.group(3)): continue      # the checked loop's own form
+        body = _kids(c)[-1]
+        conts = []
+        def find(n):
+            for k in _kids(n):
+                if k.kind in (K.FOR_STMT, K.WHILE_STMT, K.DO_STMT, K.CXX_FOR_RANGE_STMT): continue
+                if k.kind == K.CONTINUE_STMT: conts.append(k)
+                find(k)
+        find(body)
+        if conts or body.kind == K.CONTINUE_STMT: continue
+        # the counter keeps its name unless another declaration in the function has it
+        fn = next((f for f in fns if f.extent.start.offset <= c.extent.start.offset < f.extent.end.offset), None)
+        if fn is None: continue
+        decl = next((k for k in _walk(c) if k[0].kind == K.VAR_DECL and k[0].spelling == v), (None,))[0]
+        if decl is None: continue
+        others = [k for k, _ in _walk(fn) if k.kind == K.VAR_DECL and k.spelling == v and k.hash != decl.hash]
+        nv = f"{v}_loop{len(edits)}" if others else v
+        a0, a1 = c.extent.start.offset, (body.extent.end.offset if body.kind == K.COMPOUND_STMT else _semi_end(src, body.extent.end.offset))
+        ren = sorted([(x.extent.start.offset, x.extent.end.offset) for x, _ in _walk(c)
+                      if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.hash == decl.hash])
+        def seg(lo, hi):
+            out, pos = [], lo
+            for r0, r1 in ren:
+                if lo <= r0 and r1 <= hi:
+                    out.append(src[pos:r0].decode()); out.append(nv); pos = r1
+            out.append(src[pos:hi].decode())
+            return "".join(out)
+        init = src[decl.extent.start.offset:decl.location.offset].decode() + nv + seg(decl.location.offset + len(v), decl.extent.end.offset)
+        cond = _kids(c)[1] if len(_kids(c)) == 4 else None
+        if cond is None: continue
+        ind = _indent_at(src, a0)
+        if body.kind == K.COMPOUND_STMT:
+            inner = seg(body.extent.start.offset + 1, body.extent.end.offset - 1).rstrip()
+        else:
+            inner = f"\n{ind}    " + seg(body.extent.start.offset, a1)
+        edits.append((a0, a1, f"{init};\n{ind}while ({seg(cond.extent.start.offset, cond.extent.end.offset)}) {{"
+                              f"{inner}\n{ind}    {nv} = {nv} {'-' if down else '+'} 1;\n{ind}}}"))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+PASSES.insert(PASSES.index(("for_assign", for_assign)) + 1, ("down_loops", down_loops))
+
+
+# ---------------------------------------------------------------- map_bufs
+def _map_kv(t):
+    """(K, V) spellings of a std::unordered_map<K, V> or std::map<K, V> of scalars (or a
+    reference to one), else None."""
+    t = t.get_pointee() if t.kind == cl.TypeKind.LVALUEREFERENCE else t
+    c = t.get_canonical()
+    s = re.sub(r"^const ", "", c.spelling)
+    if not (s.startswith("std::unordered_map<") or s.startswith("std::map<")) or c.get_num_template_arguments() < 2: return None
+    k, v = c.get_template_argument_type(0), c.get_template_argument_type(1)
+    if not (_scalar(k) and _scalar(v)): return None
+    if k.get_canonical().kind in (cl.TypeKind.FLOAT, cl.TypeKind.DOUBLE): return None   # HashMap hashes key bytes
+    return k.get_canonical().spelling, v.get_canonical().spelling
+
+
+def _simple_key(e):
+    """A key evaluated twice or earlier gives the same value: names, literals, members, arithmetic."""
+    for x, _ in _walk(e):
+        if x.kind in (K.CALL_EXPR, K.COMPOUND_ASSIGNMENT_OPERATOR): return False
+        if x.kind == K.UNARY_OPERATOR and any(t.spelling in ("++", "--") for t in x.get_tokens()): return False
+        if x.kind == K.BINARY_OPERATOR and "=" in [t.spelling for t in x.get_tokens()]: return False
+    return True
+
+
+def map_bufs(path, flags):
+    """`std::unordered_map<K, V>` and `std::map<K, V>` of scalars that are never iterated (so
+    their order cannot show) become `topstack::HashMap<K, V>`, used as the verifier certifies it:
+    - `m[k] = v;` becomes `if (!m.put(k, v)) return ...;` (a new entry can fail to allocate, where
+      the std map would have thrown);
+    - `m[k] += v;`, `m[k]++;` and the like read the value first: `V t = m.get_or(k, V());`;
+    - a read `m[k]` elsewhere in a statement is hoisted before it, keeping the std map's insertion
+      of a missing key: `V t = m.get_or(k, V()); if (!m.put(k, t)) ...` (the key is a plain
+      expression, and the statement calls none of the program's functions);
+    - `m.count(k)` and `m.find(k) != m.end()` (or `==`) become a `bool t = m.contains(k);`
+      before the statement;
+    - `m.erase(k);` becomes `m.remove(k);`, `m.empty()` `(m.size() == 0)`; size() and clear() stay.
+    A `std::unordered_map<K, V>&` parameter changes when every caller passes such a map."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes()
+    fns = _fns(tu, path)
+    mine = {f.hash for f in fns}
+    parents = {}
+    for f in fns:
+        for x, par in _walk(f):
+            for k in _kids(x): parents[k.hash] = x
+    def up(c):
+        p = parents.get(c.hash)
+        while p is not None and p.kind == K.UNEXPOSED_EXPR: p = parents.get(p.hash)
+        return p
+    def is_stmt(c):
+        if c is None: return False
+        p = parents.get(c.hash)
+        while p is not None and p.kind == K.UNEXPOSED_EXPR and p.extent.start.offset == c.extent.start.offset: p = parents.get(p.hash)
+        return p is not None and p.kind == K.COMPOUND_STMT
+    cands = {}
+    for f in fns:
+        can = _return_for(f) is not None
+        for x, par in _walk(f):
+            if x.kind == K.VAR_DECL and _map_kv(x.type) and x.type.kind != cl.TypeKind.LVALUEREFERENCE and can:
+                if any(y.kind in (K.INIT_LIST_EXPR, K.DECL_REF_EXPR) for y, _ in _walk(x)): continue
+                cands[x.hash] = (x, f)
+            elif x.kind == K.PARM_DECL and x.type.kind == cl.TypeKind.LVALUEREFERENCE and _map_kv(x.type):
+                cands[x.hash] = (x, f)
+    if not cands: return 0
+    calls = {}
+    for f in fns:
+        for x, par in _walk(f):
+            if x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.kind in (K.FUNCTION_DECL, K.CXX_METHOD):
+                calls.setdefault((x.referenced.get_definition() or x.referenced).hash, []).append((x, f))
+    def calls_user(stmt):
+        return any(y.kind == K.CALL_EXPR and y.referenced is not None and
+                   (y.referenced.get_definition() or y.referenced).hash in mine for y, _ in _walk(stmt))
+    uses, passed = {}, {}
+    changed = True
+    while changed:
+        changed = False
+        for h, (d, f) in list(cands.items()):
+            can = _return_for(f) is not None
+            ok, us = True, []
+            for x, par in _walk(f):
+                if x.kind != K.DECL_REF_EXPR or x.referenced is None or x.referenced.hash != h: continue
+                p1 = up(x); p2 = up(p1) if p1 is not None else None
+                if p1 is None: ok = False; break
+                if p1.kind == K.CALL_EXPR and p1.spelling == "operator[]":
+                    a = list(p1.get_arguments())
+                    key = _strip(a[-1]) if a else None
+                    if key is None or not can: ok = False; break
+                    toks2 = [t.spelling for t in p2.get_tokens()] if p2 is not None else []
+                    n1 = len(list(p1.get_tokens()))
+                    lhs = p2 is not None and _kids(p2) and _strip(_kids(p2)[0]).hash == p1.hash
+                    if p2 is not None and p2.kind == K.BINARY_OPERATOR and lhs and toks2[n1:n1 + 1] == ["="] and is_stmt(p2):
+                        us.append(("set", p1, key, p2)); continue
+                    if p2 is not None and p2.kind == K.COMPOUND_ASSIGNMENT_OPERATOR and lhs and is_stmt(p2) and _simple_key(key):
+                        us.append(("upd", p1, key, p2, toks2[n1][:-1])); continue
+                    if p2 is not None and p2.kind == K.UNARY_OPERATOR and is_stmt(p2) and _simple_key(key) \
+                            and any(t in ("++", "--") for t in toks2):
+                        us.append(("upd", p1, key, p2, "+" if "++" in toks2 else "-")); continue
+                    st, _ = _enclosing_stmt(p1, parents)
+                    if st is not None and _simple_key(key) and not calls_user(st) and not (
+                            p2 is not None and p2.kind in (K.COMPOUND_ASSIGNMENT_OPERATOR, K.UNARY_OPERATOR)) \
+                            and not (p2 is not None and p2.kind == K.BINARY_OPERATOR and lhs and toks2[n1:n1 + 1] == ["="]):
+                        us.append(("read", p1, key, st)); continue
+                    ok = False; break
+                if p1.kind == K.MEMBER_REF_EXPR and p2 is not None and p2.kind == K.CALL_EXPR:
+                    m, a = p1.spelling, list(p2.get_arguments())
+                    if m in ("size", "clear"): continue
+                    if m == "empty": us.append(("empty", p2, _enclosing_stmt(p2, parents)[0])); continue
+                    if m == "erase" and len(a) == 1 and is_stmt(p2) and _map_kv(d.type) \
+                            and _strip(a[0]).type.get_canonical().kind != cl.TypeKind.RECORD:
+                        us.append(("erase", p2, _strip(a[0]))); continue
+                    if m == "count" and len(a) == 1:
+                        st, _ = _enclosing_stmt(p2, parents)
+                        if st is not None and _simple_key(_strip(a[0])) and not calls_user(st):
+                            us.append(("count", p2, _strip(a[0]), st)); continue
+                    if m == "find" and len(a) == 1:
+                        cmp_ = up(p2)
+                        st, _ = _enclosing_stmt(p2, parents)
+                        if cmp_ is not None and cmp_.kind == K.CALL_EXPR and cmp_.spelling in ("operator!=", "operator==") \
+                                and st is not None and _simple_key(_strip(a[0])) and not calls_user(st):
+                            other = [_strip(y) for y in cmp_.get_arguments() if _strip(y).hash != p2.hash]
+                            if len(other) == 1 and re.fullmatch(rf"{d.spelling}\s*\.\s*end\s*\(\s*\)", _txt(src, other[0]).strip()):
+                                us.append(("find", cmp_, _strip(a[0]), st, cmp_.spelling == "operator!=")); continue
+                    if m == "end":
+                        cmp_ = up(p2)
+                        if cmp_ is not None and cmp_.kind == K.CALL_EXPR and cmp_.spelling in ("operator!=", "operator=="): continue
+                    ok = False; break
+                if p1.kind == K.CALL_EXPR and p1.referenced is not None and p1.referenced.kind in (K.FUNCTION_DECL, K.CXX_METHOD):
+                    args = [_strip(a).hash for a in p1.get_arguments()]
+                    tgt = p1.referenced.get_definition() or p1.referenced
+                    ps = [k for k in _kids(tgt) if k.kind == K.PARM_DECL]
+                    if x.hash in args and args.index(x.hash) < len(ps) and ps[args.index(x.hash)].hash in cands:
+                        passed.setdefault(h, set()).add(ps[args.index(x.hash)].hash); continue
+                ok = False; break
+            if ok and d.kind == K.PARM_DECL:
+                cs = calls.get(f.hash, [])
+                if not cs: ok = False
+                ps = [k for k in _kids(f) if k.kind == K.PARM_DECL]
+                i = next(i for i, q in enumerate(ps) if q.hash == h)
+                for c, cf in cs:
+                    a = list(c.get_arguments())
+                    if i >= len(a): ok = False; break
+                    a = _strip(a[i])
+                    if not (a.kind == K.DECL_REF_EXPR and a.referenced is not None and a.referenced.hash in cands): ok = False; break
+            if ok:
+                for q in passed.get(h, ()):
+                    if q not in cands: ok = False
+                if _map_kv(d.type) is None: ok = False
+            if not ok:
+                del cands[h]; changed = True
+            else:
+                uses[h] = us
+    if not cands: return 0
+    edits, n = [], [0]
+    def tmp():
+        while True:
+            nm = f"topstack_m{n[0]}"; n[0] += 1
+            if nm.encode() not in src: return nm
+    def ret_of(f):
+        r = _return_for(f)
+        return "return /*topstack:fail*/;" if r == "return;" and f.spelling != ROOT else r
+    for h, (d, f) in cands.items():
+        kt, vt = _map_kv(d.type)
+        ty = f"topstack::HashMap<{kt}, {vt}>"
+        zero = "false" if vt == "bool" else "0.0" if vt in ("float", "double") else "0"
+        if d.kind == K.PARM_DECL:
+            edits.append((d.extent.start.offset, d.location.offset, f"{ty}& "))
+            i = [q.hash for q in f.get_arguments()].index(d.hash)
+            for pd, _ in _walk(tu.cursor):
+                if pd.kind in (K.FUNCTION_DECL, K.CXX_METHOD) and not pd.is_definition() and pd.spelling == f.spelling and _mine(pd, path):
+                    pps = list(pd.get_arguments())
+                    if i < len(pps):
+                        q = pps[i]
+                        edits.append((q.extent.start.offset, q.location.offset if q.spelling else q.extent.end.offset, f"{ty}& "))
+        else:
+            st = parents.get(d.hash)
+            s0 = st.extent.start.offset if st is not None and st.kind == K.DECL_STMT else d.extent.start.offset
+            edits.append((s0, _semi_end(src, d.extent.end.offset), f"{ty} {d.spelling};"))
+        ret, nm = ret_of(f), d.spelling
+        subst = {}      # read cursor hash -> temp name, for reads inside a set's right side
+        for u in uses.get(h, []):
+            if u[0] == "read":
+                _, p1, key, st = u
+                t = tmp(); ind = _indent_at(src, st.extent.start.offset)
+                edits.append((st.extent.start.offset, st.extent.start.offset,
+                              f"{vt} {t} = {nm}.get_or({_txt(src, key)}, {zero});\n{ind}if (!{nm}.put({_txt(src, key)}, {t})) {ret}\n{ind}"))
+                subst[p1.hash] = (p1, t)
+            elif u[0] in ("count", "find"):
+                p, key, st = u[1], u[2], u[3]
+                t = tmp(); ind = _indent_at(src, st.extent.start.offset)
+                edits.append((st.extent.start.offset, st.extent.start.offset,
+                              f"bool {t} = {nm}.contains({_txt(src, key)});\n{ind}"))
+                subst[p.hash] = (p, t if u[0] == "count" or u[4] else f"!{t}")
+        def with_subst(c):
+            out, pos = [], c.extent.start.offset
+            for p, t in sorted(subst.values(), key=lambda z: z[0].extent.start.offset):
+                if c.extent.start.offset <= p.extent.start.offset and p.extent.end.offset <= c.extent.end.offset:
+                    out.append(src[pos:p.extent.start.offset].decode()); out.append(t); pos = p.extent.end.offset
+            out.append(src[pos:c.extent.end.offset].decode())
+            return "".join(out)
+        inside = set()
+        for u in uses.get(h, []):
+            if u[0] == "set":
+                _, p1, key, p2 = u
+                rhs = _kids(p2)[-1]
+                edits.append((p2.extent.start.offset, _semi_end(src, p2.extent.end.offset),
+                              f"if (!{nm}.put({_txt(src, key)}, {with_subst(rhs)})) {ret}"))
+                inside |= {q for q, (pc, _) in subst.items() if p2.extent.start.offset <= pc.extent.start.offset < p2.extent.end.offset}
+            elif u[0] == "upd":
+                _, p1, key, p2, op = u
+                t = tmp(); ind = _indent_at(src, p2.extent.start.offset)
+                rhs = with_subst(_kids(p2)[-1]) if p2.kind == K.COMPOUND_ASSIGNMENT_OPERATOR else "1"
+                edits.append((p2.extent.start.offset, _semi_end(src, p2.extent.end.offset),
+                              f"{vt} {t} = {nm}.get_or({_txt(src, key)}, {zero});\n{ind}"
+                              f"if (!{nm}.put({_txt(src, key)}, {t} {op} ({rhs}))) {ret}"))
+                inside |= {q for q, (pc, _) in subst.items() if p2.extent.start.offset <= pc.extent.start.offset < p2.extent.end.offset}
+            elif u[0] == "empty":
+                if u[2] is not None:      # into a variable first: a statement of ordinary code can then print it
+                    t = tmp(); ind = _indent_at(src, u[2].extent.start.offset)
+                    edits.append((u[2].extent.start.offset, u[2].extent.start.offset, f"bool {t} = {nm}.size() == 0;\n{ind}"))
+                    edits.append((u[1].extent.start.offset, u[1].extent.end.offset, t))
+                else:
+                    edits.append((u[1].extent.start.offset, u[1].extent.end.offset, f"({nm}.size() == 0)"))
+            elif u[0] == "erase":
+                edits.append((u[1].extent.start.offset, _semi_end(src, u[1].extent.end.offset), f"{nm}.remove({_txt(src, u[2])});"))
+        for q, (pc, t) in subst.items():
+            if q not in inside: edits.append((pc.extent.start.offset, pc.extent.end.offset, t))
+    if edits:
+        if b"topstack/hash_map.hpp" not in src: edits.append((0, 0, "#include <topstack/hash_map.hpp>\n"))
+        _apply(path, src, edits)
+    return len(cands)
+
+
+PASSES.insert(PASSES.index(("string_bufs", string_bufs)) + 1, ("map_bufs", map_bufs))

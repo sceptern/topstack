@@ -8,7 +8,7 @@ a6_leak | verifier: run line 6: CERTIFIED
 b1_use_after_delete | use after free in run: the pointer deleted at line 9, or a copy of it, is used at line 10
 b2_double_delete | double delete in run: the pointer deleted at line 11, or a copy of it, is deleted again at line 12
 b3_dangling_keep | use after free in run: the pointer deleted at line 12, or a copy of it, is used at line 15
-b4_return_freed | this function hands the object back, so it can't have a Scope
+b4_return_freed | this function makes the object for its caller, so the caller's Scope owns it
 b5_conditional_delete | use after free in run: the pointer deleted at line 10, or a copy of it, is used at line 12
 b6_delete_in_helper | this function frees an object it was handed
 b7_delete_stack | this deletes something the function didn't make

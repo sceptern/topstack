@@ -689,6 +689,14 @@ def elem(s: str) -> str:
     if is_sname(s): return s
     raise NotCertifiable(f"element type {s}")
 
+def map_kv(t: str):
+    """V65: the scalar key and value types of topstack::HashMap<K,V>, or None."""
+    m = re.fullmatch(r"topstack::HashMap<(\w+),(\w+)>", t)
+    if not m: return None
+    if m[1] not in SCAL or m[2] not in SCAL:
+        raise NotCertifiable(f"a HashMap of scalar keys and values (here {m[1]} and {m[2]})")
+    return SCAL[m[1]], SCAL[m[2]]
+
 def lit_value(tok: str) -> int:
     t = tok.rstrip("uUlL").replace("'", "")
     if re.fullmatch(r"0[0-7]+", t): return int(t, 8)
@@ -938,6 +946,11 @@ class Parser:
             if op in ("==", "!=") and (self.is_null(a) or self.is_null(b)):
                 p = b if self.is_null(a) else a
                 return self.notnull(p) if op == "!=" else f"(not {self.notnull(p)})"
+            if op in ("==", "!=") and self.is_ptr(strip(a)) and self.is_ptr(strip(b)):
+                # V64: two pointers compared: by the objects they name (Coq's XPtrEq)
+                if self.ptr_field(strip(a)) or self.ptr_field(strip(b)):
+                    raise NotCertifiable("a pointer field compared with a pointer: read the field into a pointer first")
+                return f"(ptreq {'ne' if op == '!=' else 'eq'} {self.name(strip(a))} {self.name(strip(b))})"
             rhs = strip(b)
             def size_of(x):
                 x = strip(x)
@@ -1539,7 +1552,12 @@ class Parser:
                 out.append(f"(ptrload {et} decl {n} (indexf {self.name(obj)} {self.expr(idx)} {path}))")
             return 0
         if rhs.startswith("topstack::heap_new<"):                     # V27: no null test follows
-            if not self.scopes: raise NotCertifiable("topstack::heap_new without an open Scope")
+            # V63: in a function or method that opens no Scope, the object is the caller's
+            # innermost Scope's ($up; Coq's ue_file puts the body in the caller there). A root,
+            # constructor or destructor has no caller in the certified code: still refused.
+            if not self.scopes and self.kind in ("root", "ctor", "dtor"):
+                raise NotCertifiable("topstack::heap_new without an open Scope")
+            own = self.scopes[-1] if self.scopes else "$up"
             c = strip(init[-1])
             while c.kind == K.UNEXPOSED_EXPR and kids(c): c = strip(kids(c)[0])
             args = list(c.get_arguments())
@@ -1547,7 +1565,7 @@ class Parser:
                 args = kids(c)[1:]
             vs = self.arg_values(args)
             if not vs: raise NotCertifiable("topstack::heap_new takes the object's initial value")
-            out.append(f"(heapnew {et} {n} {self.scopes[-1]} {' '.join(vs)})"); return 0
+            out.append(f"(heapnew {et} {n} {own} {' '.join(vs)})"); return 0
         o, vs = self.alloc(init[-1])
         if i + 1 >= len(stmts) or stmts[i + 1].kind != K.IF_STMT:
             raise NotCertifiable("an allocation is followed by `if (!p) return;`")
@@ -1585,6 +1603,18 @@ class Parser:
         obj = strip(kids(mref)[0])
         if obj.kind != K.DECL_REF_EXPR or obj.spelling not in self.pools: return None
         return obj.spelling, self.arg_values(c.get_arguments())
+
+    def map_call(self, c):
+        """V65: `o.f(args)` on a HashMap variable o: (o, f, args), else None."""
+        if c is None: return None
+        c = deep(c)
+        if c.kind != K.CALL_EXPR or not kids(c): return None
+        mref = strip(kids(c)[0])
+        if mref.kind != K.MEMBER_REF_EXPR or not kids(mref): return None
+        obj = strip(kids(mref)[0])
+        if obj.kind != K.DECL_REF_EXPR or obj.referenced is None: return None
+        if map_kv(plain_ty(ctype(obj.type)).rstrip("&")) is None: return None
+        return self.name(obj), c.spelling, list(c.get_arguments()), map_kv(plain_ty(ctype(obj.type)).rstrip("&"))
 
     def lvalue(self, lhs_s):
         """(read, write) for an assignment target: its current value, and a function
@@ -1656,6 +1686,23 @@ class Parser:
                     and kids(strip(kids(mk)[0])) and strip(kids(strip(kids(mk)[0]))[0]).spelling in self.recbufs:   # V21
                 o = strip(kids(strip(kids(mk)[0]))[0]).spelling                                         # V22
                 return [f"(recmark {o} {n} ({' '.join(self.recbufs[o])}))"], 0
+            mc = self.map_call(mk)                                                                       # V65
+            if mc is not None and mc[1] != "size":
+                o, meth, args, kv = mc
+                if meth == "get_or" and ty in SCAL and SCAL[ty] != kv[1]:
+                    raise NotCertifiable(f"`{n} = {o}.get_or(...)`: the variable has the map's value type ({kv[1]})")
+                if meth == "get_or" and len(args) == 2 and ty in SCAL:
+                    s_ = self.site; self.site += 1; self.names.add(n)
+                    return [f"(mapget {s_} {SCAL[ty]} {n} {o} {self.expr(args[0])} {self.expr(args[1])})"], 0
+                if meth == "contains" and len(args) == 1 and ty == "bool":
+                    s_ = self.site; self.site += 1; self.names.add(n)
+                    return [f"(maphas {s_} {n} {o} {self.expr(args[0])})"], 0
+                raise NotCertifiable(f"a HashMap is used through `if (!m.put(k, v)) return ...;`, `V x = m.get_or(k, d);`, "
+                                     f"`bool x = m.contains(k);`, `m.remove(k);`, `m.size()` and `m.clear();` "
+                                     f"(not {meth}: an index or a visit order is outside the subset)")
+            if map_kv(ty) is not None:                                                                    # V65
+                kv = map_kv(ty); self.names.add(n)
+                return [f"(map {kv[0]} {kv[1]} {n})"], 0
             lam = next((x for x in d.walk_preorder() if x.kind == K.LAMBDA_EXPR), None)
             src = deep(init[-1]) if init else None
             if lam is not None and is_lambda_type(d.type) and init and deep(init[-1]).kind == K.LAMBDA_EXPR:     # V21
@@ -1828,6 +1875,10 @@ class Parser:
                     if d is not None: return [d], 1
                 if inner is not None and inner.kind == K.CALL_EXPR and inner.spelling == "push":
                     o, vs = self.alloc(inner); return [f"(push {o} {' '.join(vs)})"], 0
+                mc = self.map_call(inner) if inner is not None else None                       # V65
+                if mc is not None and mc[1] == "put" and len(mc[2]) == 2:
+                    s_ = self.site; self.site += 1
+                    return [f"(mapput {s_} {mc[0]} {self.expr(mc[2][0])} {self.expr(mc[2][1])})"], 0
                 if inner is not None and self.is_call(inner) and not self.is_pred(inner):
                     return [self.call(inner, "bool")], 0
             then = self.block(body_of(ks[1]))
@@ -1974,6 +2025,14 @@ class Parser:
             obj = self.name(kids(strip(kids(cc)[0]))[0]); a = list(cc.get_arguments())
             if len(a) != 2: raise NotCertifiable("Array set form")
             return [f"(write {obj} {self.expr(a[0])} {self.expr(a[1])})"], 0
+        mc = self.map_call(cc)                                                    # V65
+        if mc is not None and mc[1] == "remove" and len(mc[2]) == 1:
+            s_ = self.site; self.site += 1
+            return [f"(mapdel {s_} {mc[0]} {self.expr(mc[2][0])})"], 0
+        if mc is not None and mc[1] != "clear":
+            raise NotCertifiable(f"a HashMap is used through `if (!m.put(k, v)) return ...;`, `V x = m.get_or(k, d);`, "
+                                 f"`bool x = m.contains(k);`, `m.remove(k);`, `m.size()` and `m.clear();` "
+                                 f"(a put is checked: it can fail; {mc[1]} here)")
         if cc.kind == K.CALL_EXPR and cc.spelling in ("truncate", "clear"):
             mref = strip(kids(cc)[0])
             if not kids(mref): raise NotCertifiable("truncate/clear form")
@@ -2110,6 +2169,9 @@ def param_sexp(p) -> str:
     if t == SV: return f"(view {n})"                                         # V43
     if t in (SV + "&", "const" + SV + "&"): raise NotCertifiable("a std::string_view is passed by value, not by reference")
     if t.startswith("topstack::GrowBuf<") and t.endswith(">&"): return f"(buf {elem(t[18:-2])} {n})"
+    if t.startswith("topstack::HashMap<") and t.endswith(">&"):              # V65: a HashMap by reference
+        kv = map_kv(t[:-1])
+        if kv: return f"(map {kv[0]} {kv[1]} {n})"
     if t.startswith("topstack::SlotPool<") and t.endswith(">&"):               # V26: a pool by reference
         if t.startswith("topstack::SlotPool<topstack::Tracked<"): raise NotCertifiable("a SlotPool of Tracked values passed to a function")
         return f"(pool {elem(t[19:-2])} {n})"

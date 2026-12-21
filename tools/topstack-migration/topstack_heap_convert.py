@@ -289,9 +289,10 @@ HINTS = [
     (r"calls itself, so a pointer",
      "in a recursive function, make the object inside a block (if, for or while) that "
      "doesn't make the recursive call, or in a helper the function calls", False),
-    (r"heap_new without an open Scope",
-     "this function hands the object back, so it can't have a Scope: make it a "
-     "topstack::Escape<T> (owned by the caller's Scope), or make it in the caller", False),
+    (r"heap_new without an open Scope|heap_new is allowed only directly under an open topstack::Scope",
+     "this function makes the object for its caller, so the caller's Scope owns it: call it "
+     "only where the caller has a topstack::Scope open (V63), with no early return, call or "
+     "printing in it, or make the object in the caller", False),
     (r"was not made by topstack::heap_new",
      "this deletes something the function didn't make (a parameter or another pointer); "
      "in the original that may be a bad free, or the delete belongs where the object is made", False),
@@ -652,6 +653,17 @@ def add_root_scope(path: Path, flags, line):
     return fn.spelling
 
 
+def fn_span(path: Path, flags, name):
+    """The first and last line of the definition of the function (or method) `name`, or None."""
+    tu, _ = parse(path, flags)
+    me = path.resolve()
+    for c, _ in walk(tu.cursor):
+        if c.kind in (K.FUNCTION_DECL, K.CXX_METHOD) and c.spelling == name and c.is_definition() \
+                and c.extent.start.file is not None and Path(c.extent.start.file.name).resolve() == me:
+            return c.extent.start.line, c.extent.end.line
+    return None
+
+
 def add_null_guard(path: Path, flags, line, var):
     """Wrap the statement on `line` that uses `var->` in `if (var != nullptr) { ... }`, for a
     pointer the program knows is set there but the checker can't see. It changes nothing on a run
@@ -663,16 +675,70 @@ def add_null_guard(path: Path, flags, line, var):
     for c, par in walk(tu.cursor):
         if par is None or par.kind != K.COMPOUND_STMT or c.extent.start.file is None: continue
         if Path(c.extent.start.file.name).resolve() != me: continue
-        if c.extent.start.line != line or c.kind in (K.COMPOUND_STMT, K.IF_STMT, K.WHILE_STMT, K.FOR_STMT): continue
-        uses = any(x.kind == K.MEMBER_REF_EXPR and any(y.kind == K.DECL_REF_EXPR and y.spelling == var for y, _ in walk(x))
+        if c.extent.start.line != line or c.kind in (K.COMPOUND_STMT, K.WHILE_STMT, K.FOR_STMT): continue
+        if c.kind == K.IF_STMT:
+            # an if whose test reads `var->`: the whole if goes under the guard
+            cond = list(c.get_children())[0]
+            if any(x.kind == K.MEMBER_REF_EXPR and "".join(t.spelling for t in x.get_tokens()).startswith(var + "->")
+                   for x, _ in walk(cond)):
+                best, block = c, par; break
+            continue
+        # a `->` read through exactly var: a local, a field of a struct variable (`globals.front`)
+        # or, in a method, one of the object's own fields (`rear->next`)
+        uses = any(x.kind == K.MEMBER_REF_EXPR and "".join(t.spelling for t in x.get_tokens()).startswith(var + "->")
                    for x, _ in walk(c))
         if uses: best, block = c, par; break
-    if best is None: return False
+    if best is not None and src[:best.extent.start.offset].rstrip().endswith(f"if ({var} != nullptr) {{".encode()):
+        return False                          # already under its test: a guard won't help
+    if best is None:
+        # a while whose test reads `var->`: `while (var != nullptr) { if (!(test)) break; ... }`
+        loops = []
+        for c, par in walk(tu.cursor):
+            if c.kind != K.WHILE_STMT or c.extent.start.file is None or Path(c.extent.start.file.name).resolve() != me: continue
+            cond, body = list(c.get_children())[0], list(c.get_children())[-1]
+            if not (c.extent.start.line <= line <= cond.extent.end.line + 1) or body.kind != K.COMPOUND_STMT: continue
+            if any(x.kind == K.MEMBER_REF_EXPR and "".join(t.spelling for t in x.get_tokens()).startswith(var + "->")
+                   for x, _ in walk(cond)):
+                loops.append((c, cond, body))
+        if not loops: return False
+        c, cond, body = max(loops, key=lambda t: t[0].extent.start.offset)
+        ctext = src[cond.extent.start.offset:cond.extent.end.offset].decode()
+        b0 = body.extent.start.offset
+        out = src[:c.extent.start.offset] + f"while ({var} != nullptr) {{ if (!({ctext})) break;".encode() + \
+            src[b0 + 1:]
+        path.write_bytes(out)
+        return True
     s, e = best.extent.start.offset, best.extent.end.offset
+    # the statements right after it that also read `var->` belong under the same guard
+    sibs = list(block.get_children())
+    k = sibs.index(best) if best in sibs else -1
+    while k >= 0 and k + 1 < len(sibs):
+        nx = sibs[k + 1]
+        if nx.kind in (K.COMPOUND_STMT, K.IF_STMT, K.WHILE_STMT, K.FOR_STMT, K.DECL_STMT): break
+        if not any(x.kind == K.MEMBER_REF_EXPR and "".join(t.spelling for t in x.get_tokens()).startswith(var + "->")
+                   for x, _ in walk(nx)): break
+        e = nx.extent.end.offset
+        k += 1
     j = e
     while j < len(src) and src[j:j + 1] in (b" ", b"\t"): j += 1
     if src[j:j + 1] == b";": e = j + 1
     if best.kind == K.DECL_STMT:
+        vs = list(best.get_children())
+        v = vs[0] if len(vs) == 1 and vs[0].kind == K.VAR_DECL else None
+        init = list(v.get_children())[-1] if v is not None and list(v.get_children()) else None
+        t = v.type.get_canonical() if v is not None else None
+        if init is not None and not v.type.is_const_qualified() and t.kind in (cl.TypeKind.POINTER, cl.TypeKind.INT, cl.TypeKind.LONG, cl.TypeKind.LONGLONG,
+                                           cl.TypeKind.BOOL, cl.TypeKind.UINT, cl.TypeKind.ULONG, cl.TypeKind.DOUBLE):
+            # `T* x = p->f;` -> `T* x = nullptr; if (p != nullptr) { x = p->f; }`: x keeps its scope
+            zero = "nullptr" if t.kind == cl.TypeKind.POINTER else ("false" if t.kind == cl.TypeKind.BOOL else "0")
+            head = src[best.extent.start.offset:v.location.offset + len(v.spelling)].decode()
+            val = src[init.extent.start.offset:init.extent.end.offset].decode()
+            e = best.extent.end.offset
+            j = e
+            while j < len(src) and src[j:j + 1] in (b" ", b"\t"): j += 1
+            if src[j:j + 1] == b";": e = j + 1
+            path.write_bytes(src[:s] + f"{head} = {zero}; if ({var} != nullptr) {{ {v.spelling} = {val}; }}".encode() + src[e:])
+            return True
         # a declaration's name is used further on: the guard runs to the end of its block
         e = src.rindex(b"}", 0, block.extent.end.offset)
         while e > s and src[e - 1:e] in (b" ", b"\t", b"\n"): e -= 1
@@ -681,11 +747,192 @@ def add_null_guard(path: Path, flags, line, var):
     return True
 
 
-def drop_delete(path: Path, flags, line):
+def unguarded_use(path: Path, flags, var, caller):
+    """The line of the first statement, in a function other than caller, that reads `var->` with
+    no enclosing `if (var != nullptr)`: where a guard on a helper's pointer belongs."""
+    tu, _ = parse(path, flags)
+    me = path.resolve()
+    for f, _ in walk(tu.cursor):
+        if f.kind not in (K.FUNCTION_DECL, K.CXX_METHOD) or not f.is_definition() or f.spelling == caller: continue
+        if f.extent.start.file is None or Path(f.extent.start.file.name).resolve() != me: continue
+        def visit(c, guarded):
+            if c.kind == K.IF_STMT:
+                cond = list(c.get_children())[0]
+                toks = [t.spelling for t in cond.get_tokens()]
+                g = guarded or (var in toks and ("!=" in toks or toks == [var]))
+                for k in list(c.get_children())[1:]:
+                    r = visit(k, g)
+                    if r: return r
+                return None
+            if c.kind == K.WHILE_STMT:
+                cond = list(c.get_children())[0]
+                toks = [t.spelling for t in cond.get_tokens()]
+                g = guarded or (var in toks and "!=" in toks)
+                return visit(list(c.get_children())[-1], g)
+            if c.kind == K.MEMBER_REF_EXPR and not guarded:
+                ks = list(c.get_children())
+                if ks and ks[0].kind in (K.DECL_REF_EXPR, K.UNEXPOSED_EXPR) and ks[0].spelling == var and \
+                        "->" in [t.spelling for t in c.get_tokens()]:
+                    return c.extent.start.line
+            for k in c.get_children():
+                r = visit(k, guarded)
+                if r: return r
+            return None
+        r = visit(f, False)
+        if r: return r
+    return None
+
+
+def root_scope_call(tu, path, line):
+    """The heap_delete call on `line`, when the root opens a Scope first thing: every object the
+    program makes then belongs to that Scope (helpers' objects are Escapes handed up to it), so
+    the object is freed at the root's closing brace even without this delete."""
+    root = next((c for c, _ in walk(tu.cursor) if c.kind == K.FUNCTION_DECL and c.spelling == "topstack_main"
+                 and c.is_definition() and in_main(c, path)), None)
+    if root is None: return None
+    body = next((k for k in root.get_children() if k.kind == K.COMPOUND_STMT), None)
+    first = next(iter(body.get_children()), None) if body is not None else None
+    if first is None or first.kind != K.DECL_STMT or not any(
+            v.kind == K.VAR_DECL and v.type.get_canonical().spelling.startswith("topstack::Scope") for v in first.get_children()):
+        return None
+    return next((c for c, _ in walk(tu.cursor) if c.kind == K.CALL_EXPR and c.spelling == "heap_delete"
+                 and c.extent.start.line == line and in_main(c, path)), None)
+
+
+def maybe_null_use(path: Path, flags, fname):
+    """(line, var) of the first `var->` in function fname, where var is a pointer that may be null
+    there as Goose sees it: no enclosing `if (var != nullptr)` / `while (var != nullptr)`, no
+    earlier `if (var == nullptr) return ...;` in a block around it, and var is not a pointer that
+    is only ever set from heap_new or an Escape."""
+    tu, _ = parse(path, flags)
+    me = path.resolve()
+    fn = next((c for c, _ in walk(tu.cursor) if c.kind in (K.FUNCTION_DECL, K.CXX_METHOD) and c.is_definition()
+               and c.spelling == fname and c.extent.start.file is not None
+               and Path(c.extent.start.file.name).resolve() == me), None)
+    if fn is None: return None
+    # pointers that are always set: declared from heap_new / an Escape and never assigned again
+    sure = set()
+    assigned = set()
+    for c, par in walk(fn):
+        if c.kind == K.BINARY_OPERATOR and [t.spelling for t in c.get_tokens()][1:2] == ["="]:
+            l = list(c.get_children())[0]
+            if l.kind == K.DECL_REF_EXPR: assigned.add(l.spelling)
+    for c, par in walk(fn):
+        if c.kind == K.VAR_DECL and c.type.kind == cl.TypeKind.POINTER:
+            toks = [t.spelling for t in c.get_tokens()]
+            if "heap_new" in toks or (len(toks) == 4 and toks[2] == "=" and toks[3].endswith("_escape")):
+                if c.spelling not in assigned: sure.add(c.spelling)
+
+    def tests(cond, ops):
+        toks = [t.spelling for t in cond.get_tokens()]
+        return [toks[i] for i in range(len(toks)) if toks[i] not in ("(", ")") and
+                any(toks[i + 1:i + 2] == [o] or toks[i - 1:i] == [o] for o in ops)]
+
+    def visit(c, guarded):
+        if c.kind == K.COMPOUND_STMT:
+            g = set(guarded)
+            for st in c.get_children():
+                r = visit(st, g)
+                if r: return r
+                if st.kind == K.IF_STMT:
+                    ks = list(st.get_children())
+                    body = ks[1]
+                    exits = body.kind in (K.RETURN_STMT, K.BREAK_STMT, K.CONTINUE_STMT) or (
+                        body.kind == K.COMPOUND_STMT and any(k.kind in (K.RETURN_STMT, K.BREAK_STMT, K.CONTINUE_STMT)
+                                                             for k in body.get_children()))
+                    if exits and len(ks) == 2:
+                        g |= set(tests(ks[0], ("==",)))
+                        toks = [t.spelling for t in ks[0].get_tokens()]
+                        if toks[:1] == ["!"]: g |= {t for t in toks if t.isidentifier()}
+            return None
+        if c.kind in (K.IF_STMT, K.WHILE_STMT):
+            ks = list(c.get_children())
+            g = set(guarded) | set(tests(ks[0], ("!=",)))
+            toks = [t.spelling for t in ks[0].get_tokens()]
+            if len(toks) == 1: g.add(toks[0])
+            r = visit(ks[1], g)
+            if r: return r
+            for k in ks[2:]:
+                r = visit(k, guarded)
+                if r: return r
+            return None
+        if c.kind == K.MEMBER_REF_EXPR:
+            ks = list(c.get_children())
+            b = ks[0] if ks else None
+            while b is not None and b.kind == K.UNEXPOSED_EXPR and len(list(b.get_children())) == 1:
+                b = list(b.get_children())[0]
+            if b is not None and b.kind == K.DECL_REF_EXPR and b.type.kind == cl.TypeKind.POINTER and \
+                    "->" in [t.spelling for t in c.get_tokens()] and b.spelling not in guarded and b.spelling not in sure:
+                return c.extent.start.line, b.spelling
+        for k in c.get_children():
+            r = visit(k, guarded)
+            if r: return r
+        return None
+    body = next((k for k in fn.get_children() if k.kind == K.COMPOUND_STMT), None)
+    return visit(body, set()) if body is not None else None
+
+
+def split_null_assign(path: Path, line, x, y):
+    """`x = y;` on `line` becomes `if (y != nullptr) { x = y; } else { x = nullptr; }`."""
+    lines = path.read_text().split("\n")
+    if not (0 < line <= len(lines)): return False
+    l = lines[line - 1]
+    pat = re.compile(rf"(?<![\w.>]){re.escape(x)}\s*=\s*{re.escape(y)}\s*;")
+    if len(pat.findall(l)) != 1: return False
+    lines[line - 1] = pat.sub(f"if ({y} != nullptr) {{ {x} = {y}; }} else {{ {x} = nullptr; }}", l)
+    path.write_text("\n".join(lines))
+    return True
+
+
+def method_field_use(path: Path, flags, line, obj, field):
+    """The line of the first `field->` not already under `if (field != nullptr)` in a method
+    called as `obj.m(...)`: on `line` if there is such a call there, else anywhere (the checker
+    reports a placed body at its caller's first line)."""
+    tu, _ = parse(path, flags)
+    me = path.resolve()
+    calls = []
+    for c, _ in walk(tu.cursor):
+        if c.kind != K.CALL_EXPR or c.extent.start.file is None or Path(c.extent.start.file.name).resolve() != me: continue
+        if c.referenced is None or c.referenced.kind != K.CXX_METHOD: continue
+        toks = [t.spelling for t in c.get_tokens()]
+        if toks[:2] != [obj, "."]: continue
+        calls.append(c)
+    calls.sort(key=lambda c: (c.extent.start.line != line, c.extent.start.offset))
+    for c in calls:
+        d = c.referenced.get_definition()
+        if d is None: continue
+        def visit(n, guarded):
+            if n.kind == K.IF_STMT:
+                ks = list(n.get_children())
+                ct = "".join(t.spelling for t in ks[0].get_tokens())
+                g = guarded or (field + "!=nullptr") in ct or (field + "!=NULL") in ct
+                r = visit(ks[0], guarded)
+                if r: return r
+                for k in ks[1:2]:
+                    r = visit(k, g)
+                    if r: return r
+                for k in ks[2:]:
+                    r = visit(k, guarded)
+                    if r: return r
+                return None
+            if n.kind == K.MEMBER_REF_EXPR and not guarded and \
+                    "".join(t.spelling for t in n.get_tokens()).startswith(field + "->"):
+                return n.extent.start.line
+            for k in n.get_children():
+                r = visit(k, guarded)
+                if r: return r
+            return None
+        r = visit(d, False)
+        if r: return r
+    return None
+
+
+def drop_delete(path: Path, flags, line, root_ok=False):
     """Drop the heap_delete on `line` when a Scope above it frees the object anyway.
     Returns ("dropped", None), ("bug", use_line) or (None, None)."""
     tu, _ = parse(path, flags)
     call = scope_before(tu, path.resolve(), line)
+    if call is None and root_ok: call = root_scope_call(tu, path.resolve(), line)
     if call is None: return None, None
     fn = next(c for c, _ in walk(tu.cursor)
               if c.kind in (K.FUNCTION_DECL, K.CXX_METHOD, K.FUNCTION_TEMPLATE) and in_main(c, path.resolve())
@@ -770,32 +1017,107 @@ def main():
     if not a.verify: return 1 if uaf else 0
     if not a.include: ap.error("--verify needs --include")
     vflags = a.verifier_flags.split()
-    for rnd in range(8):
+    rounds = 16 if a.auto_certify else 8
+    for rnd in range(rounds):
         problems, certified, raw = run_verify(a, out, vflags)
         if not problems and not certified:
             print("  the verifier gave no result:"); print("\n".join("    " + l for l in raw.splitlines()[-5:]))
             return 1
         dropped = 0
-        if a.drop_refused_deletes and rnd < 7:
+        if a.drop_refused_deletes and rnd < rounds - 1:
             for line, fn, kind, msg in sorted(problems, reverse=True):
                 if any(u[0] == line for u in uaf): continue
+                if a.auto_certify and fn != "topstack_main" and re.search(r"allocation form|heap_delete", msg) and \
+                        not any(re.search(p_, msg) for p_, _, d_ in HINTS if not d_ and "heap_delete" not in p_):
+                    # a helper's own `heap_delete` the checker refuses outright: the root's Scope frees
+                    # the object anyway (drop_delete finds no delete on the line otherwise)
+                    what, _ = drop_delete(out, flags, line, root_ok=True)
+                    if what == "dropped":
+                        print(f"  dropped the heap_delete at line {line} in {fn}: the root's Scope frees the object at its brace")
+                        dropped += 1
+                        continue
                 for pat, hint, droppable in HINTS:
                     # in the root every object belongs to the root's Scope, so a delete of one it
                     # was not seen to make can wait for that Scope too
                     if fn == "topstack_main" and "was not made by topstack::heap_new" in pat: droppable = True
+                    # a helper freeing an object it was handed: under --auto-certify the root's
+                    # Scope frees it instead
+                    helper = a.auto_certify and ("takes a local pointer variable" in pat or "was not made by" in pat)
+                    if helper: droppable = True
                     if droppable and "heap_delete" in msg and re.search(pat, msg):
-                        what, _ = drop_delete(out, flags, line)
+                        what, _ = drop_delete(out, flags, line, root_ok=helper)
                         if what == "dropped":
                             print(f"  dropped the heap_delete at line {line} in {fn}: the Scope above frees the object at its brace")
                             dropped += 1
                         break
-        if a.auto_certify and rnd < 7:
+        if a.auto_certify and rnd < rounds - 1:
             for line, fn, kind, msg in sorted(problems, reverse=True):
-                m = re.match(r"`(\w+)` may be null here", msg)
+                m = re.match(r"`([\w.]+)` may be null here", msg)
                 if m and add_null_guard(out, flags, line, m.group(1)):
                     print(f"  checked {m.group(1)} for null at line {line} in {fn}: the checker can't see that it is set there")
                     dropped += 1
-        if rnd < 7:
+                    continue
+                # the verifier names a line by an identical statement elsewhere (two functions with
+                # the same `out.push(n->val)`): look for the use in the function it names instead
+                at = None
+                if m and "." not in m.group(1):
+                    span = fn_span(out, flags, fn)
+                    if span and not (span[0] <= line <= span[1]):
+                        lines = out.read_text().splitlines()
+                        for L in range(span[0], span[1] + 1):
+                            if f"{m.group(1)}->" in lines[L - 1] and add_null_guard(out, flags, L, m.group(1)):
+                                at = L; break
+                if at is not None:
+                    print(f"  checked {m.group(1)} for null at line {at} in {fn}: the checker can't see that it is set there")
+                    dropped += 1
+                    continue
+                if m and "." in m.group(1):
+                    # `q.rear`: a field the checker saw through a method placed at a call on this
+                    # line (V63): the test goes in the method, on its own field
+                    at = method_field_use(out, flags, line, *m.group(1).split(".", 1))
+                    if at and add_null_guard(out, flags, at, m.group(1).split(".", 1)[1]):
+                        print(f"  checked {m.group(1).split('.', 1)[1]} for null at line {at}: the checker can't see that it is set there")
+                        dropped += 1
+                        continue
+                # `x = y;` where x is known non-null there and y may be null: the same value, tested
+                m = re.match(r"`(\w+)` is known to be non-null, and `(\w+)` may be null", msg)
+                if m and split_null_assign(out, line, m.group(1), m.group(2)):
+                    print(f"  tested {m.group(2)} before storing it in {m.group(1)} at line {line}: {m.group(1)} is known non-null there")
+                    dropped += 1
+                    continue
+                # `x = p->f`: reading a pointer field gives a ... that may be null: p is the one to test
+                m = re.match(r"`[^`]*?(\$u\d+_)?([\w.]+)->\w+`: reading a pointer field", msg) or \
+                    re.match(r"`(\$u\d+_)?([\w.]+)->\w+` is not a pointer field of a pointer known to be non-null", msg)
+                if m:
+                    var = m.group(2)
+                    at = line if not m.group(1) else unguarded_use(out, flags, var, fn)
+                    if at and add_null_guard(out, flags, at, var):
+                        print(f"  checked {var} for null at line {at} in {fn}: the checker can't see that it is set there")
+                        dropped += 1
+                        continue
+                    if "." in var:
+                        # `q.front->next` read in a method placed at its call (V63): test the field there
+                        obj, fld = var.split(".", 1)
+                        at = method_field_use(out, flags, line, obj, fld)
+                        if at and add_null_guard(out, flags, at, fld):
+                            print(f"  checked {fld} for null at line {at}: the checker can't see that it is set there")
+                            dropped += 1
+                            continue
+                # Goose's own refusal names no variable: guard the first pointer Goose sees as optional
+                if kind == "GOOSE_REJECT" and "optional value must be narrowed" in msg:
+                    hit = maybe_null_use(out, flags, fn)
+                    if hit and add_null_guard(out, flags, hit[0], hit[1]):
+                        print(f"  checked {hit[1]} for null at line {hit[0]} in {fn}: Goose can't see that it is set there")
+                        dropped += 1
+                    continue
+                # `$u0_p`: a variable of a helper the checker inlined into fn; the line is fn's
+                m = re.match(r"`\$u\d+_(\w+)` may be null here", msg)
+                if m:
+                    at = unguarded_use(out, flags, m.group(1), fn)
+                    if at and add_null_guard(out, flags, at, m.group(1)):
+                        print(f"  checked {m.group(1)} for null at line {at}: the checker can't see that it is set there")
+                        dropped += 1
+        if rnd < rounds - 1:
             for line, fn, kind, msg in problems:
                 if "ordinary code calls or references the certified helper" in msg:
                     r = add_root_scope(out, flags, line)

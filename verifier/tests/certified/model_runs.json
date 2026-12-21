@@ -90,5 +90,32 @@
    -3
   ],
   "expect": "s=7"
+ },
+ {
+  "file": "c120_scopeless_helpers_make_nodes.cpp",
+  "root": "walk",
+  "fuel": 200000,
+  "args": [
+   3
+  ],
+  "expect": "total=12 count=2"
+ },
+ {
+  "file": "c121_pointer_compare.cpp",
+  "root": "cycle",
+  "fuel": 200000,
+  "args": [
+   3
+  ],
+  "expect": "n=2 same=0 diff=1 alias=1"
+ },
+ {
+  "file": "c123_hash_map.cpp",
+  "root": "mapdemo",
+  "fuel": 2000000,
+  "args": [
+   12
+  ],
+  "expect": "a=15 b=-1 d=13 hv=1 sz=4"
  }
 ]

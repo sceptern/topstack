@@ -213,8 +213,20 @@ static void stale_indices() {
     }));
 }
 
+static void get_or_works() {
+    HashMap<int, int> m;
+    CHECK(m.get_or(1, -5) == -5);
+    CHECK(m.put(1, 10) && m.put(2, 20));
+    CHECK(m.get_or(1, -5) == 10 && m.get_or(2, -5) == 20 && m.get_or(3, -5) == -5);
+    m.remove(1);
+    CHECK(m.get_or(1, -5) == -5 && m.get_or(2, -5) == 20);
+    const HashMap<int, int>& c = m;
+    CHECK(c.get_or(2, 0) == 20);
+}
+
 int main() {
     basics();
+    get_or_works();
     against_std();
     struct_keys_and_values();
     tombstones();

@@ -451,7 +451,11 @@ pointer that does.
   `heap_resident_bytes()` says how much is in use.
 - **Certified code** can use `heap_new`, `heap_delete` and `Escape`: the verifier checks
   that no `heap_new` pointer outlives its Scope and that nothing is used after it is
-  deleted. To turn an existing program's `new` and `delete` into these, see
+  deleted. A function or method that opens no Scope may make objects for its caller, such
+  as a list's `push_back` that links a new node into the object; the caller's Scope owns
+  them. Pointers can be compared (`p == q`), and a queue or stack of node pointers is a
+  `GrowBuf` of a one-field struct (`struct NodeRef { Node* p = nullptr; };`).
+  To turn an existing program's `new` and `delete` into these, see
   [topstack-heap-convert](#converting-new-and-delete-topstack-heap-convert).
 - **Linux and macOS:** it uses `mmap`.
 
@@ -468,6 +472,7 @@ int i = counts.find(key);                         // -1 when absent
 if (counts.found(i)) counts.value(i) += 1;        // like it != end(), it->second
 else if (!counts.put(key, 1)) return;             // false: out of memory
 counts.remove(key);                               // true if it was there
+int n = counts.get_or(key, 0);                    // the value, or 0 when absent
 counts.for_each([](std::uint32_t k, int& v) { /* ... */ });
 ```
 
@@ -483,8 +488,11 @@ counts.for_each([](std::uint32_t k, int& v) { /* ... */ });
 - **Memory:** the control bytes and the slots each grow on a stack of their own from a
   `StackSet` (the default one unless you pass one); while growing, the map briefly uses
   four. A map holds at most 2 GB of slots, like any stack.
-- **Not certified yet:** the verifier rejects files that include `hash_map.hpp` until it
-  models the map.
+- **Certified use (V65):** with scalar keys and values, the verifier certifies code that
+  uses the map only through `if (!m.put(k, v)) return ...;`, `V x = m.get_or(k, d);`,
+  `bool x = m.contains(k);`, `m.remove(k);`, `m.size()` and `m.clear()`, locally or through a
+  `HashMap<K, V>&` parameter. The index API (`find`, `value`, `find_or_put`), `for_each` and
+  struct or string keys stay outside the certified subset.
 
 ### `SlotArray<T>`: positions you choose, each empty or full
 

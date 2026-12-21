@@ -42,8 +42,62 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
   verifier says may be null gets an `if (p != nullptr)` around its statement; the values
   printed by cout or printf are copied into locals first.
 
-Not converted: `std::string` (its uses need substr, find and `+`, which GrowBuf has no form
-for) and vectors of pointers (the verifier doesn't certify a GrowBuf of pointers).
+- (V62) The program's own namespaces are dropped with their `ns::` qualifiers when no two names
+  would then clash; a `main(int argc, char** argv)` that reads its arguments keeps that part and
+  calls a root that takes the numbers it worked out; `void f(T*& p)` returns the new pointer
+  instead (`p = f(p);`); top-level `const` on parameters goes; `X() = default;` becomes `X() {}`
+  and `= delete` copy members go; constructors that set fields in their body (not only in an
+  initializer list) become field defaults and brace lists; brace lists that leave out a pointer
+  field get it written out; `assert` inside a macro expansion is found by its text.
+- (V62) A local dummy node whose address is taken (`ListNode fake(0); head = &fake;`) becomes a
+  heap object: in a helper inlined into the root, or passed in from the root before each call,
+  so every call still gets a fresh node (it lives until the root's Scope closes).
+- (V62) A value helper called as `x = f(...);` is inlined like `T x = f(...);`; a pointer `for`
+  whose body has `continue` becomes a `while` (each `continue` runs the increment first);
+  `a->f = b->g;` and `return p->f;` go through a pointer local; `f(p->left)` gets the field
+  read into a local; nothing is moved out of a statement that holds a block of its own (a range
+  `for`, a lambda), and nothing is moved out of the right side of `&&`, `||` or `?:`.
+- (V62) More of the verifier's refusals are repaired between rounds: a pointer that may be null
+  (also a variable of an inlined helper, `$u0_p`, a field such as `globals.front`, a `while`
+  test, or Goose's own "optional value must be narrowed") gets its test; a declaration keeps its
+  scope (`T* x = nullptr; if (p != nullptr) { x = p->f; }`); and a helper's `heap_delete` of an
+  object it was handed is dropped when the root's Scope frees every object anyway. Number and
+  pointer locals declared without a value start at 0 / nullptr.
+
+- (V63) With the verifier's V63 and V64 (a function or method that opens no Scope may make
+  objects for its caller, and two pointers may be compared): `std::queue<T*>`, `std::stack<T*>`
+  and `std::vector<T*>` (and queues and stacks of numbers) become a `topstack::GrowBuf` of a
+  one-field struct `topstack_T_ref { T* p; }`, with an `int` head (queue) or count (stack) in
+  place of popping; the Scope-and-Escape rewrites of helpers are gone (a helper that makes nodes
+  stays as written); a class with methods goes into an unnamed namespace; a method another
+  method calls is copied in; a destructor that only walks and frees the object's own nodes goes
+  (the Scope frees them); a void method or helper that makes nodes or is a method loses its
+  early returns (`if (c) { A; return; } B;` -> `if (c) { A; } else { B; }`, and `return;` in a
+  final loop -> `break;`); a printing method returns `bool` like a printing helper; `a = b = e;`
+  is split; a constructor that only sets fields to constants gives them as field defaults;
+  `const T* p` locals, `T* x = c ? a : b;`, `struct T*` spellings and if-branches without braces
+  are rewritten to the checked forms; a field that may be null inside a placed method gets its
+  test there.
+
+- (V65) With the verifier's V65 (a HashMap of scalars): a function returning a
+  `std::vector<T>` of numbers takes a `std::vector<T>&` to fill instead (`return g(...);`
+  becomes a checked call), so the vector can become a GrowBuf; `std::reverse` and `std::sort`
+  over a whole vector become loops; `std::string` used as a sequence of chars (`s[i]`, `size`,
+  `length`, `empty`, `push_back`, `+= c`, `+= "lit"`, `pop_back`, `clear`, a range `for`,
+  printing, passing to a function; literals passed to such a function get a buffer of their
+  own) becomes `topstack::GrowBuf<char>`; `std::unordered_map` and `std::map` of scalars that are
+  never iterated become `topstack::HashMap` (`m[k] = v`, `m[k] += v`, `m[k]++`, a read of `m[k]`
+  with its insertion kept, `count`, `find(k) != end()`, `erase(k)`, `size`, `empty`, `clear`);
+  `for` loops that count down, or test with `<=` or `!=`, become `while` loops; `T** a = new
+  T*[n]` becomes a GrowBuf of one-field structs; `(T*)NULL` becomes `nullptr`; `random()`,
+  `rand()`, `abs()`, `getchar()` and `atoi()` results go into an `int` local first; `a[i++]`
+  is split; a field the test reads anyway (`p->f != NULL && q != p->f`) is read into a local
+  first; a null test the verifier asks for in one function is found there even when its line
+  number points at an identical statement in another; a line splice inside a comment is
+  removed. New tests `c5_strings.cpp` and `c6_maps.cpp`.
+
+Not converted: strings built with `+`, `substr`, `find`, `to_string` or streams, strings
+returned by value, maps that are iterated, maps of strings or structs, and vectors of vectors.
 
 Every rewrite keeps the program's behaviour, except that a failed `push` or an added null
 check stops where the original would run out of memory or crash. Check the diff before keeping it.
