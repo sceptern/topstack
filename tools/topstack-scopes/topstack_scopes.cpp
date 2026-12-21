@@ -149,7 +149,15 @@ Key global_key(const VarDecl* V) {
     return k;
 }
 
-std::string type_key(QualType T) { return T.getCanonicalType().getUnqualifiedType().getAsString(); }
+// A function type's own noexcept is left out: a noexcept function converts to a plain
+// pointer (since C++17 the two types differ), so a call through one may reach the other.
+std::string type_key(QualType T) {
+    std::string s = T.getCanonicalType().getUnqualifiedType().getAsString();
+    static const std::string ne = " noexcept";
+    if (T->isFunctionType() && s.size() > ne.size() && s.compare(s.size() - ne.size(), ne.size(), ne) == 0)
+        s.resize(s.size() - ne.size());
+    return s;
+}
 // A function's type as a pointer to it would see it (methods: as written, without the class).
 std::string fn_type_key(const FunctionDecl* FD) { return type_key(FD->getType()); }
 
@@ -197,6 +205,7 @@ public:
     bool index_anywhere = false;
 
     const std::set<std::string>* escaped = nullptr;                    // may be called indirectly
+    bool escaped_collected = false;                                    // `escaped` is filled in (after round 0)
     const std::map<std::string, std::set<std::string>>* overriders = nullptr;   // virtual -> overrides
     bool loops = true;                                                 // look for loop Scopes
 
@@ -677,18 +686,37 @@ private:
         }
 
         // An indirect call through a pointer of function type `type` (empty: any type):
-        // any function or lambda of that type whose address the project takes.
-        void indirect_call(const CallExpr* C, const std::string& type) {
-            if (!A.escaped) { R.opaque = true; return; }
+        // any function or lambda of that type whose address the project takes. Gives what
+        // the result may point into: what those functions return, or an argument.
+        Keys indirect_call(const CallExpr* C, const std::string& type) {
+            if (!A.escaped) { R.opaque = true; return {{Kind::Other}}; }
+            Keys out;
+            bool known = false;
             for (const std::string& e : *A.escaped) {
                 size_t a = e.find('|'), b = e.rfind('|');
                 std::string u = e.substr(0, a), t = e.substr(a + 1, b - a - 1);
                 bool sys = e.substr(b + 1) == "sys";
                 if (!type.empty() && t != type) continue;
-                if (const Summary* S = A.by_name(u)) apply_unknown_call(*S, nullptr, {{Kind::Other}}, C);
-                else if (!sys) { R.opaque = true; note("an indirect call may reach unknown code" + where(C)); }
+                known = true;
+                if (const Summary* S = A.by_name(u)) {
+                    apply_unknown_call(*S, nullptr, {{Kind::Other}}, C);
+                    for (const Key& k : S->returns) {
+                        if (k.kind == Kind::PtrParam && k.index >= 0) continue;   // an argument: below
+                        if (k.kind == Kind::PtrParam || k.kind == Kind::StackParam) out.insert({Kind::Other});
+                        else out.insert(k.is_stack() && in_region && !in_scoped ? fresh_key(k.plain()) : k);
+                    }
+                }
+                else if (!sys) { R.opaque = true; out.insert({Kind::Other}); note("an indirect call may reach unknown code" + where(C)); }
             }
-            for (const Expr* a : C->arguments()) leak(keys(a), C, "passed to an indirect call");
+            // None found: unknown. (In the first round none have been collected yet, and a
+            // guess made then would keep itself going through index_anywhere.)
+            if (!known && A.escaped_collected) out.insert({Kind::Other});
+            for (const Expr* a : C->arguments()) {
+                Keys k = keys(a);
+                leak(k, C, "passed to an indirect call");
+                out.insert(k.begin(), k.end());
+            }
+            return out;
         }
         // A number read from a field or from raw memory: an index if indices go there.
         bool field_holds_index(const ValueDecl* D) {
@@ -728,8 +756,7 @@ private:
                 std::string type;
                 if (T->isFunctionPointerType()) type = type_key(T->getPointeeType());
                 else if (T->isFunctionType()) type = type_key(T);
-                indirect_call(C, type);
-                return {{Kind::Other}};
+                return indirect_call(C, type);
             }
             // A virtual call: the method or any override of it in the project.
             if (auto* M = dyn_cast<CXXMemberCallExpr>(C))
@@ -1606,6 +1633,7 @@ int main(int argc, const char** argv) {
             A.index_elems = &index_elems;
             A.index_anywhere = index_anywhere;
             A.escaped = &escaped;
+            A.escaped_collected = round > 0;
             A.overriders = &overriders;
             for (auto* F : u.fns) {
                 std::string id = usr_of(F->getCanonicalDecl());
