@@ -33,16 +33,24 @@ let kind_of_tag = function
   | Some (TPtr _) -> "a pointer" | Some (TOwn (KBuffer, _)) -> "a buffer" | Some (TOwn (KRegion, _)) -> "a region"
   | Some (TStr s) -> "an object of struct " ^ s | Some (TLit _) -> "a string literal array"
   | Some TLoop -> "a loop counter" | Some (TVar t) -> "a " ^ tn t | Some (TFin _) -> "a range fact"
+  | Some (TView _) -> "a string_view" | Some (TPool _) -> "a pool" | Some (TRec _) -> "a record" | Some (TText _) -> "a text value"
   | None -> "not declared here"
 
 let null_hint p = sp "`%s` may be null here: put the use inside `if (%s != nullptr) { ... }`" (nm p) (nm p)
+
+(* why a call cannot stay inside an expression *)
+let call_msg fs gname =
+  if reach2 fs gname gname then
+    sp "`%s` calls itself, so it cannot be called inside an expression here. A recursive call can stay in an expression only when the functions of its recursion take values and pointers only and write nothing but their own variables (no reference parameter, no `p->f = ...`, no buffer write, no other call as a statement), so the call cannot change what the rest of the expression reads. Outside its recursion, only functions with by-value scalar parameters, a number result, no while loop, no ordinary C++ statements and no recursion can be called inside an expression. Call it as its own statement (`int x = %s(...);`)" gname gname
+  else
+    sp "`%s` cannot be called inside an expression: only functions with by-value scalar parameters, a number result, no while loop, no ordinary C++ statements and no recursion. Call it as its own statement (`int x = %s(...);`)" gname gname
 
 (* the innermost sub-expression that has no type, and why *)
 let rec why_expr ss fs g e =
   let ty = ty ss fs g in
   match e with
   | XCall (_, gname, _) when pure_fn ss fs gname = None ->
-      sp "`%s` cannot be called inside an expression: only functions with by-value scalar parameters, a number result, no while loop, no ordinary C++ statements and no recursion. Call it as its own statement (`int x = %s(...);`)" gname gname
+      call_msg fs gname
   | _ ->
   match List.find_opt (fun c -> ty c = None) (children e) with
   | Some c -> why_expr ss fs g c
@@ -105,7 +113,7 @@ let rec why_expr ss fs g e =
                      else sp "elements of `%s` (%s) have no scalar field `%s`" (nm b) (tn t) f)
     | XCall (_, gname, args) ->
         (match pure_fn ss fs gname with
-         | None -> sp "`%s` cannot be called inside an expression: only functions with by-value scalar parameters, a number result, no while loop, no ordinary C++ statements and no recursion. Call it as its own statement (`int x = %s(...);`)" gname gname
+         | None -> call_msg fs gname
          | Some (pts, _) ->
              if List.length pts <> List.length args then sp "`%s` takes %d arguments" gname (List.length pts)
              else
@@ -137,6 +145,7 @@ let rec why_expr ss fs g e =
     | XSize b | XLtSize (_, b) -> sp "`%s` is %s, not a buffer" (nm b) (kind_of_tag (lookup_tag g b))
     | XLtSizeof (_, s) | XSizeof s -> sp "`%s` is not a string literal array" (nm s)
     | XNotNull p -> sp "`%s` is not a pointer" (nm p)
+    | XNotNullF (p, f) -> sp "`%s->%s` is not a pointer field of a pointer known to be non-null here" (nm p) f
     | XCond (_, _, a, b) when ty a <> ty b ->
         sp "`%s`: both values of a conditional need the same type (here %s and %s): cast one" txt
           (match ty a with Some t -> an t | None -> "not a value") (match ty b with Some t -> an t | None -> "not a value")
@@ -207,6 +216,8 @@ let why_args ss fs g fname ps args =
     match List.find_opt (fun (p, a) -> not (arg_ok ss fs g p a)) (List.combine ps args) with
     | Some (PVal (t, x), AExp e) -> why_conv ss fs g t e (sp "parameter `%s` of `%s`" x fname)
     | Some (PRef (t, x), _) -> sp "parameter `%s` of `%s` is a %s&: pass a variable of exactly that type" x fname (tn t)
+    | Some (PPtr (t, x), AExp (XArrow (q, f))) ->
+        sp "parameter `%s` of `%s` is a %s: `%s->%s` can be passed only when `%s` is known to be non-null here and `%s` is a pointer field of that type" x fname (ptr_kind t) (nm q) f (nm q) f
     | Some (PPtr (t, x), _) -> sp "parameter `%s` of `%s` is a %s: pass a pointer of that type or nullptr" x fname (ptr_kind t)
     | Some (PBuf (t, x), _) -> sp "parameter `%s` of `%s` is a GrowBuf<%s>&: pass a buffer with that element type" x fname (tn t)
     | Some (PStruct (s, x), _) -> sp "parameter `%s` of `%s` is a %s&: pass an object of that struct" x fname s
@@ -381,9 +392,16 @@ and item ss fs nofail g it =
        | XNum _ -> ()
        | XVar v -> if not (is_int g v) then found l (sp "the for bound `%s` must be an int variable (it is %s)" (nm v) (kind_of_tag (lookup_tag g v)))
        | _ -> found l (sp "the for bound `%s` must be an int variable or a literal: put it in a variable first (the loop must not change it)" (pc n)));
+      (match body with
+       | IIf (XLt (XVar k', s), [IContinue; IContinue], []) :: _ when k' = k ->
+           (match s with
+            | XNum _ -> ()
+            | _ -> if not (Tscore.nonneg_start g s) then
+                     found l (sp "the loop starts at `%s`, which is not known to be 0 or more: start from a literal, from an enclosing loop's counter (or counter + 1), or from a variable tested with `if (%s >= 0)` around the loop and not written inside it" (pc s) (pc s)))
+       | _ -> ());
       let g' = match n with XVar v -> (v, TLoop) :: g | _ -> g in
       inner ss fs nofail (("$loop", TLoop) :: (k, TLoop) :: g') body l;
-      found l "this for loop does not check (counting loops: for (int k = 0; k < n; k++) with n an int variable or a literal)"
+      found l "this for loop does not check (counting loops: for (int k = s; k < n; k++) with n an int variable or a literal, and s a literal, a variable known to be 0 or more, or a counter + 1)"
   | IWhile (c, body) ->
       if sx_calls c then found l "a call in a while condition runs on every test: call it in the body, into a variable";
       if not (is_cond ss fs g c) then found l (why_expr ss fs g c);
@@ -518,12 +536,16 @@ and item ss fs nofail g it =
   | ICheck _ -> found l "internal check"
   | _ -> found l "this statement does not check"
 
+(* V28: the functions as read from the parser, before desugaring renames their statements:
+   used to find the line of a declaration by its name when the desugared statement has none *)
+let raw_fns : fn list ref = ref []
+
 (* the names a block declares, with their lines, in order *)
 let rec decls items =
   List.concat_map (fun it ->
       let l = !line_of it in
       match it with
-      | IVar (_, x, _) | IPtrNull (_, x) | IPtrMake (_, x, _, _) | IPtrAddr (_, x, _, _) | IPtrCopy (_, x, _)
+      | IVar (_, x, _) | IPtrNull (_, x) | IPtrMake (_, x, _, _) | IHeapNew (_, x, _, _) | IPtrAddr (_, x, _, _) | IPtrCopy (_, x, _)
       | IPtrField (_, x, _, _) | IPtrAddrF (_, x, _, _, _) | IPtrLoad (_, true, x, _) | ILocal (_, x, _)
       | IScope x | IScratch x | IBuf (_, x) | ILit (x, _) | IArr (_, x, _, _)
       | ICall (_, _, (DVar (_, x) | DPtr (_, x)), _) -> [(x, l)]
@@ -532,6 +554,18 @@ let rec decls items =
       | IWhile (_, b) -> decls b
       | IIsland (_, ds, _) -> List.map (fun d -> (d, l)) ds
       | _ -> []) items
+
+(* the line where function [f] declares [x], from the parser's own statements (0 if none) *)
+let name_line f x =
+  match List.find_opt (fun g -> g.fn_name = f) !raw_fns with
+  | Some g -> (try List.assoc x (decls g.fn_body) with Not_found -> 0)
+  | None -> 0
+
+(* the line of [it] in function [f]: its own tag, or the line that declares the name it declares *)
+let line_in f it =
+  match !line_of it with
+  | 0 -> (match decls [it] with (x, _) :: _ -> name_line f x | [] -> 0)
+  | l -> l
 
 let rec first_dup = function
   | [] -> None
@@ -549,7 +583,7 @@ let explain_fn ss fs this h =
   (match h.fn_kind with
    | FRoot -> (match List.find_opt (function PVal ((TyInt | TyU32 | TyI64 | TyU64 | TyBool | TyI8 | TyU8 | TyI16 | TyU16), _) -> false | _ -> true) h.fn_params with
        | Some p -> err 0 (sp "`%s` is a root (called by ordinary code): its parameters must be int, unsigned, long long, unsigned long long or bool values; `%s` is not" where
-                           (match p with PVal (_, x) | PRef (_, x) | PPtr (_, x) | PBuf (_, x) | PStruct (_, x) | PObjV (_, x) | PFn (_, _, x) -> x))
+                           (match p with PVal (_, x) | PRef (_, x) | PPtr (_, x) | PBuf (_, x) | PStruct (_, x) | PObjV (_, x) | PFn (_, _, x) | PPool (_, x) -> x | PView x -> x))
        | None -> ())
    | FObj s when not (vplain (sfuel ss) ss s) ->
        err 0 (sp "`%s` returns a %s by value, so %s must copy memberwise: only scalar fields and such structs, and no destructor" where s s)
@@ -582,22 +616,57 @@ let explain_fn ss fs this h =
        | None -> ());
     (match h.fn_kind with
      | FRoot -> err 0 (sp "`%s` calls itself, and no certified function calls it, so it is a root (called by ordinary code). A root cannot be recursive: put the recursion in a helper and call that from a void root" where)
-     | FPtrT _ | FObj _ -> err 0 (sp "`%s` calls itself and returns a pointer or a struct: a recursive function returns void, bool or a number" where)
+     | FObj _ -> err 0 (sp "`%s` calls itself and returns a struct: a recursive function returns void, bool, a number or a pointer" where)
      | _ -> ());
-    (match List.find_opt (function PPtr _ | PStruct _ -> true | _ -> false) h.fn_params with
-     | Some (PPtr (_, x) | PStruct (_, x)) ->
-         err 0 (sp "`%s` calls itself: a recursive function takes values, references and GrowBuf references only, and `%s` is a pointer or an object" where x)
+    (match List.find_opt (function PStruct _ -> true | _ -> false) h.fn_params with
+     | Some (PStruct (_, x)) ->
+         err 0 (sp "`%s` calls itself: a recursive function takes values, pointers, references and GrowBuf references only, and `%s` is an object" where x)
      | _ -> ());
-    let rec bad = function
+    (* V54: pointer parameters are read only *)
+    let pps = List.map snd (pptrs h.fn_params) in
+    (match List.find_opt (fun it -> not (pparam_ok pps it)) h.fn_body with
+     | Some it ->
+         let rec first = function
+           | [] -> it
+           | x :: r -> if pparam_ok pps x then first r else
+                         (match x with
+                          | IIf (_, t, f) -> if List.for_all (pparam_ok pps) t then first f else first t
+                          | _ -> x) in
+         let bad = match it with IIf (_, t, f) -> first (t @ f) | _ -> it in
+         err (line_in h.fn_name bad) (sp "`%s` calls itself, so its pointer parameters (%s) are read only: none is set again, tested in a while or for loop's condition, or used inside a lambda, a closure or a range loop (each is carried across a recursive call as a plain value and loaded again before each statement that names it). Copy it into a local in a block with no recursive call, or into a helper" where (String.concat ", " pps))
+     | None -> ());
+    (* V28: the same walk as rec_item_ok2: pointers are allowed in a block with no recursive call *)
+    let ns = List.map (fun g -> g.fn_name) (if this = None then rec_group fs h.fn_name else mgroup) in
+    let meth = this <> None in
+    let rec bad fr = function
       | [] -> None
       | it :: r ->
           let inner = match it with
-            | IIf (_, t, f) -> (match bad t with Some x -> Some x | None -> bad f)
-            | IFor (_, _, _, b) | IWhile (_, b) -> bad b
-            | _ -> if rec_item_ok it then None else Some it in
-          (match inner with Some x -> Some x | None -> bad r) in
-    (match bad h.fn_body with
-     | Some it -> err (!line_of it) (sp "`%s` calls itself, so its own body holds no pointers and no local objects (each activation's frame is plain values). Move this into a helper that `%s` calls" where where)
+            | IIf (_, t, f) -> (match bad (fr || rec_free ns t) t with Some x -> Some x | None -> bad (fr || rec_free ns f) f)
+            | IFor (_, _, _, b) | IWhile (_, b) -> bad (fr || rec_free ns b) b
+            | _ -> if (fr && rec_blk_item it) || rec_item_ok it || (not fr && rec_num_item meth ns it) then None else Some it in
+          (match inner with Some x -> Some x | None -> bad fr r) in
+    (match bad false h.fn_body with
+     | Some (ICall (_, _, (DPtr _ | DPtrSet _), _) as it) ->
+         err (line_in h.fn_name it) (sp "`%s` calls itself, so a pointer of its own that a recursive call can follow is set only from null, another pointer, a pointer field or a call of `%s`'s recursion (it is carried across a recursive call as a plain value). Set it from another function's result in a block (if, for or while) that makes no recursive call, or in a helper" where where)
+     | Some it when rec_blk_item it ->
+         err (line_in h.fn_name it) (sp "`%s` calls itself, so a pointer made here (a new object, an address or a pool slot), a local object, a SlotPool, a record buffer or a for_each must live in a block (if, for or while) that makes no recursive call: a recursive call keeps only the plain values of the caller's frame. Move this into such a block, or into a helper that `%s` calls" where where)
+     | Some it -> err (line_in h.fn_name it) (sp "`%s` calls itself, so its own body holds no local objects, SlotPools, record buffers or for_each outside a block that makes no recursive call (each activation's frame is plain values). Move this into a helper that `%s` calls" where where)
+     | None -> ());
+    (* V57: its own pointers that a recursive call can follow *)
+    let xs = List.map snd (fn_nptrs ns h) in
+    (match List.find_opt (fun it -> not (nptr_ok meth ns xs it)) h.fn_body with
+     | Some it ->
+         let rec first = function
+           | [] -> it
+           | x :: r -> if nptr_ok meth ns xs x then first r else
+                         (match x with
+                          | IIf (_, t, f) -> if List.for_all (nptr_ok meth ns xs) t then first f else first t
+                          | IFor (_, n, _, b) when not (List.exists (fun y -> List.mem y xs) (sx_names n)) -> first b
+                          | IWhile (c, b) when not (List.exists (fun y -> List.mem y xs) (sx_names c)) -> first b
+                          | _ -> x) in
+         let bad = match it with IIf (_, t, f) -> first (t @ f) | _ -> it in
+         err (line_in h.fn_name bad) (sp "`%s` calls itself, so its pointers that a recursive call can follow (%s) are each carried across the call as a plain value and loaded again before each statement that names it. So one is set only from null, another pointer, a pointer field or a call of `%s`'s recursion, is not tested in a while or for loop's condition, and is not used inside a lambda, a closure, a range loop or a handler. Copy it into a local in a block with no recursive call, or into a helper" where (String.concat ", " xs) where)
      | None -> ())
   end;
   let nofail = fkind_nofail h.fn_kind in
@@ -617,6 +686,9 @@ let field_rule = function
                            (if t = TyBool then ", or false" else if t = TyChar then ", or 'a'" else "")
   | FPtr (t, f) -> sp "field `%s`: pointer fields point to scalars or plain structs (%s is not)" f (tn t)
   | FBuf (t, f) -> sp "field `%s`: GrowBuf<%s> needs an element type of TopStack memory" f (tn t)
+  | FArr (t, f, n, _) -> sp "field `%s`: a fixed array field is `T %s[N] = {...};` of a scalar type, with 1 to 4096 elements and literal values of its type (%s[%d] is not)" f f (tn t) n
+  | FText (_, f) | FArrF (_, _, f) -> sp "field `%s`: Text and Array fields are allowed only in a RecordBuf record kind" f
+  | FFn (_, _, f, _) -> sp "field `%s`: a function pointer field is initialized to &g, g a function of the file with the same signature" f
   | FStruct (s, f) -> sp "field `%s`: a member struct (%s) must be declared earlier, have no links, and have a constructor without parameters, if any" f s
   | FBase b -> sp "base `%s`: a base struct is declared earlier; the derived struct's fields have names of their own; the base's constructor takes no parameters and does not return early, and its destructor only does scalar work on the object" b
   | FLink (_, opt, t, f, slf) ->

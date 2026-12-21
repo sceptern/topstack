@@ -557,6 +557,7 @@ type sx =
 | XArrow of string * string
 | XIndexF of string * sx * string
 | XNotNull of string
+| XNotNullF of string * string
 | XDiv of bool * sx * sx
 | XFits of aop * sx * sx
 | XPtrOf of string
@@ -619,6 +620,7 @@ type param =
 | PObjV of string * string
 | PFn of fkind * ety list * string
 | PPool of ety * string
+| PView of string
 
 type fpinit =
 | FPName of string
@@ -655,6 +657,7 @@ type item =
 | IFail
 | IDivCk of bool * string * sx * string
 | ILit of string * string
+| IView of string * string
 | IArr of ety * string * int * sx list
 | IPtrLoad of ety * bool * string * sx
 | IReadOr of string * item list
@@ -696,8 +699,12 @@ type item =
 | IPWrite of bool * string * sx * sx
 | ICheck of sx
 | IPtrLocal of ety * string * string
+| IPtrRe of string * string
 | IRecReadAt of int * string * string * string list
    * ((string * string) * item list) list * item list option
+| IHeapNew of ety * string * string * sx list
+| IHeapDel of string
+| IEscNew of ety * string * string * sx list
 
 type lw =
 | W32
@@ -714,6 +721,7 @@ type fdecl =
 | FArrF of ety * ety * string
 | FFn of fkind * ety list * string * string
 | FBase of string
+| FArr of ety * string * int * sx list
 
 type fn = { fn_name : string; fn_kind : fkind; fn_params : param list;
             fn_body : item list; fn_ret : arg }
@@ -826,6 +834,7 @@ type lk =
 | KScal of ety
 | KPtr of ety
 | KBufk of ety
+| KArr of ety * int * sx list
 
 val lfields : int -> sdecl list -> string -> (string * lk) list
 
@@ -953,6 +962,8 @@ val dst_items : sdecl list -> ety -> cdst -> string -> item list
 
 val fail_with : item list -> item list
 
+val opens_owner : item -> bool
+
 val calls_g : string -> item -> bool
 
 val is_rec : fn -> bool
@@ -996,6 +1007,38 @@ val mpfx : string -> int -> string
 val mark_g : string -> (int * fn) list -> bool -> item -> item list
 
 val ref_params : param list -> string list
+
+val sx_names : sx -> string list
+
+val arg_names : arg -> string list
+
+val dst_names : cdst -> string list
+
+val fp_names : fpinit -> string list
+
+val item_names : item -> string list
+
+val pptrs : param list -> (ety * string) list
+
+val pv_name : string -> string
+
+val pload_item : (ety * string) list -> item -> item list
+
+val pload_items : (ety * string) list -> item list -> item list
+
+val rec_free : string list -> item list -> bool
+
+val nptrs : string list -> bool -> item -> (ety * string) list
+
+val fn_nptrs : string list -> fn -> (ety * string) list
+
+val nconv : string list -> item -> item list
+
+val nret : arg -> arg
+
+val nret_item : item -> item
+
+val rfn : fn -> fn
 
 val str_pos : string -> string list -> int
 
@@ -1110,7 +1153,8 @@ val pids : sdecl list -> string list -> ety -> string -> pvar list
 
 val fresh_ids : sdecl list -> string list -> ety -> pvar list
 
-val load : sdecl list -> string list -> ety -> string -> expr -> stmt
+val load :
+  sdecl list -> string list -> ety -> string -> string -> expr -> stmt
 
 val el_item :
   sdecl list -> (string * nk) list -> string list -> int -> item -> (int ->
@@ -1132,6 +1176,7 @@ type tag =
 | TPool of ety
 | TRec of string list
 | TText of ety
+| TView of bool
 
 type env = (string * tag) list
 
@@ -1141,6 +1186,10 @@ val int_max : Zbig.t
 
 val is_int : env -> string -> bool
 
+val fact_first : env -> string -> string -> bool
+
+val nonneg_start : env -> sx -> bool
+
 val var_ty : env -> string -> ety option
 
 val buf_ty : env -> string -> ety option
@@ -1148,6 +1197,8 @@ val buf_ty : env -> string -> ety option
 val is_buf_name : env -> string -> bool
 
 val is_text : env -> string -> bool
+
+val is_view : env -> string -> bool
 
 val pool_ty : env -> string -> ety option
 
@@ -1158,6 +1209,8 @@ val ptr_tag : env -> string -> ((bool * bool) * ety) option
 val is_lit : env -> string -> bool
 
 val slots_ty : env -> string -> ety option
+
+val ptrf_ok : sdecl list -> env -> ety -> string -> string -> bool
 
 val char_ok : Zbig.t -> bool
 
@@ -1197,6 +1250,18 @@ val handler_ok : item -> bool
 
 val rec_item_ok : item -> bool
 
+val rec_blk_item : item -> bool
+
+val pparam_ok : string list -> item -> bool
+
+val grp_call : bool -> string list -> callee -> bool
+
+val rec_num_item : bool -> string list -> item -> bool
+
+val rec_item_ok2 : bool -> string list -> bool -> item -> bool
+
+val nptr_ok : bool -> string list -> string list -> item -> bool
+
 val writes : string -> item -> bool
 
 val has_dot : string -> bool
@@ -1214,6 +1279,8 @@ val is_cond : sdecl list -> fn list -> env -> sx -> bool
 val ptrval_ok : env -> ety -> sx -> bool
 
 val leaf_ok : sdecl list -> fn list -> env -> leaf -> sx -> bool
+
+val arrow_copy_ok : sdecl list -> env -> leaf -> sx -> bool
 
 val store_ok : sdecl list -> fn list -> env -> leaf -> sx -> bool
 
@@ -1248,6 +1315,8 @@ val target_of : sdecl list -> fn list -> env -> callee -> fn option
 
 val ptrfield_ty_ok : sdecl list -> ety -> ety -> string -> bool
 
+val ends_ret : item list -> bool
+
 val chk_item :
   sdecl list -> fn list -> bool -> env -> item -> (env -> bool) -> bool
 
@@ -1265,6 +1334,8 @@ val ret_ok : sdecl list -> fn list -> fn -> env -> bool
 val fn_env : sdecl list -> string option -> fn -> env
 
 val chk_fn : sdecl list -> fn list -> string option -> fn -> bool
+
+val field_lit_ok : ety -> sx -> bool
 
 val sdecl_ok : sdecl list -> fn list -> string list -> sdecl -> bool
 
@@ -1295,6 +1366,8 @@ val has_dollar : string -> bool
 val last_dseg : string -> string -> string
 
 val lam_targ_text : string -> string
+
+val cfn : string -> string
 
 val nm : string -> string
 
@@ -1340,16 +1413,6 @@ val alias_nm : string -> string -> string -> string
 
 val ren_item : string -> string -> item -> item
 
-val sx_names : sx -> string list
-
-val arg_names : arg -> string list
-
-val dst_names : cdst -> string list
-
-val fp_names : fpinit -> string list
-
-val item_names : item -> string list
-
 val hits : string -> string list -> bool
 
 val mentions : string -> item list -> bool
@@ -1383,6 +1446,24 @@ val ploc_x : string -> string -> sx -> sx
 val ploc_i : string -> string -> item -> item
 
 val ploc : string -> string -> item -> item
+
+val pre_targets : string -> item list -> string list
+
+val idx_of : string -> string list -> Zbig.t -> Zbig.t
+
+val w_read : ety -> string -> string list -> Zbig.t -> sx
+
+val w_write : string -> string list -> Zbig.t -> sx -> item list
+
+val scalar_ety : ety -> bool
+
+val may_bind : string -> item -> bool
+
+val ploc_wx : ety -> string -> string -> string list -> sx -> sx
+
+val ploc_wi : string -> string -> string list -> item -> item
+
+val ploc_w : ety -> string -> string -> string list -> item -> item
 
 val writes_item : string -> item -> bool
 
@@ -1446,6 +1527,10 @@ val grp_calls : fn list -> string -> sx -> int
 
 val refs_of_owner : param list -> string list
 
+val ro_item : fn list -> string -> item -> bool
+
+val grp_ro : fn list -> string -> bool
+
 val quiet : fn list -> string -> param list -> string list -> sx -> bool
 
 val owner_pure : param list -> bool -> bool
@@ -1487,7 +1572,18 @@ val targ_text : targ -> string
 
 val inst_name : string -> targ list -> string
 
-val subst_name : (string * targ) list -> string -> string
+val dec_val : string -> Zbig.t -> Zbig.t option
+
+val dec_of : string -> Zbig.t option
+
+val exact_t : ety -> bool
+
+val targ_expr :
+  (string * ety option) list -> (string * targ) list -> string -> string
+  option
+
+val subst_name_p :
+  (string * ety option) list -> (string * targ) list -> string -> string
 
 val subst_ty : (string * targ) list -> ety -> ety
 
@@ -1518,7 +1614,9 @@ val lam_inst_ok :
 
 val sinst_name : string -> targ list -> string
 
-val sinst : stmpl -> targ list -> sdecl option
+val lam_vcaps : fn list -> string -> (ety * string) list option
+
+val sinst : fn list -> stmpl -> targ list -> sdecl option
 
 val quiet_sx : sx -> bool
 
@@ -1649,7 +1747,163 @@ val rd_struct : sdecl -> sdecl option
 
 val rd_file : file -> file option
 
+val sd_deps : sdecl -> string list
+
+val take_ready : string list -> sdecl list -> (sdecl * sdecl list) option
+
+val order_structs : int -> sdecl list -> sdecl list
+
 val desugar_file0 : file -> file option
+
+val hn_any : item -> bool
+
+val hn_in : item list -> bool
+
+val mk_any : item -> bool
+
+val mk_ctx : bool -> item -> bool
+
+val mk_fn_bad : fn -> bool
+
+val sd_fns : sdecl -> fn list
+
+val all_fns : file -> fn list
+
+val hsz : item -> int
+
+val hbsize : item list -> int
+
+val hn_scope : int -> string list -> item list -> bool
+
+val hn_body : item list -> bool
+
+val hd_find : string -> item list -> item list -> (ety * item list) option
+
+val hd_ty : sdecl list -> string list -> ety -> bool
+
+val is_scope_it : item -> bool
+
+val hd_blk :
+  sdecl list -> string list -> int -> item list -> item list -> bool
+
+val hd_body : sdecl list -> string list -> item list -> bool
+
+val tparams : (string * ety option) list -> string list
+
+val esc_rg : string -> string
+
+val hn_expand : item -> item
+
+val esc_tg : item -> string list
+
+val esc_ins : string list -> int -> item list -> item list
+
+val esc_fn : fn -> fn
+
+val hn_fn : fn -> fn
+
+val hn_struct : sdecl -> sdecl
+
+val sd_bodies : sdecl -> item list list
+
+val sd_link : sdecl -> bool
+
+val hd_file : file -> bool
+
+val hn_file : file -> file option
+
+val ft_etys : ety list
+
+val ft_fail_nm : ety -> string
+
+val ft_catch_nm : ety -> string
+
+val ft_reserved : string -> bool
+
+val ft_fail_ty : string -> ety option
+
+val ft_catch_ty : string -> ety option
+
+val ft_any_ty : string -> ety option
+
+val ft_throw : item -> (ety * sx) option
+
+val ft_catch : item -> ((((int * ety) * string) * string) * arg list) option
+
+val ft_names : item -> string list
+
+val ft_direct : fn -> string list
+
+val ft_th : fn list -> int -> string list -> string list
+
+val ft_nodtor : int -> sdecl list -> string -> bool
+
+val ft_ety_ok : sdecl list -> ety -> bool
+
+val ft_param_ok : sdecl list -> param -> bool
+
+val ft_in : string list -> string -> bool
+
+val ft_bad : string list -> string -> bool
+
+val ft_clean : string list -> string list -> bool
+
+val ft_kind : fn list -> string -> fkind option
+
+val ft_flags : arg list
+
+val ft_jumpable : sdecl list -> item -> bool
+
+val ft_it :
+  sdecl list -> fn list -> string list -> ety -> bool -> item -> item -> item
+  list option
+
+val ft_blk :
+  sdecl list -> fn list -> string list -> ety -> bool -> item -> item list ->
+  item list option
+
+val ft_cvars : item -> string list
+
+val ft_rn1 : string -> string -> string option
+
+val ft_rn : string list -> string -> string
+
+val ft_fn : sdecl list -> fn list -> string list -> ety -> fn -> fn option
+
+val ft_all : ('a1 -> 'a2 option) -> 'a1 list -> 'a2 list option
+
+val ft_file : file -> file option
+
+val sx_arg : param -> sx -> arg
+
+val rp_call : fn list -> ety -> sx -> (item * string) option
+
+val rp_item : fn list -> ety -> item -> item list
+
+val rp_fn : fn list -> fn -> fn
+
+val rp_file : file -> file
+
+val up_rg : string
+
+val ue_has : item -> bool
+
+val nosx : sx -> bool
+
+val ue_ok : item -> bool
+
+val ue_rn : (string -> string) -> item -> item
+
+val ue_fn : fn -> bool
+
+val ue_call : sdecl list -> fn list -> string -> item -> item list
+
+val ue_blk :
+  sdecl list -> fn list -> int -> string list -> item list -> item list
+
+val ue_fnb : sdecl list -> fn list -> fn -> fn
+
+val ue_file : file -> file
 
 val desugar_file : file -> file option
 

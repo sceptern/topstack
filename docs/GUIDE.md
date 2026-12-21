@@ -18,12 +18,14 @@ The pieces of topstack in detail, how to use them, and how they work. The
   [`Ref16`](#ref16t-and-optref16t-2-byte-links-for-big-structures),
   [`Link8`](#link8t-and-optlink8t-1-byte-links-set-once),
   [which to use](#which-link-to-use)
-- [`HashMap<K, V>`](#hashmapk-v-keys-to-values-looked-up-by-index),
+- [HeapPool: `heap_new`, `heap_delete` and `Escape<T>`](#heappool-heap_new-heap_delete-and-escapet),
+  [`HashMap<K, V>`](#hashmapk-v-keys-to-values-looked-up-by-index),
   [`SlotArray<T>`](#slotarrayt-positions-you-choose-each-empty-or-full),
   [`SlotPool<T>`](#slotpoolt-objects-freed-one-at-a-time),
   [`Tracked<T>` and `SafePtr<T>`](#trackedt-and-safeptrt-pointers-that-know-when-their-object-is-gone),
   [`Inspector`](#inspector-what-the-stacks-hold)
 - [Finding where Scopes go: topstack-scopes](#finding-where-scopes-go-topstack-scopes)
+- [Converting new and delete: topstack-heap-convert](#converting-new-and-delete-topstack-heap-convert)
 - [Tests](#tests)
 - [How it works](#how-it-works)
 
@@ -40,6 +42,9 @@ The pieces of topstack in detail, how to use them, and how they work. The
 | `topstack/link8.hpp` | `Link8<T>`, `OptLink8<T>` |
 | `topstack/records.hpp` | `RecordBuf<Kinds...>`, `Text`, `Array`: records of different sizes |
 | `topstack/slot_pool.hpp` | `SlotPool<T>`: objects freed one at a time |
+| `topstack/slot_array.hpp` | `SlotArray<T>`: slots at positions you choose, each empty or full |
+| `topstack/hash_map.hpp` | `HashMap<K, V>`: a hash map looked up by index |
+| `topstack/heap_pool.hpp` | `heap_new`, `heap_delete`, `Escape<T>`: heap objects in a pool per type, freed by Scopes |
 | `topstack/safe_ptr.hpp` | `Tracked<T>`, `SafePtr<T>`: pointers that know when their object is gone |
 | `topstack/pmr.hpp` | `StackResource`, for the standard `std::pmr` containers |
 | `topstack/fail.hpp` | `fail`, `catch_from`: return an error from any depth |
@@ -381,6 +386,75 @@ So: `Ref` for small, hot data or data that changes; `Ref16` for big structures;
 on interp. On tree, `Link8` uses 22% less memory than `Ref16` but is 27% slower here
 (on another machine it was faster), so measure on yours.
 
+### HeapPool: `heap_new`, `heap_delete` and `Escape<T>`
+
+`<topstack/heap_pool.hpp>`. A replacement for `new` and `delete`, for objects that don't
+fit a stack: each type gets a pool of its own, on each thread, and a `Scope` frees what
+was made inside it.
+
+```cpp
+// Outside any Scope: like new and delete.
+Node* a = topstack::heap_new<Node>(1);          // constructor arguments, as with make
+topstack::heap_delete(a);
+
+// Inside a Scope: everything heap_new makes is freed at the Scope's closing brace.
+{
+    topstack::Scope scope;
+    Node* list = nullptr;
+    for (int i = 0; i < 1000; ++i) list = topstack::heap_new<Node>(i, list);
+    Node* tmp = topstack::heap_new<Node>(7);
+    topstack::heap_delete(tmp);                 // deleting early is allowed too
+}                                               // the 1000 nodes are freed here
+```
+
+**`Escape<T>`, for an object that outlives the Scope it is made in.** It belongs to the
+Scope one level out instead, and is used like a pointer:
+
+```cpp
+// Temporaries under this function's Scope; only the result leaves.
+topstack::Escape<Node> sum_of(int n) {
+    topstack::Scope scope;
+    int sum = 0;
+    for (int i = 1; i <= n; ++i) sum += topstack::heap_new<Node>(i)->value;   // freed at }
+    return topstack::Escape<Node>(sum);         // owned by the caller's Scope
+}
+
+{
+    topstack::Scope outer;
+    topstack::Escape<Node> total = sum_of(10);  // total->value is 55
+}                                               // freed here
+```
+
+With no Scope one level out, an `Escape` object belongs to nobody, like a `heap_new`
+object outside any Scope: `heap_delete` it yourself. There is no way to turn a
+`heap_new` pointer into an `Escape`, since its Scope rewinds it at the brace; the type
+is what lets the verifier allow an `Escape` to leave a Scope and refuse a `heap_new`
+pointer that does.
+
+- **Memory only ever holds one type.** Each 4 KB page belongs to one type's pool for
+  good, even after it is freed and reused, so a pointer kept past `heap_delete` reads
+  another object of the same type, never some other type's bytes. A `heap_delete` of a
+  pointer HeapPool didn't hand out, or one into the middle of an object, stops the
+  program.
+- **Deleting twice:** for an object a Scope owns, or an `Escape` object, a second
+  delete stops the program. For an object made outside any Scope, it isn't caught: the
+  slot goes onto the free list twice, and two later `heap_new` calls can return the same
+  object. The verifier rejects double deletes in code it certifies, and
+  topstack-heap-convert reports them.
+- **Deleting through a base pointer** works: `heap_delete(shape)` finds the object's
+  real pool and checks its vtable against the pool's type.
+- **Inside a Scope, `heap_new` is a bump allocation** on that type's own stack, and the
+  Scope rewinds it, running destructors first. A program that doesn't use HeapPool pays
+  only a few thread-local counter updates per Scope.
+- **Memory** comes from the system in 32 MB segments, of which only what is used is made
+  writable. `topstack::heap_trim()` gives this thread's empty memory back now, and
+  `heap_resident_bytes()` says how much is in use.
+- **Certified code** can use `heap_new`, `heap_delete` and `Escape`: the verifier checks
+  that no `heap_new` pointer outlives its Scope and that nothing is used after it is
+  deleted. To turn an existing program's `new` and `delete` into these, see
+  [topstack-heap-convert](#converting-new-and-delete-topstack-heap-convert).
+- **Linux and macOS:** it uses `mmap`.
+
 ### `HashMap<K, V>`: keys to values, looked up by index
 
 `<topstack/hash_map.hpp>`. An open-addressing hash table in TopStack memory: one control
@@ -562,6 +636,64 @@ stack. It doesn't yet look at `if` blocks or other plain blocks, or at stacks it
 name at the start of the function (a local `unique_ptr<Stack>`), and code outside
 `compile_commands.json` is unknown, so a function calling it gets no Scope. The Scope
 is named `scope`; a function that already has a `scope` needs it renamed.
+
+
+### heap_new and Escape
+
+The tool knows HeapPool's rules. Any open Scope owns the objects `topstack::heap_new`
+makes inside it, whatever stack the Scope is for, so a function or loop body gets a
+Scope only when none of its heap_new objects outlives it, and then just one plain
+`topstack::Scope scope;`, which serves for the heap objects and the plain stack. A
+`topstack::Escape<T>` belongs to the Scope one level out. The tool counts the function's
+own Scopes open at the Escape:
+
+- two or more: the owner is inside the function, and nothing leaves it;
+- one: the owner is the caller's innermost Scope, so the object is treated like a
+  returned heap_new object, and a caller that keeps it inside can get a Scope;
+- none: the owner depends on Scopes the tool might add, so it adds none to that
+  function or its callers.
+
+A loop body around an Escape never gets a Scope, because that Scope would become the
+owner.
+
+## Converting new and delete: topstack-heap-convert
+
+`tools/topstack-migration/topstack_heap_convert.py` turns plain `new` and `delete` into
+`topstack::heap_new` and `topstack::heap_delete`, adds the Scopes, and runs the verifier
+on the result. It needs libclang for Python.
+
+```
+python3 tools/topstack-migration/topstack_heap_convert.py src.cpp -o out.cpp \
+    --hoist-print-args --scopes tools/topstack-scopes/build/topstack-scopes \
+    --verify verifier/certify.py --goose path/to/goose --include include \
+    --drop-refused-deletes -- -std=c++20 -Iinclude
+```
+
+- The swap alone keeps what the program does: outside any Scope a heap_new object lives
+  until heap_delete. `new T` becomes `heap_new<T>()`, which zeroes the object.
+- It leaves alone, and lists, `new T[n]` and `delete[]`, placement new, `new auto`, news
+  written by a macro, a new handed to a smart pointer or a class with its own destructor,
+  and a delete of memory from any of those.
+- Every heap_delete whose pointer, or a copy of it (a variable, a struct it was stored
+  in), is used or deleted again on a path that can run after it in the same function is
+  reported as a use after free or a double delete. The original program has the same
+  bug. The check follows branches, loops, return and throw: a use in the other branch of
+  an if, or after a return, is not reported, and a variable given a new value after the
+  delete no longer counts. Reading a field through the pointer before the delete
+  (`Node* next = p->next;`) makes no copy, and a null test of a freed pointer is not a
+  use. The check stays inside one function: a copy handed to another function and used
+  there is the verifier's to catch.
+- `--scopes` lets topstack-scopes add the Scopes that are safe.
+- `--verify` runs the verifier and says what each refusal means.
+- `--drop-refused-deletes` removes a heap_delete the verifier refuses (the pointer was
+  copied or passed on first, or made in an outer block) when a Scope opened earlier in
+  the same function frees the object anyway and nothing uses it after the delete, then
+  checks again. Memory then comes back at the Scope's brace, not at the delete.
+- `--hoist-print-args` copies printf arguments that aren't plain locals into locals,
+  since the certified subset prints only those.
+
+`tools/topstack-migration/tests/check.sh` (set `GOOSE` for the verifier part) runs it on six
+correct and eight buggy programs.
 
 ## Tests
 

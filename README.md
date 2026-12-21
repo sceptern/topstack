@@ -125,11 +125,15 @@ buf.push(Node{1, l, r});         // stops (debug): the temporary is on the nativ
 | `Ref`, `Ref16`, `Link8` (and `Opt...`) | 4-, 2- and 1-byte links between objects |
 | `RecordBuf<Kinds...>` | records of different kinds and sizes, back to back |
 | `SlotPool<T>` | objects freed one at a time, slots reused |
+| `SlotArray<T>` | slots at positions you choose, each empty or full |
+| `HashMap<K, V>` | a hash map: integer, plain-struct and `string_view` keys, looked up by index |
+| `HeapPool`: `heap_new`, `heap_delete`, `Escape<T>` | heap objects, in a pool per type; inside a `Scope` they're freed at its closing brace |
 | `Tracked<T>`, `SafePtr<T>` | pointers that stop the program if used after their object is gone |
 | `StackResource` | the standard `std::pmr` containers on a stack |
 | `fail`, `catch_from` | return an error from any depth |
 | `Inspector` | what each stack holds, for debugging |
 | `tools/topstack-scopes` | a Clang tool that finds where Scopes can go, and writes them in |
+| `tools/topstack-migration` | turns `new`/`delete` into `heap_new`/`heap_delete`, and can move a file toward the certified subset |
 
 **[docs/GUIDE.md](docs/GUIDE.md)** describes each piece with examples, the tool, and how
 topstack works inside.
@@ -659,8 +663,8 @@ and the C++ versions with both GCC and Clang, and Goose's tree benchmarks also w
 
 ## Roadmap
 
-- **Verifier:** more of C++ (overloading, fixed arrays as fields, a hash map), and more of
-  Goose (tagged unions, slices, concurrency).
+- **Verifier:** certifying code that uses `HashMap` and `SlotArray`, and more of Goose
+  (tagged unions, slices, concurrency).
 - **Compiler tools:** a Clang plugin that checks topstack's rules at compile time, then an
   LLVM pass that passes the stack's top through calls in registers, as Goose does.
 - **Safety:** tell AddressSanitizer about rewinds, so use after a `Scope` is caught like use

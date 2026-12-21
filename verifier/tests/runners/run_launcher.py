@@ -145,6 +145,35 @@ void kernel(int n) {
         check("unnamed-namespace certified object accepted",
               launcher + flags + ["-c", "method-local.cpp", "-o", "method-local.o"],
               output="method-local.o")
+        # V32: the launcher marks buffer and pool reference parameters `__restrict` by itself,
+        # certifies that copy and compiles it; quoted includes and the dependency file still
+        # name the original.
+        c71 = (HERE / "tests/certified/c71_restrict_buffers.cpp").read_text().replace(" __restrict", "")
+        write("local.hpp", "#pragma once\ninline int local_value() { return 3; }\n")
+        write("marked.cpp", c71.replace("#include <cstdint>", '#include <cstdint>\n#include "local.hpp"', 1))
+        check("auto __restrict on buffer parameters",
+              launcher + flags + ["-fwrapv", "-MD", "-MF", "marked.d", "-c", "marked.cpp", "-o", "marked.o"],
+              output="marked.o")
+        copy = (work / "marked.o.restrict" / "marked.cpp").read_text()
+        dep = (work / "marked.d").read_text()
+        if copy.count("& __restrict") != 3 or copy.replace(" __restrict", "") != (work / "marked.cpp").read_text():
+            raise AssertionError("auto __restrict: the copy is not the source with three parameters marked")
+        if "marked.o.restrict" in dep or str(work / "marked.cpp") not in dep or "local.hpp" not in dep:
+            raise AssertionError(f"auto __restrict: dependency file does not name the original\n{dep}")
+        print("ok auto __restrict copy and dependency file", flush=True)
+        result = subprocess.run(launcher + flags + ["-fwrapv", "-c", "marked.cpp", "-o", "marked2.o"],
+                                cwd=work, env=env, text=True, capture_output=True, timeout=120)
+        if "3 parameter(s) marked __restrict" not in result.stderr:
+            raise AssertionError(f"auto __restrict: no note in the build output\n{result.stderr}")
+        print("ok auto __restrict note", flush=True)
+        check("auto __restrict off", launcher + flags + ["-fwrapv", "-c", "marked.cpp", "-o", "off.o"],
+              output="off.o", extra_env={"TOPSTACK_AUTO_RESTRICT": "0"})
+        if (work / "off.o.restrict").exists():
+            raise AssertionError("auto __restrict off: a copy was written")
+        write("twice.cpp", c71.replace("add_bytes(a, b);", "add_bytes(a, a);"))
+        check("auto __restrict keeps the original's refusal",
+              launcher + flags + ["-fwrapv", "-c", "twice.cpp", "-o", "twice.o"],
+              "one variable is passed by reference twice", "twice.o")
         write("address.cpp", (work / "private.cpp").read_text() + "\nauto escaped = &twice;\n")
         check("ordinary code cannot expose a helper address",
               launcher + flags + ["-fwrapv", "-c", "address.cpp", "-o", "address.o"],

@@ -73,6 +73,7 @@ one loops.cpp
 one tmpl.cpp
 one index.cpp
 one vector.cpp
+one heap.cpp
 
 # A project of five files, through compile_commands.json.
 p=$tmp/project

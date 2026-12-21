@@ -1,0 +1,94 @@
+[
+ {
+  "file": "c117_pointer_walk_three_fields.cpp",
+  "root": "walk",
+  "fuel": 200000,
+  "args": [
+   9
+  ],
+  "expect": "below_right=9 below_left=-1 steps=3"
+ },
+ {
+  "file": "c117_pointer_walk_three_fields.cpp",
+  "root": "walk",
+  "fuel": 200000,
+  "args": [
+   5
+  ],
+  "expect": "below_right=-1 below_left=5 steps=3"
+ },
+ {
+  "file": "c117_pointer_walk_three_fields.cpp",
+  "root": "walk",
+  "fuel": 200000,
+  "args": [
+   12
+  ],
+  "expect": "below_right=-1 below_left=-1 steps=2"
+ },
+ {
+  "file": "c116_recursive_pointer_results.cpp",
+  "root": "run",
+  "fuel": 5000000,
+  "args": [
+   5,
+   11
+  ],
+  "expect": "found=6 fsum=255 j=11 hi=10 mx=10 anc=5"
+ },
+ {
+  "file": "c116_recursive_pointer_results.cpp",
+  "root": "run",
+  "fuel": 20000000,
+  "args": [
+   20,
+   37
+  ],
+  "expect": "found=20 fsum=8422 j=37 hi=36 mx=36 anc=18"
+ },
+ {
+  "file": "c20_links.cpp",
+  "root": "chain",
+  "fuel": 2000000,
+  "args": [
+   1
+  ],
+  "expect": "sum=1"
+ },
+ {
+  "file": "c20_links.cpp",
+  "root": "chain",
+  "fuel": 2000000,
+  "args": [
+   5
+  ],
+  "expect": "sum=25"
+ },
+ {
+  "file": "c20_links.cpp",
+  "root": "chain",
+  "fuel": 2000000,
+  "args": [
+   9
+  ],
+  "expect": "sum=81"
+ },
+ {
+  "file": "c118_escape_returned_from_helper.cpp",
+  "root": "work",
+  "fuel": 200000,
+  "args": [
+   5
+  ],
+  "expect": "s=15"
+ },
+ {
+  "file": "c118_escape_returned_from_helper.cpp",
+  "root": "work",
+  "fuel": 200000,
+  "args": [
+   -3
+  ],
+  "expect": "s=7"
+ }
+]

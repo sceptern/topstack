@@ -83,6 +83,7 @@ let rec expr = function
   | List [Atom "arrow"; Atom p; Atom f] -> XArrow (p, f)
   | List [Atom "indexf"; Atom b; i; Atom f] -> XIndexF (b, expr i, f)
   | List [Atom "notnull"; Atom p] -> XNotNull p
+  | List [Atom "notnullf"; Atom p; Atom f] -> XNotNullF (p, f)
   | List [Atom "div"; a; b] -> XDiv (false, expr a, expr b)
   | List [Atom "rem"; a; b] -> XDiv (true, expr a, expr b)
   | List [Atom "ptrof"; Atom p] -> XPtrOf p
@@ -152,6 +153,10 @@ let rec item = function
   | List [Atom "pool"; t; Atom o] -> IPool (ety t, o)
   | List [Atom "tpool"; t; Atom o] -> IPoolT (ety t, o)
   | List [Atom "ptrlocal"; t; Atom p; Atom x] -> IPtrLocal (ety t, p, x)
+  | List [Atom "ptrre"; Atom p; Atom x] -> IPtrRe (p, x)        (* V38 *)
+  | List (Atom "heapnew" :: t :: Atom p :: Atom o :: es) -> IHeapNew (ety t, p, o, List.map expr es)   (* V27 *)
+  | List [Atom "heapdel"; Atom p] -> IHeapDel p                                                       (* V30 *)
+  | List (Atom "escnew" :: t :: Atom p :: Atom o :: es) -> IEscNew (ety t, p, o, List.map expr es)    (* V49 *)
   | List (Atom "poolidx" :: t :: Atom x :: Atom o :: es) -> IPoolIdx (ety t, x, o, List.map expr es)
   | List [Atom "safe"; t; Atom s; Atom o; i] -> ISafe (ety t, s, o, expr i)
   | List [Atom "sstore"; Atom s; e] -> ISafeStore (s, expr e)
@@ -193,11 +198,16 @@ let rec item = function
     when (match c with List _ -> true | _ -> false) -> ICall (int_of_string site, callee c, dst d, List.map arg args)
   | List (Atom "call" :: Atom site :: Atom g :: args) -> ICall (int_of_string site, CFree g, DBool, List.map arg args)
   | List [Atom "fail"] -> IFail
+  | List [Atom "throw"; Atom site; t; e] ->                                       (* V36: topstack::fail<E>(e); *)
+      ICall (int_of_string site, CFree (ft_fail_nm (ety t)), DNone, [AExp (expr e)])
+  | List (Atom "catch" :: Atom site :: t :: Atom x :: Atom g :: args) ->         (* V36: auto x = catch_from<E>(g, ...); *)
+      ICall (int_of_string site, CFree (ft_catch_nm (ety t)), DAuto x, AName g :: List.map arg args)
   | List [Atom "ret"; a] -> IRet (arg a)
   | List [Atom "objcopy"; Atom st; Atom a; Atom b] -> IObjCopy (st, a, b)
   | List [Atom "objset"; Atom st; Atom a; Atom b] -> IObjSet (st, a, b)
   | List [Atom "divck"; Atom m; Atom x; a; Atom b] -> IDivCk (m = "rem", x, expr a, b)
   | List (Atom "lit" :: Atom x :: codes) -> ILit (x, text codes)
+  | List (Atom "view" :: Atom x :: codes) -> IView (x, text codes)          (* V43 *)
   | List (Atom "arr" :: t :: Atom x :: Atom n :: es) -> IArr (ety t, x, int_of_string n, List.map expr es)
   | List [Atom "ptrload"; t; Atom d; Atom q; e] -> IPtrLoad (ety t, d = "decl", q, expr e)
   | List [Atom "break"] -> IBreak
@@ -235,6 +245,7 @@ and param = function
   | List [Atom "ptr"; t; Atom x] -> PPtr (ety t, x)
   | List [Atom "buf"; t; Atom x] -> PBuf (ety t, x)
   | List [Atom "pool"; t; Atom x] -> PPool (ety t, x)
+  | List [Atom "view"; Atom x] -> PView x                                   (* V43 *)
   | List [Atom "struct"; Atom s; Atom x] -> PStruct (s, x)
   | List [Atom "objv"; Atom s; Atom x] -> PObjV (s, x)
   | List [Atom "fnp"; rk; List (Atom "pts" :: ts); Atom x] -> PFn (fkind rk, List.map ety ts, x)   (* V23 *)
@@ -254,6 +265,7 @@ let fdecl = function
   | List [Atom "buf"; t; Atom f] -> FBuf (ety t, f)
   | List [Atom "text"; t; Atom f] -> FText (ety t, f)
   | List [Atom "arrf"; t; lt; Atom f] -> FArrF (ety t, ety lt, f)
+  | List (Atom "arrfield" :: t :: Atom f :: Atom n :: es) -> FArr (ety t, f, int_of_string n, List.map expr es)   (* V34 *)
   | List [Atom "fnfield"; rk; List (Atom "pts" :: ts); Atom f; Atom g] -> FFn (fkind rk, List.map ety ts, f, g)   (* V23 *)
   | List [Atom "struct"; Atom st; Atom f] -> FStruct (st, f)
   | List [Atom "base"; Atom b] -> FBase b                       (* V26 *)
@@ -406,7 +418,28 @@ let () =
         let ad = fp_addrs ss fs1 and fsg = fp_fields ss in
         let bad = List.filter (fun h -> not (is_factory h) && ds_fn ss fs1 ad fsg gm h.fn_name [] h = None) fs1
                   @ List.filter (fun h -> ds_factory ss fs1 ad fsg gm h = None) fs1 in
-        let why = "a form could not be rewritten: a conditional (?:) on the right of && or ||, or in a loop's \
+        let v36why = "topstack::fail or catch_from is used in a way the verifier cannot rewrite: fail may be called \
+only in a free function that is not the root and is not a template or method; such a function, and any that \
+calls it, must return void or a plain value (not a struct) and be reached from the root only through \
+catch_from; every fail and catch_from in a file must use one error type, an integer or bool; a call of such a \
+function must be a statement of its own or `x = f(...)` / `T x = f(...)`, not part of a larger expression; and \
+such a function may not hold a SlotPool, scratch area, record buffer, text view, lambda or a value whose type \
+has a destructor, since fail skips destructors" in
+        let has_sub t u = let n = String.length t and m = String.length u in
+          let rec go i = i + m <= n && (String.sub t i m = u || go (i + 1)) in go 0 in
+        let v38why = "a pointer to a local is re-pointed (`p = &y;`) in a way the verifier cannot rewrite: \
+it must point to locals of a number or bool type, not structs; every local it points to must be declared before the \
+pointer, in the same block or an outer one; and the pointer may only be read (`*p`) or written (`*p = e;`), not \
+copied, passed on, compared or returned" in
+        let v39bad = List.exists (fun st -> List.exists (fun args ->
+            List.length args = List.length st.stm_params &&
+            List.exists2 (fun (p, k) a -> k = None && (match a with TAType t -> is_scalar t | _ -> false)
+                            && List.exists (function FStruct (s, _) -> s = p | _ -> false) st.stm_decl.sd_fields)
+              st.stm_params args) st.stm_insts) f0.fl_stmpls in
+        let v39why = "a struct template's field `T f;` (no initializer) is filled with a number type: it would be left unset. Fill T with a struct, or write the field as `T f{};` (zero for a number)" in
+        let why = if ft_file f0 = None then v36why
+                  else if v39bad then v39why
+                  else if has_sub (read_file prog) "(ptrre " then v38why else "a form could not be rewritten: a conditional (?:) on the right of && or ||, or in a loop's \
 condition (compute it into a variable first); a range for whose body grows, shrinks, moves or passes on its buffer; \
 a moved-from buffer named again, or one not declared earlier in the same block; a lambda with a value result \
 whose body does not end with return; a function pointer set to a function of another kind; or a call of the \
@@ -451,6 +484,122 @@ not named by a make_index result; or a RecordBuf both marked and edited" in
         let badr = if rd_file f0 = None then
                      List.find_opt (fun h -> rd_fn h = None) (f0.fl_fns @ List.concat_map (fun d -> d.sd_methods) f0.fl_structs)
                    else None in
+        (* V29, V30: topstack::make in a function or lambda that cannot report failure (hn_file refuses it) *)
+        let badmk = List.find_opt mk_fn_bad (all_fns f0) in
+        (match badmk with
+         | Some h ->
+           (* the line of the first such make in it (untrusted, a report) *)
+           let rec first nf = function
+             | [] -> None
+             | (IPtrMake _ as it) :: r -> if nf then Some it else first nf r
+             | it :: r ->
+               let inner = match it with
+                 | IIf (_, t, f) -> (match first nf t with Some x -> Some x | None -> first nf f)
+                 | IFor (_, _, _, b) | IWhile (_, b) | IGuard (_, b) | IReadOr (_, b) | IRec (_, _, _, _, _, b)
+                 | IRange (_, _, _, _, b) -> first nf b
+                 | ILam (_, _, _, _, rk, b) -> first (fkind_nofail rk) b
+                 | IForEach (_, _, _, hs, d) | IRecReadAt (_, _, _, _, hs, d) ->
+                   List.fold_left (fun acc ((_, _), b) -> match acc with Some _ -> acc | None -> first nf b)
+                     (match d with Some b -> first nf b | None -> None) hs
+                 | IRecEdit (_, _, _, hs) ->
+                   List.fold_left (fun acc ((_, _), b) -> match acc with Some _ -> acc | None -> first nf b) None hs
+                 | _ -> None in
+               (match inner with Some x -> Some x | None -> first nf r) in
+           let ln = match first (fkind_nofail h.fn_kind) h.fn_body with Some it -> (try List.assq it !lines with Not_found -> 0) | None -> 0 in
+           Printf.printf "DIAG\t%s\t%d\tallocating with topstack::make is not allowed in a void or value function (or such a lambda): it can return early, and these functions cannot report failure. Do it in a root or a bool helper, or use topstack::heap_new, which never fails\n" h.fn_name ln
+         | None ->
+        (* V27, V30: topstack::heap_new or heap_delete outside what hn_file allows *)
+        if hn_file f0 = None then begin
+          let pats = List.map (fun tm -> (tparams tm.tm_params, tm.tm_fn)) f0.fl_tmpls
+                     @ List.concat_map (fun st -> List.map (fun h -> (tparams st.stm_params, h)) (sd_fns st.stm_decl)) f0.fl_stmpls in
+          let plainf = List.map (fun h -> ([], h)) (f0.fl_fns @ List.concat_map sd_fns f0.fl_structs) in
+          (* V50: which heap_delete fails, and which part of hd_blk's rule (untrusted, a report;
+             it walks the blocks as hd_blk does and tests the same conditions in the same order) *)
+          let hd_why ss tps body =
+            let ln it = try List.assq it !lines with Not_found -> 0 in
+            let ( |? ) a b = match a with Some _ -> a | None -> Lazy.force b in
+            let rec made p b = List.exists (fun it -> match it with
+              | IHeapNew (_, q, _, _) | IEscNew (_, q, _, _) -> q = p
+              | IIf (_, t, f) -> made p t || made p f
+              | IFor (_, _, _, bb) | IWhile (_, bb) | IGuard (_, bb) | IReadOr (_, bb) | IRec (_, _, _, _, _, bb)
+              | IRange (_, _, _, _, bb) | ILam (_, _, _, _, _, bb) -> made p bb
+              | IForEach (_, _, _, hs, d) | IRecReadAt (_, _, _, _, hs, d) ->
+                List.exists (fun ((_, _), bb) -> made p bb) hs || (match d with Some bb -> made p bb | None -> false)
+              | IRecEdit (_, _, _, hs) -> List.exists (fun ((_, _), bb) -> made p bb) hs
+              | _ -> false) b in
+            let rec blk pre b = match b with
+              | [] -> None
+              | (IHeapDel p as it) :: r ->
+                (match hd_find p pre [] with
+                 | None when made p body -> Some (it, Printf.sprintf "`%s` was made by topstack::heap_new in an enclosing block, not in this one. heap_delete frees only a pointer made earlier in its own block; leave the delete out and the Scope frees the object" p)
+                 | None -> Some (it, Printf.sprintf "`%s` was not made by topstack::heap_new (or declared as a topstack::Escape<T>) in this function: heap_delete frees only such a pointer, not a parameter, another pointer or a variable's address" p)
+                 | Some (t, mid) ->
+                   if not (hd_ty ss tps t) then
+                     Some (it, Printf.sprintf "`%s` points to a struct that is not plain (it has a destructor); such an object is freed when its Scope ends, so leave out the delete" p)
+                   else if List.exists is_scope_it mid then
+                     Some (it, Printf.sprintf "a topstack::Scope opens between `%s`'s heap_new and this delete, so the object is no longer in the innermost Scope" p)
+                   else match List.find_opt (fun x -> mentions p [ploc p "$hd" x]) mid with
+                   | Some x -> Some (it, Printf.sprintf "`%s` is copied, reassigned, passed to a call or captured at line %d, before the delete; until the delete it may be used only as *%s, %s->f or a null test, so that nothing else still points to the object" p (ln x) p p)
+                   | None ->
+                     match List.find_opt (fun x -> mentions p [x]) r with
+                     | Some (IHeapDel q as x) when q = p -> Some (it, Printf.sprintf "`%s` is deleted again at line %d (a double delete)" p (ln x))
+                     | Some x -> Some (it, Printf.sprintf "`%s` is used again at line %d, after it was deleted (use after free)" p (ln x))
+                     | None -> blk (it :: pre) r)
+              | it :: r -> sub it |? lazy (blk (it :: pre) r)
+            and sub it = match it with
+              | IIf (_, t, f) -> blk [] t |? lazy (blk [] f)
+              | IFor (_, _, _, b) | IWhile (_, b) | IGuard (_, b) | IReadOr (_, b) | IRec (_, _, _, _, _, b)
+              | IRange (_, _, _, _, b) | ILam (_, _, _, _, _, b) -> blk [] b
+              | IForEach (_, _, _, hs, d) | IRecReadAt (_, _, _, _, hs, d) ->
+                List.fold_left (fun acc ((_, _), b) -> acc |? lazy (blk [] b)) (match d with Some b -> blk [] b | None -> None) hs
+              | IRecEdit (_, _, _, hs) -> List.fold_left (fun acc ((_, _), b) -> acc |? lazy (blk [] b)) None hs
+              | _ -> None in
+            ignore ln; blk [] body in
+          match List.find_opt (fun (tps, h) -> not (hd_body f0.fl_structs tps h.fn_body)) (plainf @ pats) with
+          | Some (tps, h) ->
+            let ln, why = match hd_why f0.fl_structs tps h.fn_body with
+              | Some (it, w) -> ((try List.assq it !lines with Not_found -> 0), w)
+              | None -> (0, "it does not meet heap_delete's rule") in
+            Printf.printf "DIAG\t%s\t%d\ttopstack::heap_delete is refused here: %s\n" h.fn_name ln why
+          | None ->
+            (* the first heap_new that stands where hn_scope refuses it (untrusted, a report) *)
+            let ( |? ) a b = match a with Some _ -> a | None -> Lazy.force b in
+            let rec any = function
+              | [] -> None
+              | (IHeapNew _ as it) :: _ -> Some it
+              | it :: r -> sub_any it |? lazy (any r)
+            and sub_any it = match it with
+              | IIf (_, t, f) -> any t |? lazy (any f)
+              | IFor (_, _, _, b) | IWhile (_, b) | IGuard (_, b) | IReadOr (_, b) | IRec (_, _, _, _, _, b)
+              | IRange (_, _, _, _, b) | ILam (_, _, _, _, _, b) -> any b
+              | IForEach (_, _, _, hs, d) | IRecReadAt (_, _, _, _, hs, d) ->
+                List.fold_left (fun acc ((_, _), b) -> acc |? lazy (any b)) (match d with Some b -> any b | None -> None) hs
+              | IRecEdit (_, _, _, hs) -> List.fold_left (fun acc ((_, _), b) -> acc |? lazy (any b)) None hs
+              | _ -> None in
+            let rec bad cur = function
+              | [] -> None
+              | IScope o :: r -> bad (o :: cur) r
+              | (IHeapNew (_, _, o, _) as it) :: r -> if (match cur with c :: _ -> c = o | [] -> false) then bad cur r else Some it
+              | (IEscNew (_, _, o, _) as it) :: r -> if (match cur with _ :: c :: _ -> c = o | _ -> false) then bad cur r else Some it   (* V49 *)
+              | IIf (_, t, f) :: r -> bad cur t |? lazy (bad cur f) |? lazy (bad cur r)
+              | (IFor (_, _, _, b) | IWhile (_, b) | IRange (_, _, _, _, b)) :: r -> bad cur b |? lazy (bad cur r)
+              | ILam (_, _, _, _, _, b) :: r -> bad [] b |? lazy (bad cur r)
+              | (IForEach (_, _, _, hs, d) | IRecReadAt (_, _, _, _, hs, d)) :: r ->
+                List.fold_left (fun acc ((_, _), b) -> acc |? lazy (bad [] b)) (match d with Some b -> bad [] b | None -> None) hs
+                |? lazy (bad cur r)
+              | IRecEdit (_, _, _, hs) :: r -> List.fold_left (fun acc ((_, _), b) -> acc |? lazy (bad [] b)) None hs |? lazy (bad cur r)
+              | it :: r -> sub_any it |? lazy (bad cur r) in
+            let hit = List.find_map (fun (_, h) -> Option.map (fun it -> (h, it)) (bad [] h.fn_body)) (plainf @ pats) in
+            let fname, ln = match hit with
+              | Some (h, it) -> h.fn_name, (try List.assq it !lines with Not_found -> 0)
+              | None -> "", 0 in
+            (match hit with
+             | Some (_, IEscNew _) ->
+            Printf.printf "DIAG\t%s\t%d\ttopstack::Escape<T> x(...) is allowed only directly under two topstack::Scopes open in the same function (or lambda or handler), the inner one still the innermost where it stands: the object belongs to the outer one, so it can outlive the inner Scope but not the outer one. With only one Scope open in the function (V59), the function must return it, made right after that Scope (`topstack::Scope s; topstack::Escape<T> e(T{...}); ...; return e;`, its arguments read only the parameters), call no other function, and be called only as a statement `T* p = f(...);` or `f(...);` under a Scope of the caller, whose object it then is. It is also refused in a file whose structs hold TopStack links (Ref, Ref16, Link8)\n" fname ln
+             | _ ->
+            Printf.printf "DIAG\t%s\t%d\ttopstack::heap_new is allowed only directly under an open topstack::Scope that is still the innermost one where it is called (in a lambda or a for_each, edit or read_at handler, under a Scope opened inside it; not in a guard or a record loop), and only in a file whose structs hold no TopStack links (Ref, Ref16, Link8): a link cannot point into HeapPool memory\n" fname ln)
+        end
+        else
         (match badr with
          | Some h -> Printf.printf "DIAG\t%s\t0\tan offset from bytes() is declared as `unsigned long long ofs = o.bytes();` right before `o.push(...)`, and in the rest of its block it is used only by `o.read_at(ofs, ...)`; that block does not truncate or clear `o`, or pass it to a call or a lambda (the offset would no longer start a record)\n" h.fn_name
          | None ->
@@ -461,11 +610,12 @@ not named by a make_index result; or a RecordBuf both marked and edited" in
          | g :: _, _, _ -> Printf.printf "DIAG\t%s\t0\tthe global `%s` cannot be certified: a global is a scalar, a GrowBuf of scalars or of structs of scalars, or an object of a struct with only scalar and GrowBuf fields; its constructor (without parameters) and destructor, which run outside main, may only do scalar work on the object: assignments, arithmetic without division, ifs and loops (each root starts from any state earlier calls can leave)\n" g.gl_name g.gl_name
          | [], (f, _) :: _, _ -> Printf.printf "DIAG\t\t0\ttwo structs have a function pointer field `%s` of different signatures: a call through a field is dispatched by the field's name, so rename one\n" f
          | [], [], [] -> Printf.printf "DIAG\t\t0\t%s (or a template instantiation or global that does not fit)\n" why
-         | [], [], h :: _ -> Printf.printf "DIAG\t%s\t0\t%s\n" h.fn_name why))))
+         | [], [], h :: _ -> Printf.printf "DIAG\t%s\t0\t%s\n" h.fn_name why)))))
       end;
       (match ds with Some f' when not (sites_ok f') -> print_endline "DIAG\t\t0\ttwo calls share a call site number (a parser error)" | _ -> ());
       if not ok then begin
         Explain.line_of := (fun it -> try List.assq it !lines with Not_found -> (try List.assoc it !lines with Not_found -> 0));
+        Explain.raw_fns := f0.fl_fns @ List.concat_map (fun d -> d.sd_methods) f0.fl_structs;
         (* V24: a call that passes a lambda and, by reference, a variable the lambda reads
            by value at each call *)
         (match ds with

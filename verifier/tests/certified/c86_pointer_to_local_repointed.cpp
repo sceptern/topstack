@@ -1,7 +1,7 @@
 #include <topstack/grow_buf.hpp>
 
-// V23: a pointer to a local is another name for it only while it is never re-pointed;
-// one that moves between locals is outside the subset.
+// V23 refused a pointer to a local that moves between locals; V38 certifies it when
+// every target is a number local declared before the pointer.
 void pick(int n) {
     int a = 1;
     int b = 2;

@@ -44,6 +44,72 @@ and compared after normalization. The equivalences, each justified in topstack_p
       parameter has in the function's definition, which must be a literal (a number,
       character or bool, possibly negated): C++ evaluates the default at the call, and a
       literal means the same there; a default given only in another declaration mismatches
+  E23 (V50) in a brace list `T{a}` of a plain struct, a field left out is the default its
+      declaration gives it in the struct's definition, which must be a literal (a number,
+      character or bool, possibly negated): C++ initializes a left-out field from its
+      default member initializer, and a literal means the same in any place
+  E20 (V31) `__restrict` on a function's or method's parameter of type
+      `topstack::GrowBuf<T>&` or `topstack::SlotPool<T>&` (const or not), in the parameter
+      and in the function's type wherever it is named: a certified function that has such a
+      parameter is a helper or method (roots take only values) of internal linkage, every
+      function that calls it is certified, and the checker's alias_free refuses a call that
+      passes one variable to two reference parameters, an object with one of its fields, or
+      a global the callee also names; certified pointers point only at buffer elements, never
+      at a buffer or pool object; so during the call that object is reached only through
+      that parameter, which is what `__restrict` promises. Elsewhere `__restrict` mismatches
+  E21 (V35) a free function overloaded in the certified file: the IR names its overloads
+      f@1, f@2, ... and the trusted C++ printer writes f@k as `f/*@k*/` at its definition
+      and at every call; the comment is not in the AST. set_overloads() requires every
+      canonical definition of such a name to carry a mark, all marks and all types to
+      differ; then each reference to f in the canonical text must carry the mark of the
+      definition clang resolved it to (named by its type, which overloads never share). So
+      the function the Coq checker analysed at each call is the one C++ calls there; the
+      user's AST equals the canonical one as everywhere else, the reference's type included
+  E22 (V37) a method overloaded in a certified struct: the IR names its overloads m@1,
+      m@2, ... and the printer writes `m/*@k*/` at its definition and at every call.
+      set_method_overloads() requires every canonical definition of such a name in the
+      struct to carry a mark, all marks and all parameter-type lists to differ; then each
+      canonical call of such a method must carry a mark whose overload's parameter types
+      are exactly the types of the arguments as clang passes them (prvalues of the
+      parameter type, or lvalues of the referred type for a reference parameter). Clang's
+      choice also fits its arguments that way, and no other overload has those parameter
+      types, so the call goes to the marked overload. A call of an unoverloaded method
+      carries no mark. The user's AST equals the canonical one as everywhere else
+  E25 (V48) an overloaded function template: the IR names the overloads of a template g
+      g@1, g@2, ... and the printer writes g@k as `g/*@k*/` at its definition and at every
+      call (`g/*@k*/<A>(...)`). certify.py accepts overloads of a template only when each
+      takes a different number of parameters, none has a default argument or a parameter
+      pack, and no plain function shares the name: then C++ can call g with n arguments
+      only through the overload that takes n parameters. tkey() names each template by
+      (name, parameter count); E14 and E23 key the calls they list by it, on both sides, and
+      tmpl_marks() requires, in the canonical text, the overloads of each name to have
+      different parameter counts and each its own mark, a name defined once to carry no
+      mark, and every call of a template (resolved or left to an instance) to carry the
+      mark of the definition with as many parameters as the call has arguments. So the
+      template the checker analysed at each call is the one C++ calls there. The source
+      definition the IR named g@k is compared with the canonical `g/*@k*/` (found by line).
+      E21's marks for plain functions skip a reference to a template's instance
+      (foundReferencedDecl is the FunctionTemplateDecl), which E14 covers
+  E26 (V56) `NULL`, which GCC and clang define as `__null`, is `nullptr` where C++
+      converts it to a pointer (an ImplicitCastExpr NullToPointer over a GNUNullExpr):
+      both are null pointer constants, and converting either to a pointer type gives
+      that type's null pointer value ([conv.ptr]). `NULL` anywhere else is compared as
+      written, and the canonical text never writes it
+  E23 (V39) inside a function template, a call `g(a, ...)` of another function template g of
+      the file is left unresolved by clang, and the AST comparison does not see template
+      arguments written on it. dep_template_calls() lists, on each side, the arguments of
+      every such call in order: those written on it (`g<F>(...)`, as the canonical text
+      always writes them), or else those C++ deduces, worked out only in this form: each
+      type parameter P of g is the type of the argument passed to g's first parameter
+      declared `P` or `P&`, and that argument is a variable or parameter declared with type
+      Q or Q& (no const), Q a type parameter of the enclosing template or a number type. C++
+      deduces P = Q there (a reference parameter keeps Q; a value parameter drops only
+      top-level const and volatile, which no Q here has). Any other call of this kind fails
+      the check. The two lists must be equal, so the user's call names the instance the
+      canonical text names. (V44) A call may also write only its first arguments
+      (`g<F>(a, b)`): the rest are deduced as above, one for each remaining parameter, which
+      must be a type parameter without a default; C++ deduces a parameter after the written
+      ones the same way, since a written parameter takes part in no deduction.
   E11 (V15: also `uint16_t`/`int16_t`/`uint8_t`/`int8_t` as `unsigned short`, `short`,
       `unsigned char`, `signed char`) `std::uint64_t`/`uint64_t` is `unsigned long`, `int64_t` `long`, `uint32_t` `unsigned
       int`, `int32_t` `int`, `size_t` `unsigned long` (with or without `std::`), wherever they
@@ -131,11 +197,32 @@ def decl_ast(path, args, name, kinds, line=None, pch=None):
              any(c.get("kind") == "CXXRecordDecl" and c.get("completeDefinition") for c in o.get("inner", [])))]
     if len(defs) != 1:
         raise Mismatch(f"declaration {name} not found exactly once ({len(defs)})")
+    if defs[0].get("kind") == "ClassTemplateDecl":                                       # E24 (V45)
+        defs[0] = dict(defs[0], __outside=outside_members(p.stdout, path))
     return defs[0]
+
+def outside_members(text, path):
+    """E24 (V45): the members of a struct template defined outside it in [path]: each
+    top-level method, constructor or destructor definition with a body, by the id of the
+    declaration inside the struct that it completes (its previousDecl). certify.py accepts
+    such a definition only under a header with the template's own parameters, not as a
+    member specialization."""
+    out, last = {}, None
+    for o in _objects(text):
+        loc = o.get("loc", {})
+        f = loc.get("file", last)
+        if o.get("kind") in FUNC_KINDS and f == str(path) and "includedFrom" not in loc and o.get("previousDecl") \
+                and any(c.get("kind") == "CompoundStmt" for c in o.get("inner", [])):
+            if o["previousDecl"] in out: raise Mismatch(f"{o.get('name')} is defined twice")
+            out[o["previousDecl"]] = o
+        for l in _locs(o):
+            if "file" in l: last = l["file"]
+    return out
 
 def decl_asts(jobs, includes=(), workdir=None):
     """jobs: list of (path, args, name, kinds, line) -> list of ASTs, in parallel."""
     pch = None
+    if not jobs: return []
     if includes and workdir is not None:
         h = Path(workdir) / "includes.hpp"; h.write_text("\n".join(includes) + "\n")
         out = str(Path(workdir) / "includes.pch")
@@ -165,10 +252,15 @@ TYPEDEF_RE = re.compile(r"(?<![\w:])(?:std::)?(uint64_t|int64_t|uint32_t|int32_t
 # the lambdas themselves are compared node by node, so the place is dropped from the name
 LAMBDA_AT = re.compile(r"\(lambda at [^()]*\)")
 
+# E20 (V31): `__restrict` right after a GrowBuf or SlotPool reference
+RESTRICT_BUF = re.compile(r"(topstack::(?:GrowBuf|SlotPool)<[^()]*?> &)__restrict\b")
+
 def qtype(t):
     if not t: return None
     q = t.get("desugaredQualType") or t.get("qualType")
     if not q: return q
+    if "(" in q:                                                        # E20: a function's type
+        q = RESTRICT_BUF.sub(r"\1", q)
     q = TYPEDEF_RE.sub(lambda m: STD_TYPEDEFS[m[1]], q)                 # E11
     q = LAMBDA_AT.sub("(lambda)", q)                                    # E12
     return re.sub(r"\blong long\b", "long", q)                          # E9
@@ -197,6 +289,7 @@ class Ctx:
         self.helpers = set(helpers); self.objects = set(objects)
         self.void = False
         self.defaults = DEFAULTS if side == "src" else {}   # V25 (E19)
+        self.fdefaults = FIELD_DEFAULTS if side == "src" else None   # V50 (E23)
 
     def declare(self, node):
         self.num[node.get("id")] = self.n; self.types[node.get("id")] = qtype(node.get("type")); self.n += 1
@@ -206,6 +299,103 @@ class Ctx:
 # parameter, its default (a literal, normalized) or None. Set by set_defaults() from the
 # user's own definitions before the comparisons.
 DEFAULTS: dict = {}
+# E23 (V50): the user's structs' field defaults, by struct name: per field, its default (a
+# literal) or None. Set by set_defaults() from the user's own struct definitions.
+FIELD_DEFAULTS: dict = {}
+
+# E21 (V35): the overload marks of the canonical text
+OVERLOADS: dict = {}          # function name -> {its type -> mark}
+CANON = [b""]                 # the canonical text's bytes
+OVERLOAD_MARK = re.compile(rb"/\*@(\d+)\*/")
+
+def _mark_after(node, name):
+    # a declaration's loc, or an expression's range begin, is where its name is written
+    where = node.get("loc") if node.get("kind") in ("FunctionDecl", "CXXMethodDecl") else (node.get("range") or {}).get("begin")
+    off = where.get("offset") if isinstance(where, dict) else None
+    if not isinstance(off, int) or not isinstance(name, str): return None
+    end = off + len(name.encode())
+    if CANON[0][off:end] != name.encode(): return None
+    m = OVERLOAD_MARK.match(CANON[0], end)
+    return m[1].decode() if m else None
+
+def set_overloads(canon, can_fns):
+    """E21: from the canonical definitions of the certified free functions, the mark of each
+    overload of each name more than one of them has (or that carries a mark)."""
+    CANON[0] = canon; OVERLOADS.clear()
+    by_name = {}
+    for d in can_fns:
+        if d.get("kind") != "FunctionDecl": continue
+        by_name.setdefault(d.get("name"), []).append((qtype(d.get("type")), _mark_after(d, d.get("name"))))
+    for n, ds in by_name.items():
+        marks = [m for _, m in ds]
+        if len(ds) > 1 or any(m is not None for m in marks):
+            if None in marks or len(set(marks)) != len(ds) or len({t for t, _ in ds}) != len(ds):
+                raise Mismatch(f"the overloads of {n} are not each marked once in the canonical text")
+            OVERLOADS[n] = dict(ds)
+
+def overload_ok(node, rd, ctx):
+    """E21: a canonical reference to an overloaded function names the overload the IR means."""
+    if ctx.side != "can" or rd.get("kind") != "FunctionDecl": return True
+    if (node.get("foundReferencedDecl") or {}).get("kind") == "FunctionTemplateDecl":    # E25 (V48): E14 checks it
+        return True
+    n = rd.get("name"); m = _mark_after(node, n)
+    if n not in OVERLOADS: return m is None
+    return m is not None and OVERLOADS[n].get(qtype(rd.get("type"))) == m
+
+# E22 (V37): the overload marks of the methods of the canonical structs
+METHODS: dict = {}            # (struct name, method name) -> {mark -> its parameter types}
+
+def _record(t):
+    """The struct a member call's object is of: its type without const, & or *, or a namespace."""
+    q = (qtype(t) or "").replace("const ", "").rstrip(" &*").strip()
+    return q.rsplit("::", 1)[-1]
+
+def set_method_overloads(can_structs):
+    """E22: from the canonical struct definitions (CANON set by set_overloads), the mark and the
+    parameter types of each overload of each method name more than one method of a struct has."""
+    METHODS.clear()
+    for d in can_structs:
+        if d.get("kind") != "CXXRecordDecl": continue
+        by_name = {}
+        for m in d.get("inner", []):
+            if m.get("kind") != "CXXMethodDecl" or m.get("isImplicit"): continue
+            ps = tuple(qtype(p.get("type")) for p in m.get("inner", []) if p.get("kind") == "ParmVarDecl")
+            by_name.setdefault(m.get("name"), []).append((ps, _mark_after(m, m.get("name"))))
+        for n, ms in by_name.items():
+            marks = [k for _, k in ms]
+            if len(ms) > 1 or any(k is not None for k in marks):
+                if None in marks or len(set(marks)) != len(ms) or len({ps for ps, _ in ms}) != len(ms):
+                    raise Mismatch(f"the overloads of {d.get('name')}::{n} are not each marked once in the canonical text")
+                METHODS[(d.get("name"), n)] = {k: ps for ps, k in ms}
+
+def _arg_fits(a, p):
+    """E22: an argument as clang passed it (implicit conversions included) has the type the
+    parameter p asks for: a prvalue of type p, or for a reference parameter an lvalue of the
+    type it refers to."""
+    if p is None: return False
+    if p.endswith("&"):
+        return a.get("valueCategory") == "lvalue" and qtype(a.get("type")) == p[:-1].strip()
+    return a.get("valueCategory") == "prvalue" and qtype(a.get("type")) == p
+
+def method_overload_ok(node, ctx):
+    """E22: in the canonical text, a call of an overloaded method carries the mark of the
+    overload the IR means, and every argument has the type of that overload's parameter, so
+    (no two overloads having the same parameter types) clang called that overload; a call of
+    any other method carries no mark."""
+    if ctx.side != "can": return True
+    inner = node.get("inner", [])
+    me = skip_parens(inner[0]) if inner else {}
+    if me.get("kind") != "MemberExpr" or not me.get("inner"): return True
+    name = me.get("name"); end = ((me.get("range") or {}).get("end") or {}).get("offset")
+    mark = None
+    if isinstance(end, int) and isinstance(name, str) and CANON[0][end:end + len(name.encode())] == name.encode():
+        m = OVERLOAD_MARK.match(CANON[0], end + len(name.encode()))
+        mark = m[1].decode() if m else None
+    key = (_record(me["inner"][0].get("type")), name)
+    if key not in METHODS: return mark is None
+    ps = METHODS[key].get(mark)
+    args = inner[1:]
+    return ps is not None and len(ps) == len(args) and all(_arg_fits(a, p) for a, p in zip(args, ps))
 
 def literal_default(n):
     """A default argument that is a literal (a number, character or bool, possibly negated),
@@ -219,7 +409,19 @@ def literal_default(n):
 def set_defaults(src_asts):
     """E19: record the defaults of the user's function definitions (a parameter whose default
     is not a literal makes its calls with that argument left out mismatch)."""
-    DEFAULTS.clear()
+    DEFAULTS.clear(); FIELD_DEFAULTS.clear()
+    seen = set()
+    for a in src_asts:                                                   # E23 (V50)
+        if a is None or a.get("kind") != "CXXRecordDecl" or not a.get("name"): continue
+        fs = []
+        for c in a.get("inner", []):
+            if c.get("kind") != "FieldDecl": continue
+            lit = literal_default(c["inner"][0]) if c.get("hasInClassInitializer") and c.get("inner") else None
+            fs.append(c["inner"][0] if lit is not None else None)
+        nm = a["name"]
+        if nm in seen: FIELD_DEFAULTS[nm] = None                         # two structs of one name: no defaults
+        else: FIELD_DEFAULTS[nm] = fs
+        seen.add(nm)
     for a in src_asts:
         if a is None or a.get("kind") != "FunctionDecl": continue
         ds = []
@@ -237,6 +439,14 @@ def skip(node):
                                                and node.get("castKind") != "PointerToBoolean"):
         node = node["inner"][0]
     return node
+
+def null_to_pointer(node):
+    """E26 (V56): `NULL` (GNU `__null`) where C++ converts it to a pointer."""
+    while node.get("kind") in TRANSPARENT: node = node["inner"][0]
+    if node.get("kind") != "ImplicitCastExpr" or node.get("castKind") != "NullToPointer": return False
+    inner = node["inner"][0]
+    while inner.get("kind") in TRANSPARENT: inner = inner["inner"][0]
+    return inner.get("kind") == "GNUNullExpr"
 
 def is_null(t):
     return t[0] == "CXXNullPtrLiteralExpr"
@@ -269,14 +479,31 @@ def norm_stmt(node, ctx, body=False):
 
 def _norm_expr(node, ctx):
     """An expression as a tuple (kind, attrs, children)."""
+    if null_to_pointer(node): return ("CXXNullPtrLiteralExpr", (), ())       # E26 (V56)
     node = skip(node)
     k = node.get("kind"); inner = node.get("inner", [])
+    qt = re.sub(r"^(struct |class )", "", qtype(node.get("type")) or "") if k == "InitListExpr" else ""
+    if k == "InitListExpr" and ctx.fdefaults is not None and "<" not in qt \
+            and ctx.fdefaults.get(qt.split("::")[-1]) is not None \
+            and any(c.get("kind") == "CXXDefaultInitExpr" for c in inner):
+        # E23 (V50); a template instance, or two structs of one name, is compared as written
+        fs = ctx.fdefaults[qt.split("::")[-1]]
+        filled = []
+        for j, c in enumerate(inner):
+            if c.get("kind") == "CXXDefaultInitExpr":
+                if not fs or j >= len(fs) or fs[j] is None:
+                    raise Mismatch("a left-out field whose default is not a literal in the struct's definition")
+                filled.append(fs[j])
+            else: filled.append(c)
+        return _norm_expr(dict(node, inner=filled), ctx)
     if k == "ImplicitCastExpr":                         # PointerToBoolean (E2)
         return ("BinaryOperator", ("!=",), (norm_expr(inner[0], ctx), ("CXXNullPtrLiteralExpr", (), ())))
     if k == "DeclRefExpr":
         rd = node.get("referencedDecl", {})
         if rd.get("id") in ctx.num:
             return ("DeclRefExpr", ("local", ctx.num[rd["id"]]), ())
+        if not overload_ok(node, rd, ctx):                                          # E21 (V35)
+            raise Mismatch(f"a call of {rd.get('name')} resolves to another overload than the one checked")
         return ("DeclRefExpr", ("global", rd.get("name"), rd.get("kind"), qtype(rd.get("type"))), ())
     if k == "MemberExpr":
         return ("MemberExpr", (node.get("name"), node.get("isArrow")), tuple(norm_expr(c, ctx) for c in inner))
@@ -365,6 +592,8 @@ def _norm_expr(node, ctx):
     # CallExpr, CXXMemberCallExpr, InitListExpr, ArraySubscriptExpr, ConditionalOperator, ...
     # V24: with the names any other node carries (a dependent `x.m` [CXXDependentScopeMemberExpr]
     # names its member only here, and so does an unresolved lookup)
+    if k == "CXXMemberCallExpr" and not method_overload_ok(node, ctx):                   # E22 (V37)
+        raise Mismatch("a method call resolves to another overload than the one checked")
     attrs = tuple((a, node[a]) for a in ("name", "member", "isArrow", "opcode") if a in node)
     return (k, attrs, tuple(norm_expr(c, ctx) for c in inner))
 
@@ -603,6 +832,8 @@ def norm_function(node, ctx):
     for c in node.get("inner", []):
         if c.get("kind") == "ParmVarDecl":
             pty = qtype(c.get("type"))
+            if pty and k in ("FunctionDecl", "CXXMethodDecl"):            # E20
+                pty = RESTRICT_BUF.sub(r"\1", pty)
             params.append(("Param", (c.get("name"), strip_const(pty) if scalar_or_pointer(pty) else pty, ctx.declare(c)), ()))
         elif c.get("kind") == "CompoundStmt":
             body = c
@@ -705,6 +936,15 @@ def norm_class_template(node, ctx_args):
         else:
             raise Mismatch(f"template member {kd}")
     if pattern is None or not pattern.get("completeDefinition"): raise Mismatch("template without a body")
+    outside = dict(node.get("__outside", {}))                                            # E24 (V45)
+    if outside:
+        inner = []
+        for c in pattern.get("inner", []):
+            if c.get("kind") in FUNC_KINDS and c.get("id") in outside \
+                    and not any(g.get("kind") == "CompoundStmt" for g in c.get("inner", [])):
+                c = outside.pop(c["id"])
+            inner.append(c)
+        pattern = dict(pattern, inner=inner)
     return ("ClassTemplate", (), (tuple(params), norm_record(pattern, ctx_args)))
 
 def norm_global(node, ctx):
@@ -750,16 +990,66 @@ def compare(src, can, spans, helpers, objects, *, verified_runs=None):
         off = diff_offset(b, a)
         raise Mismatch((f"@{off} " if off is not None else "") + (first_difference(b, a) or "differ"))
 
-def template_args(path, args, names):
-    """E14 (V21): for each named top-level declaration of [path], the template arguments of
-    the specializations its calls name, in order (libclang; the JSON dump does not show
-    them)."""
+def tkey(c):
+    """E25 (V48): the key of a top-level definition in E14 and E23: a function template's
+    name and parameter count, a function's name and parameter types (overloads never share
+    them), any other declaration's name."""
+    import clang.cindex as cl
+    K = cl.CursorKind
+    if c.kind == K.FUNCTION_TEMPLATE:
+        return f"{c.spelling}/{len([k for k in c.get_children() if k.kind == K.PARM_DECL])}"
+    if c.kind == K.FUNCTION_DECL:
+        # long and long long are one 64-bit type here, as everywhere else in the comparator
+        # (the canonical text prints int64_t parameters as long long); template_args fails
+        # closed if two definitions of the file come out with the same key
+        return c.spelling + "|" + ",".join(re.sub(r"\blong long\b", "long", a.type.get_canonical().spelling)
+                                           for a in c.get_arguments())
+    return c.spelling
+
+MARK_AT = re.compile(rb"\s*/\*@(\d+)\*/")
+
+def _mark_at(data, off, name):
+    """E25: the overload mark written right after [name] at byte [off] of [data], or None."""
+    if data[off:off + len(name.encode())] != name.encode(): raise Mismatch(f"E25: {name} is not where clang says")
+    m = MARK_AT.match(data, off + len(name.encode()))
+    return m[1].decode() if m else None
+
+def tmpl_marks(tu, path, canonical):
+    """E25 (V48): the function templates of [path] with a body, by (name, parameter count),
+    each with its overload mark (canonical text only; None in the user's text). Fails closed
+    unless each name's templates take different parameter counts and, in the canonical text,
+    a name defined more than once marks each definition differently and one defined once
+    carries no mark."""
+    import clang.cindex as cl
+    K = cl.CursorKind
+    data = Path(path).read_bytes()
+    by = {}
+    for c in tu.cursor.walk_preorder():
+        if c.kind == K.FUNCTION_TEMPLATE and c.location.file is not None and c.location.file.name == str(path) \
+                and c.is_definition():
+            n = len([k for k in c.get_children() if k.kind == K.PARM_DECL])
+            mk = _mark_at(data, c.location.offset, c.spelling) if canonical else None
+            by.setdefault(c.spelling, {})
+            if n in by[c.spelling]: raise Mismatch(f"E25: two definitions of the template {c.spelling} take {n} parameters")
+            by[c.spelling][n] = mk
+    if canonical:
+        for g, d in by.items():
+            ms = list(d.values())
+            if (len(d) > 1 and (None in ms or len(set(ms)) != len(ms))) or (len(d) == 1 and ms != [None]):
+                raise Mismatch(f"E25: the overloads of the template {g} are not each marked once in the canonical text")
+    return by, data
+
+def template_args(path, args, names, canonical=False):
+    """E14 (V21): for each named top-level declaration of [path] (by tkey, V48), the
+    template arguments of the specializations its calls name, in order (libclang; the JSON
+    dump does not show them), each with its template's parameter count (E25)."""
     import clang.cindex as cl
     K = cl.CursorKind
     tu = cl.Index.create().parse(str(path), args=list(args))
     errs = [str(x) for x in tu.diagnostics if x.severity >= cl.Diagnostic.Error]
     if errs:                     # fail closed: an incomplete parse would show no calls at all
         raise Mismatch("E14 parse: " + "; ".join(errs[:2]))
+    marks, data = tmpl_marks(tu, path, canonical)                                      # E25 (V48)
     out = {}
     # the function templates of this file: every mention of one in a definition must be a
     # reference libclang resolved to a specialization (fail closed: a reference it dropped
@@ -778,8 +1068,9 @@ def template_args(path, args, names):
     def spec(r, lams):
         # the raw kind number: the Python bindings raise on kinds they do not know (8, a pack)
         # (long and long long are one 64-bit type here, as the comparator treats int64_t)
-        return (r.spelling, tuple((raw_kind(r, i), targ_ty(r, i, lams), r.get_template_argument_value(i))
-                                  for i in range(r.get_num_template_arguments())))
+        return (r.spelling, len(list(r.get_arguments())),                              # E25 (V48)
+                tuple((raw_kind(r, i), targ_ty(r, i, lams), r.get_template_argument_value(i))
+                      for i in range(r.get_num_template_arguments())))
     def lam_vars(top):
         """V24: the lambda types of a definition's variables `auto v = [...](...) {...};`."""
         out, seen = {}, []
@@ -791,19 +1082,37 @@ def template_args(path, args, names):
         if len(seen) != len(set(seen)):
             raise Mismatch(f"E14: {top.spelling}: two lambda variables of one name")
         return out
+    # fail closed: two definitions with one key (overloads on long and long long, say) would
+    # have only the first one's calls compared
+    seen = {}
     for top in tu.cursor.walk_preorder():
-        if top.spelling in names and (top.kind in (K.FUNCTION_DECL, K.FUNCTION_TEMPLATE, K.STRUCT_DECL, K.CLASS_DECL,
+        if top.kind in (K.FUNCTION_DECL, K.FUNCTION_TEMPLATE) and top.is_definition() \
+                and top.location.file is not None and top.location.file.name == str(path) and tkey(top) in names:
+            at = (top.location.line, top.location.column)
+            if seen.setdefault(tkey(top), at) != at:
+                raise Mismatch(f"E14: two definitions share the key {tkey(top)}")
+    for top in tu.cursor.walk_preorder():
+        if tkey(top) in names and (top.kind in (K.FUNCTION_DECL, K.FUNCTION_TEMPLATE, K.STRUCT_DECL, K.CLASS_DECL,
                                                    K.CLASS_TEMPLATE)
                                       or (top.kind == K.VAR_DECL and top.semantic_parent is not None
                                           and top.semantic_parent.kind in (K.TRANSLATION_UNIT, K.NAMESPACE))) \
                 and top.location.file is not None and top.location.file.name == str(path) and top.is_definition() \
-                and top.spelling not in out:
+                and tkey(top) not in out:
             calls = []
             lams = lam_vars(top)
             for x in top.walk_preorder():
                 if x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.kind == K.FUNCTION_DECL \
                         and x.referenced.get_num_template_arguments() > 0:
                     calls.append(spec(x.referenced, lams))
+                # E25 (V48): a reference to an instance of a template of the file names the
+                # definition taking its parameter count, and carries that definition's mark
+                if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.kind == K.FUNCTION_DECL \
+                        and x.referenced.get_num_template_arguments() > 0 and x.spelling in marks:
+                    n = len(list(x.referenced.get_arguments()))
+                    if n not in marks[x.spelling]:
+                        raise Mismatch(f"E25: {top.spelling}: no definition of the template {x.spelling} takes {n} parameters")
+                    if canonical and _mark_at(data, x.location.offset, x.spelling) != marks[x.spelling][n]:
+                        raise Mismatch(f"E25: {top.spelling}: a call of {x.spelling} carries another overload's mark")
             if top.kind != K.FUNCTION_TEMPLATE and tnames:
                 toks = sum(1 for t in top.get_tokens() if t.kind == cl.TokenKind.IDENTIFIER and t.spelling in tnames)
                 refs = [x.referenced for x in top.walk_preorder()
@@ -812,8 +1121,117 @@ def template_args(path, args, names):
                                             for r in refs):
                     raise Mismatch(f"E14: {top.spelling}: {toks} mentions of a template, {len(refs)} resolved")
                 calls.append(("refs", tuple(spec(r, lams) for r in refs)))
-            out[top.spelling] = calls
+            out[tkey(top)] = calls
     missing = [n for n in names if n not in out]
     if missing:                  # fail closed: a definition libclang did not show has no calls to compare
         raise Mismatch("E14: no definition found for " + ", ".join(missing[:3]))
     return out
+
+
+def dep_template_calls(path, args, names, canonical=False):
+    """E23 (V39): for each function template of [path] named in [names], the calls in its body
+    of other function templates of the file that clang leaves unresolved, in order, each as
+    (callee, arguments): the arguments written on the call, or those C++ deduces in the one
+    form described in E23. Fails closed on any other form."""
+    import clang.cindex as cl
+    K = cl.CursorKind
+    tu = cl.Index.create().parse(str(path), args=list(args))
+    errs = [str(x) for x in tu.diagnostics if x.severity >= cl.Diagnostic.Error]
+    if errs:
+        raise Mismatch("E23 parse: " + "; ".join(errs[:2]))
+    marks, data = tmpl_marks(tu, path, canonical)                                      # E25 (V48)
+    def in_path(c): return c.location.file is not None and c.location.file.name == str(path)
+    tmpls = {}
+    for c in tu.cursor.walk_preorder():
+        if c.kind == K.FUNCTION_TEMPLATE and in_path(c) and c.is_definition():
+            tmpls.setdefault(c.spelling, []).append(c)
+    def norm_ty(t):
+        t = " ".join(t.replace("&", " ").split())
+        t = re.sub(r"\blong long\b", "long", t)
+        return {"unsigned": "unsigned int", "unsigned long long": "unsigned long", "signed char": "signed char",
+                "short int": "short", "unsigned short int": "unsigned short", "long int": "long",
+                "unsigned long int": "unsigned long"}.get(t, t)
+    SCALARS = {"int", "char", "unsigned int", "long", "unsigned long", "bool", "float", "double", "signed char",
+               "unsigned char", "short", "unsigned short"}
+    def strip(x):
+        while x.kind == K.UNEXPOSED_EXPR and len(list(x.get_children())) == 1:
+            x = list(x.get_children())[0]
+        return x
+    def callee_name(f):
+        if f.kind == K.OVERLOADED_DECL_REF: return f.spelling
+        if f.kind == K.DECL_REF_EXPR:
+            if f.spelling: return f.spelling
+            if f.referenced is not None and f.referenced.kind == K.OVERLOADED_DECL_REF: return f.referenced.spelling
+        return None
+    def written_args(f):
+        toks = [t.spelling for t in f.get_tokens()]
+        if "<" not in toks: return None
+        i = toks.index("<"); depth = 0; cur, out = [], []
+        for t in toks[i + 1:]:
+            if t == "<": depth += 1
+            if t == ">":
+                if depth == 0: break
+                depth -= 1
+            if t == "," and depth == 0: out.append(norm_ty(" ".join(cur))); cur = []
+            else: cur.append(t)
+        out.append(norm_ty(" ".join(cur)))
+        return tuple(out)
+    def nprm(c): return len([k for k in c.get_children() if k.kind == K.PARM_DECL])
+    def the_def(top, g, call):
+        """E25 (V48): the definition of g taking as many parameters as the call has arguments."""
+        n = len(list(call.get_children())) - 1
+        ds = [d for d in tmpls.get(g, []) if nprm(d) == n]
+        if len(ds) != 1: raise Mismatch(f"E23: {top.spelling}: one definition of the template {g} takes {n} parameters")
+        return ds[0]
+    def deduce(top, g, call, skip=0):
+        tc = the_def(top, g, call)
+        kids_ = list(tc.get_children())
+        tpk = [k for k in kids_ if k.kind in (K.TEMPLATE_TYPE_PARAMETER, K.TEMPLATE_NON_TYPE_PARAMETER)]
+        if skip > len(tpk): raise Mismatch(f"E23: {top.spelling}: a call of {g} writes too many template arguments")
+        # V44: the first [skip] are written; C++ deduces the rest from the call's arguments
+        if any(k.kind == K.TEMPLATE_NON_TYPE_PARAMETER or list(k.get_children()) for k in tpk[skip:]):
+            raise Mismatch(f"E23: {top.spelling}: a call of {g} deduces value arguments, or a parameter with a default")
+        tps = [k.spelling for k in tpk[skip:]]
+        prms = [k for k in kids_ if k.kind == K.PARM_DECL]
+        cargs = list(call.get_children())[1:]
+        if len(cargs) != len(prms): raise Mismatch(f"E23: {top.spelling}: a call of {g} passes every argument")
+        own = {k.spelling for k in top.get_children() if k.kind == K.TEMPLATE_TYPE_PARAMETER}
+        out = []
+        for p in tps:
+            at = [i for i, q in enumerate(prms) if q.type.spelling.replace(" ", "") in (p, p + "&")]
+            if not at: raise Mismatch(f"E23: {top.spelling}: {g}'s type parameter {p} is no parameter's type P or P&")
+            a = strip(cargs[at[0]])
+            if a.kind != K.DECL_REF_EXPR or a.referenced is None or a.referenced.kind not in (K.PARM_DECL, K.VAR_DECL):
+                raise Mismatch(f"E23: {top.spelling}: a call of {g} passes a variable for {p}")
+            d = a.referenced.type.spelling.replace(" ", "")
+            d = d[:-1] if d.endswith("&") else d
+            if d in own: out.append(d); continue
+            if "const" in d or "volatile" in d:
+                raise Mismatch(f"E23: {top.spelling}: a call of {g} passes a const variable for {p}")
+            c = norm_ty(a.referenced.type.get_canonical().spelling)
+            if c not in SCALARS: raise Mismatch(f"E23: {top.spelling}: a call of {g}: {p} is a type parameter or a number type")
+            out.append(c)
+        return tuple(out)
+    out = {}
+    for top in tu.cursor.walk_preorder():
+        if top.kind == K.FUNCTION_TEMPLATE and in_path(top) and top.is_definition() and tkey(top) in names \
+                and tkey(top) not in out:
+            calls = []
+            for x in top.walk_preorder():
+                if x.kind != K.CALL_EXPR or x.referenced is not None: continue
+                ch = list(x.get_children())
+                if not ch: continue
+                f = strip(ch[0])
+                g = callee_name(f)
+                if g is None or g not in tmpls: continue
+                tc = the_def(top, g, x)                                             # E25 (V48)
+                if canonical and _mark_at(data, f.location.offset, g) != marks[g][nprm(tc)]:
+                    raise Mismatch(f"E25: {top.spelling}: a call of {g} carries another overload's mark")
+                w = written_args(f)
+                if w is None: calls.append((g, nprm(tc), deduce(top, g, x)))
+                else:
+                    n = len([k for k in tc.get_children() if k.kind in (K.TEMPLATE_TYPE_PARAMETER, K.TEMPLATE_NON_TYPE_PARAMETER)])
+                    calls.append((g, nprm(tc), w if len(w) >= n else w + deduce(top, g, x, len(w))))
+            out[tkey(top)] = calls
+    return out
+

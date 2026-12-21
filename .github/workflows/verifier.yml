@@ -1,6 +1,9 @@
 # Runs the verifier's quick checks (verifier/run_tests.py) on every push and pull request:
-# the fixtures, flag cases, the compiler launcher, translation certificates, island
-# confinement, and a CMake project built through the launcher under ASan and UBSan.
+# the fixtures, flag cases, model runs against the compiled C++, the compiler launcher,
+# automatic restrict marking, translation certificates, island confinement, cross-file
+# checks, and a CMake project built through the launcher under ASan and UBSan. Then it
+# builds topstack-scopes and runs its tests, and the migration tool's tests
+# (tools/topstack-migration), which use topstack-scopes and certify their converted files.
 # The Coq proofs and the long tests (differential tests, comparator fuzz, mutation tests)
 # are run outside CI, before each verifier release.
 name: verifier
@@ -15,14 +18,15 @@ env:
 jobs:
   quick:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install clang 18, OCaml, Zarith and CMake
+      - name: Install clang 18 (with LLVM's and Clang's libraries), OCaml, Zarith and CMake
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-18 ocaml ocaml-findlib libzarith-ocaml-dev cmake
+          sudo apt-get install -y clang-18 llvm-18-dev libclang-18-dev ocaml ocaml-findlib \
+            libzarith-ocaml-dev cmake
 
       - uses: actions/setup-python@v5
         with:
@@ -55,6 +59,17 @@ jobs:
 
       - name: Quick checks
         run: python verifier/run_tests.py --goose ~/goose/build/goose --jobs "$(nproc)"
+
+      - name: Build topstack-scopes
+        run: |
+          cmake -S tools/topstack-scopes -B tools/topstack-scopes/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build tools/topstack-scopes/build -j"$(nproc)"
+
+      - name: topstack-scopes tests
+        run: bash tools/topstack-scopes/tests/check.sh
+
+      - name: Migration tool tests
+        run: GOOSE=~/goose/build/goose bash tools/topstack-migration/tests/check.sh
 
       - name: Logs
         if: failure()

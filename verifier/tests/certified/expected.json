@@ -45,7 +45,67 @@
  "c09_object_methods.cpp -fwrapv": {
   "result": "CERTIFIED"
  },
+ "c100_lambda_to_function_template.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c101_struct_template_member_outside.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c102_template_overloads.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c103_escape_outlives_inner_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c104_escape_delete_early.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c105_escape_in_loop.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c106_escape_recursion.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c107_escape_into_outer_object.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c108_heap_new_empty_braces.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c109_heap_pointer_field_forms.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c10_linked_nodes.cpp -fwrapv": {
+  "result": "CERTIFIED"
+ },
+ "c110_recursive_pointer_walks.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c111_recursive_two_pointer_params.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c112_tree_walks_usual_style.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c113_early_null_return.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c114_null_macro_tree.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c115_null_macro_list.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c116_recursive_pointer_results.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c117_pointer_walk_three_fields.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c118_escape_returned_from_helper.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c119_int64_params_with_templates.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
  "c11_nested_fields.cpp -fwrapv": {
@@ -226,6 +286,129 @@
  "c58_record_read_at.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
+ "c59_heap_new.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c60_heap_new_forms.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c61_heap_new_recursion.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c62_helper_scope_results.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c63_recursion_mutual_make.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c64_heap_new_void_helper.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c65_recursion_addr_no_call.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c66_recursion_objects_pools.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c67_heap_delete.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c68_heap_new_in_lambda.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c69_heap_new_in_template.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c70_heap_new_range_loop.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c71_restrict_buffers.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c72_restrict_pools.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c73_loop_from_index.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c74_loop_from_guarded_var.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c75_array_fields.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c76_overloads.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c77_overload_by_type.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c78_overload_recursion.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c79_fail_catch.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c80_fail_recursion.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c81_method_overloads.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c82_method_overload_widths.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c83_overloaded_roots.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c84_overloaded_root_widths.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c85_repoint_local.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c86_pointer_to_local_repointed.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c87_struct_template_struct_arg.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c88_template_calls_template.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c89_template_written_args.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c90_struct_template_nested.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c91_struct_template_lambda.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c92_struct_template_mutable_lambda.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c93_string_view.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c94_string_view_recursion_lambda.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c95_struct_template_value_init.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c96_template_some_args_written.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c97_template_value_arg_expression.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c98_struct_template_lambda_copy.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c99_struct_template_mutable_lambda_copy.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "n01_unguarded_index.cpp": {
   "result": "NOT_CERTIFIED",
   "root": "GOOSE_REJECT"
@@ -343,12 +526,6 @@
  },
  "n113_record_mark_edit.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
- },
- "n114_pointer_to_local_repointed.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "a pointer to a local is set once",
-  "line": 9,
-  "result": "NOT_CERTIFIED",
-  "root": "UNSUPPORTED"
  },
  "n115_global_buffer_unguarded.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "nothing shows 1 < history.len",
@@ -507,7 +684,126 @@
  "n13_plain_add.cpp -fwrapv": {
   "result": "CERTIFIED"
  },
+ "n140_heap_new_no_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "topstack::heap_new without an open Scope",
+  "line": 5,
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
+ },
+ "n141_heap_new_escape_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "which does not outlive the destination",
+  "line": 10,
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
+ "n142_heap_new_in_lambda.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "topstack::heap_new is allowed only directly under an open topstack::Scope",
+  "line": 7,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n143_heap_new_with_links.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "topstack::heap_new is allowed only directly under an open topstack::Scope",
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n144_heap_new_not_innermost.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "which does not outlive the destination",
+  "line": 10,
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
+ "n145_heap_delete.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`p` is used again at line 8, after it was deleted",
+  "line": 7,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n146_recursion_scope_open.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "must live in a block (if, for or while) that makes no recursive call",
+  "line": 11,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n147_recursion_pointer_across_call.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "must live in a block (if, for or while) that makes no recursive call",
+  "line": 10,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n148_recursion_use_after_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "which does not outlive the destination",
+  "line": 15,
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
+ "n149_make_in_void_helper.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "allocating with topstack::make is not allowed in a void or value function",
+  "line": 9,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
  "n14_char_narrowing.cpp": {
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n150_heap_new_helper_returns_it.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "returning a reference rooted in s",
+  "line": 9,
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
+ "n151_recursion_addr_across_call.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "must live in a block (if, for or while) that makes no recursive call",
+  "line": 11,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n152_recursion_object_across_call.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "must live in a block (if, for or while) that makes no recursive call",
+  "line": 15,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n153_heap_delete_copied.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "is copied, reassigned, passed to a call or captured at line 17",
+  "line": 18,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n154_heap_delete_twice.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "is deleted again at line 19 (a double delete)",
+  "line": 18,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n155_heap_delete_other_block.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "was made by topstack::heap_new in an enclosing block",
+  "line": 18,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n156_heap_delete_scope_between.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a topstack::Scope opens between `p`'s heap_new and this delete",
+  "line": 20,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n157_heap_delete_destructor.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "points to a struct that is not plain (it has a destructor)",
+  "line": 19,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n158_make_in_void_lambda.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "allocating with topstack::make is not allowed in a void or value function",
+  "line": 13,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n159_make_in_void_template.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "allocating with topstack::make is not allowed in a void or value function",
+  "line": 10,
   "result": "NOT_CERTIFIED",
   "root": "CHECK_FAIL"
  },
@@ -515,33 +811,407 @@
   "result": "NOT_CERTIFIED",
   "root": "GOOSE_REJECT"
  },
+ "n160_heap_new_lambda_outer_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "topstack::heap_new is allowed only directly under an open topstack::Scope",
+  "line": 13,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n161_restrict_same_buffer.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "one variable is passed by reference twice",
+  "line": 13,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n162_restrict_own_field.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "one variable is passed by reference twice",
+  "line": 21,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n163_restrict_lambda_param.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "source 'topstack::GrowBuf<int> &__restrict'",
+  "line": 10,
+  "result": "NOT_CERTIFIED",
+  "root": "MISMATCH"
+ },
+ "n164_restrict_pointer.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "parameter type int*__restrict",
+  "line": 7,
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
+ },
+ "n165_loop_from_unguarded_param.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "which is not known to be 0 or more",
+  "line": 9,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n166_loop_start_written.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "which is not known to be 0 or more",
+  "line": 10,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n168_loop_from_index_plus_two.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "which is not known to be 0 or more",
+  "line": 10,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n169_loop_index_written_then_start.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "which is not known to be 0 or more",
+  "line": 10,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
  "n16_reserved_helper.cpp": {
   "problem": "reserved name",
   "result": "NOT_CERTIFIED"
+ },
+ "n170_array_field_out_of_range.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "the index may be out of range",
+  "line": 11,
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
+ "n171_array_field_bad_init.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a fixed array field is",
+  "line": 7,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n172_array_field_in_topstack_memory.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot be a buffer element",
+  "line": 12,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n173_array_field_copied.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "passed by value must copy memberwise",
+  "line": 11,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n175_overload_not_certified.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "half() is overloaded",
+  "result": "NOT_CERTIFIED"
+ },
+ "n176_overload_pointer.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a function pointer to twice(), which is overloaded",
+  "line": 14,
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
+ },
+ "n177_overloads_one_line.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "must each be defined on a line of their own",
+  "result": "NOT_CERTIFIED"
+ },
+ "n178_fail_in_root.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "topstack::fail or catch_from is used in a way the verifier cannot rewrite",
+  "line": 0,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n179_fail_called_directly.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "topstack::fail or catch_from is used in a way the verifier cannot rewrite",
+  "line": 0,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
  },
  "n17_ignored_overflow.cpp": {
   "result": "NOT_CERTIFIED",
   "root": "MISMATCH"
  },
+ "n180_fail_two_types.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "topstack::fail or catch_from is used in a way the verifier cannot rewrite",
+  "line": 0,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n181_fail_pool_local.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "topstack::fail or catch_from is used in a way the verifier cannot rewrite",
+  "line": 0,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n182_fail_in_method.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "topstack::fail or catch_from is used in a way the verifier cannot rewrite",
+  "line": 0,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n183_fail_call_in_expr.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "topstack::fail or catch_from is used in a way the verifier cannot rewrite",
+  "line": 0,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n184_method_overloads_one_line.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "must each be defined on a line of their own",
+  "result": "NOT_CERTIFIED"
+ },
+ "n185_overload_root_and_helper.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "must be all roots or all helpers",
+  "result": "NOT_CERTIFIED"
+ },
+ "n186_repoint_later_local.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "a pointer to a local is re-pointed",
+  "result": "NOT_CERTIFIED"
+ },
+ "n187_repoint_inner_local.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "a pointer to a local is re-pointed",
+  "result": "NOT_CERTIFIED"
+ },
+ "n188_repoint_passed_on.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "a pointer to a local is re-pointed",
+  "result": "NOT_CERTIFIED"
+ },
+ "n189_struct_template_unset_field.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "field `T f;` (no initializer) is filled with a number type",
+  "result": "NOT_CERTIFIED"
+ },
  "n18_overload.cpp": {
   "problem": "overloaded",
+  "result": "NOT_CERTIFIED"
+ },
+ "n190_template_call_expression_arg.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "passes a variable or parameter for each type parameter",
+  "result": "NOT_CERTIFIED"
+ },
+ "n191_template_mutable_lambda_copied.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "a mutable lambda is passed by reference",
+  "result": "NOT_CERTIFIED"
+ },
+ "n192_template_partial_default.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "a default template argument",
+  "result": "NOT_CERTIFIED"
+ },
+ "n193_template_value_arg_unsigned.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "has a signed type (an unsigned one wraps around)",
+  "result": "NOT_CERTIFIED"
+ },
+ "n194_struct_template_nested_unset.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "field `T f;` (no initializer) is filled with a number type",
+  "result": "NOT_CERTIFIED"
+ },
+ "n195_struct_template_mutable_lambda_in_expression.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "cannot be called inside an expression",
+  "result": "NOT_CERTIFIED"
+ },
+ "n196_struct_template_lambda_by_reference.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "a lambda held by a struct template captures only numbers, by copy",
+  "result": "NOT_CERTIFIED"
+ },
+ "n197_struct_template_lambda_not_first.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "the lambda field comes first and the braces hold only the lambda",
+  "result": "NOT_CERTIFIED"
+ },
+ "n198_string_view_past_end.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "nothing shows 3 < word.len",
+  "result": "NOT_CERTIFIED"
+ },
+ "n199_string_view_of_growbuf.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "a view of a GrowBuf or of other memory is outside the subset",
   "result": "NOT_CERTIFIED"
  },
  "n19_default_arg.cpp": {
   "problem": "default arguments",
   "result": "NOT_CERTIFIED"
  },
+ "n200_string_view_unchecked_index.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "nothing shows i >= 0",
+  "result": "NOT_CERTIFIED"
+ },
+ "n201_string_view_captured_by_reference.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "captures the std::string_view word by copy, not by reference",
+  "result": "NOT_CERTIFIED"
+ },
+ "n202_string_view_by_reference.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "a std::string_view is passed by value, not by reference",
+  "result": "NOT_CERTIFIED"
+ },
+ "n203_lambda_as_function_pointer.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "a lambda passed where a function pointer is expected",
+  "result": "NOT_CERTIFIED"
+ },
+ "n204_lambda_in_plain_struct_field.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "a lambda stored in a field of the plain struct Op",
+  "result": "NOT_CERTIFIED"
+ },
+ "n205_struct_template_member_specialization.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "no member specializations",
+  "result": "NOT_CERTIFIED"
+ },
+ "n206_struct_template_member_renamed_params.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "with the template's own parameter names",
+  "result": "NOT_CERTIFIED"
+ },
+ "n207_template_overloads.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "its overloads must each take a different number of parameters",
+  "result": "NOT_CERTIFIED"
+ },
+ "n208_template_explicit_specialization.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "no explicit specializations",
+  "result": "NOT_CERTIFIED"
+ },
+ "n209_template_overload_default_arg.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "an overloaded template has no default arguments and no parameter packs",
+  "result": "NOT_CERTIFIED"
+ },
  "n20_glue_calls_helper.cpp": {
   "problem": "calls or references the certified helper",
   "result": "NOT_CERTIFIED"
+ },
+ "n210_template_and_plain_overload.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "is both a function template and a plain function",
+  "result": "NOT_CERTIFIED"
+ },
+ "n211_template_overload_pack.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "an overloaded template has no default arguments and no parameter packs",
+  "result": "NOT_CERTIFIED"
+ },
+ "n212_escape_one_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "With only one Scope open in the function (V59)",
+  "line": 6,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n213_escape_kept_past_outer.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "an Escape object, which belongs to Scope outer",
+  "line": 11,
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
+ "n214_escape_copied.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "not copied into another Escape",
+  "line": 9,
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
+ },
+ "n215_escape_param.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "not as a parameter",
+  "line": 4,
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
+ },
+ "n216_escape_used_after_delete.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`v` is used again at line 10, after it was deleted",
+  "line": 9,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n217_escape_three_deep.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "belongs to Scope b",
+  "line": 13,
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
+ "n218_escape_lambda_capture.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "or a lambda capture",
+  "line": 4,
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
+ },
+ "n219_escape_field.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a field",
+  "line": 4,
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
  },
  "n21_struct_dangling.cpp": {
   "result": "NOT_CERTIFIED",
   "root": "GOOSE_REJECT"
  },
+ "n220_heap_delete_address.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "was not made by topstack::heap_new (or declared as a topstack::Escape<T>) in this function",
+  "line": 10,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n221_left_out_pointer_field.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "leaves out a field whose default is not a number, character or bool literal",
+  "line": 14,
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
+ },
+ "n222_heap_pointer_field_dangling_copy.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
+ "n223_heap_pointer_field_unchecked_owner.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`q->next` is not a pointer field of a pointer known to be non-null here",
+  "line": 18,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n224_heap_pointer_field_arg_unchecked.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`q->next` can be passed only when `q` is known to be non-null here",
+  "line": 22,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n225_recursive_insert_links_nodes.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
+ "n226_recursive_pointer_param_reassigned.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "its pointer parameters (n) are read only",
+  "line": 12,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n227_recursive_pointer_param_loop_test.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "its pointer parameters (n) are read only",
+  "line": 11,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n228_null_test_without_return.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`n` may be null here",
+  "line": 9,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n229_writing_recursion_in_expression.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "can stay in an expression only when the functions of its recursion take values and pointers only",
+  "line": 9,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
  "n22_callee_clears.cpp": {
   "result": "NOT_CERTIFIED",
   "root": "GOOSE_REJECT"
+ },
+ "n230_recursive_insert_returns_root.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a call's result stored straight into a pointer field",
+  "line": 14,
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
+ },
+ "n231_recursion_pointer_from_other_call.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a call of `deepest_left`'s recursion",
+  "line": 20,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n232_helper_escape_into_shorter_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "rooted at Scope b",
+  "line": 10,
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
+ "n233_helper_links_its_own_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "the called function's Scope inner",
+  "line": 12,
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
+ "n234_helper_escape_calls_function.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "call no other function",
+  "line": 8,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
  },
  "n23_callee_rebinds_field.cpp": {
   "result": "NOT_CERTIFIED",
@@ -788,7 +1458,7 @@
   "root": "CHECK_FAIL"
  },
  "n78_recursion_pointer.cpp -fwrapv -fstack-clash-protection": {
-  "detail": "holds no pointers",
+  "detail": "must live in a block (if, for or while) that makes no recursive call",
   "line": 6,
   "result": "NOT_CERTIFIED",
   "root": "CHECK_FAIL"

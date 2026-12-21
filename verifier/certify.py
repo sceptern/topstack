@@ -25,7 +25,7 @@ ordinary C++: it is not checked for memory safety, only for staying out of the w
 the certified code.
 """
 from __future__ import annotations
-import argparse, hashlib, json, os, re, subprocess, sys, tempfile
+import argparse, ctypes, hashlib, json, os, re, subprocess, sys, tempfile
 from pathlib import Path
 from clang import cindex as cl
 from clangutil import K, kids as _kids, system_includes, walk, topstack_node
@@ -75,14 +75,14 @@ HERE = Path(__file__).resolve().parent
 TSCERT = HERE / "certified" / "ocaml" / "tscert"
 # Library configuration macros that only switch on extra checks or change paging behaviour.
 CONFIG_MACROS = r"(NDEBUG|TOPSTACK_NO_HUGE_PAGES|TOPSTACK_PREFAULT|TOPSTACK_PREFAULT_WINDOW=\d+|TOPSTACK_NO_FAIL|TOPSTACK_CHECKED_REFS|TOPSTACK_POOL_CHECKS(=[01])?)"
-ALLOWED_FLAGS = re.compile(r"-D" + CONFIG_MACROS + r"|-U" + CONFIG_MACROS + r"|-I.+|-isystem.+|-std=(c|gnu)\+\+(20|23|2a|2b)|-O[0-3sz]?|-g\d?|-W[\w=-]*|-f(no-)?(exceptions|rtti|PIC|pic|PIE|pie|wrapv|trapv|stack-clash-protection|fp-contract=(off|on|fast)|rounding-math|sanitize=[\w,-]+|sanitize-trap=[\w,-]+|diagnostics[\w=-]*|stack-protector[\w-]*)|-pthread|-m64|-c|-o.+|-MD|-MMD|-MF.+|-MT.+")
+ALLOWED_FLAGS = re.compile(r"-D" + CONFIG_MACROS + r"|-U" + CONFIG_MACROS + r"|-I.+|-iquote.+|-isystem.+|-std=(c|gnu)\+\+(20|23|2a|2b)|-O[0-3sz]?|-g\d?|-W[\w=-]*|-f(no-)?(exceptions|rtti|PIC|pic|PIE|pie|wrapv|trapv|stack-clash-protection|fp-contract=(off|on|fast)|rounding-math|sanitize=[\w,-]+|sanitize-trap=[\w,-]+|diagnostics[\w=-]*|stack-protector[\w-]*)|-pthread|-m64|-c|-o.+|-MD|-MMD|-MF.+|-MT.+")
 PINS = json.loads((HERE / "certified" / "topstack_pins.json").read_text())["sha256"]
 
 def normalize_flags(flags):
     """Join split options (`-I dir`, `-o file`, ...) so each flag is one string."""
     out, it = [], iter(flags)
     for f in it:
-        if f in ("-I", "-isystem", "-D", "-U", "-o", "-MF", "-MT", "-include", "-imacros"):
+        if f in ("-I", "-iquote", "-isystem", "-D", "-U", "-o", "-MF", "-MT", "-include", "-imacros"):
             out.append(f + next(it, ""))
         else:
             out.append(f)
@@ -97,6 +97,47 @@ class NotCertifiable(Exception): pass
 def in_file(c, path): return c.location.file is not None and c.location.file.name == str(path)
 
 SYSTEM_DIRS: list[Path] = []
+
+STRUCTISH = (K.STRUCT_DECL, K.CLASS_DECL, K.CLASS_TEMPLATE, K.CLASS_TEMPLATE_PARTIAL_SPECIALIZATION, K.UNION_DECL,
+             K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR)
+_TU_INDEX: list = []
+
+def tu_index(tu) -> dict:
+    """V47 (TRUSTED): one preorder walk of the translation unit, shared by the passes that
+    each used to walk all of it (most of it the compiler's own headers):
+    `own`, every node with a file outside the system headers, as (node, file name);
+    `fns`, every function or function template declaration in any file;
+    `typedefs`, every declaration in any file named like a standard integer type;
+    `structs`, every struct, class, union, template or member declaration in any file.
+    Each list keeps preorder, so a pass filtering one of them sees exactly the nodes, in the
+    order, that its own full walk with the same filter saw. Built after SYSTEM_DIRS is set
+    (certify parses after setting it), and kept only for the last translation unit."""
+    if _TU_INDEX and _TU_INDEX[0] is tu:
+        return _TU_INDEX[1]
+    own, fns, typedefs, structs = [], [], [], []
+    sys_of: dict = {}
+    main = Path(tu.spelling).resolve()
+    # the node's file, as `c.location.file.name` gives it (the same libclang call), named
+    # once per file rather than once per node
+    lib = cl.conf.lib
+    fptr, names = cl.c_object_p(), {}
+    for c in tu.cursor.walk_preorder():
+        k = c.kind
+        if k in (K.FUNCTION_DECL, K.FUNCTION_TEMPLATE): fns.append(c)
+        if k in STRUCTISH: structs.append(c)
+        if k.is_declaration() and c.spelling in astcmp.STD_TYPEDEFS: typedefs.append(c)
+        lib.clang_getInstantiationLocation(lib.clang_getCursorLocation(c), ctypes.byref(fptr), None, None, None)
+        key = ctypes.cast(fptr, ctypes.c_void_p).value
+        if key is None: continue
+        name = names.get(key)
+        if name is None:
+            name = names[key] = cl.File(cl.c_object_p.from_buffer_copy(fptr)).name
+        if name not in sys_of:     # the file being certified is never left out, wherever it is
+            sys_of[name] = system_header(name) and Path(name).resolve() != main
+        if not sys_of[name]: own.append((c, name))
+    idx = {"own": own, "fns": fns, "typedefs": typedefs, "structs": structs}
+    _TU_INDEX[:] = [tu, idx]
+    return idx
 
 def directive(line):
     m = re.match(r"\s*#\s*(\w+)", line)
@@ -138,13 +179,10 @@ def check_headers(tu, include):
     nodes = {path: [] for path in project}
     if project:
         locations = {}
-        for node in tu.cursor.walk_preorder():
-            loc = node.location.file
-            if loc is None:
-                continue
-            if loc.name not in locations:
-                locations[loc.name] = Path(loc.name).resolve()
-            path = locations[loc.name]
+        for node, name in tu_index(tu)["own"]:      # V47: a project header is not a system header
+            if name not in locations:
+                locations[name] = Path(name).resolve()
+            path = locations[name]
             if path in project:
                 nodes[path].append(node)
     for path in sorted(project):
@@ -188,8 +226,8 @@ def file_level_ok(path: Path, tu, flags) -> list[str]:
     for t in tu.get_tokens(extent=tu.cursor.extent):
         if t.location.file and t.location.file.name == str(path) and t.kind == cl.TokenKind.IDENTIFIER and reserved(t.spelling):
             problems.append(f"line {t.location.line}: {t.spelling!r} is a reserved name"); break
-    for c in tu.cursor.walk_preorder():
-        if not in_file(c, path): continue
+    for c, name in tu_index(tu)["own"]:              # V47: the file itself is not a system header
+        if name != str(path): continue
         if c.kind == K.NAMESPACE and c.spelling == "topstack":
             problems.append(f"line {c.location.line}: declarations in namespace topstack")
         if c.kind in (K.USING_DIRECTIVE, K.USING_DECLARATION) and c.semantic_parent is not None \
@@ -201,9 +239,19 @@ def file_level_ok(path: Path, tu, flags) -> list[str]:
 def header_rules(path, nodes, include):
     """Check ordinary header code and decline TopStack bodies outside the certified source."""
     problems = directive_rules(path, header=True)
+    # V46: a plain function declaration (no body, no default arguments) may name TopStack
+    # types: it is code nowhere, and a call of it is certified only against the summary of the
+    # file that certifies its definition (certify's --summaries)
+    decl_spans = [(n.extent.start.offset, n.extent.end.offset) for n in nodes
+                  if n.kind == K.FUNCTION_DECL and not n.is_definition()
+                  and n.semantic_parent is not None and n.semantic_parent.kind == K.TRANSLATION_UNIT
+                  and not any(k.kind == K.PARM_DECL and any(x.kind not in (K.TYPE_REF, K.TEMPLATE_REF, K.NAMESPACE_REF)
+                                                             for x in k.get_children()) for k in n.get_children())]
     for node in nodes:
         line = node.location.line
-        if topstack_node(node, include):
+        if any(a <= node.extent.start.offset and node.extent.end.offset <= b for a, b in decl_spans):
+            pass
+        elif topstack_node(node, include):
             problems.append(f"{path}:{line}: TopStack use in a project header is not certified")
             break
         if node.kind == K.NAMESPACE and node.spelling in ("topstack", "std"):
@@ -260,22 +308,97 @@ def source_declarations(path, tu):
             yield node
 
 
+FN_NAMES: dict = {}        # V35: USR of an overloaded certified free function -> its IR name f@k
+TOVL: dict = {}            # V48: name of an overloaded function template -> {parameter count: its IR name g@k}
+
+
+def tres(g, nargs):
+    """V48: the IR name of the function template a call `g(...)` with [nargs] arguments
+    names: g itself, or the overload g@k of g that takes [nargs] parameters (the overloads
+    of a template each take a different number of parameters and none has a default or a
+    pack, so C++ can only pick that one; astcmp E14/E23 check it, TRUSTED)."""
+    if g not in TOVL: return g
+    k = TOVL[g].get(nargs)
+    if k is None: raise NotCertifiable(f"no overload of the template {g} takes {nargs} arguments")
+    return k
+
+
+def irname(c):
+    """V35: a free function's IR name: its spelling, or f@k for the k-th overload of f."""
+    if c is None: return None
+    try: u = c.get_usr()
+    except Exception: u = None
+    return FN_NAMES.get(u, c.spelling) if u else c.spelling
+
+
+def unmangle(s):
+    """V35: f@k reads as f in a message (its line tells the overloads apart)."""
+    return re.sub(r"/\*@\d+\*/", "", re.sub(r"(\w)@\d+\b", r"\1", s)) if isinstance(s, str) else s
+
+
 def record_name(node):
     ref = node.referenced
     return ref.spelling if ref is not None else node.spelling
 
 
-def name_rules(path: Path, tu, certified_names: set[str]) -> list[str]:
+def no_lines(e: str | None) -> str | None:
+    """V46: an item without its line numbers. tscert's reader drops `(@ line item)` to
+    `item` and keeps the line only for its (untrusted) explanations, so this is the same
+    item to the checker; a summary keeps no lines, so a comment in the defining file does
+    not change what its callers depend on."""
+    return e if e is None else re.sub(r"\(@ \d+ ", "(@ 0 ", e)
+
+def summary_digest(program, exports) -> str:
+    """V46: what a summary promises, as one digest: the checked program and its exports."""
+    return hashlib.sha256(json.dumps({"program": program, "exports": exports}, sort_keys=True).encode()).hexdigest()
+
+def load_summaries(folder: Path) -> dict:
+    """V46: mangled name -> summary, for every function a summary in the folder exports
+    (the mangled name, not the USR: `__restrict` on a parameter changes the USR, not the
+    function). A summary
+    whose digest does not match its contents, and a root two summaries export, are left
+    out (so a call of it stays unsupported)."""
+    out, seen = {}, {}
+    for f in sorted(Path(folder).glob("*.summary.json")):
+        try:
+            d = json.loads(f.read_text())
+            if d.get("version") != 1 or summary_digest(d["program"], d["exports"]) != d["digest"]:
+                continue
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        d["file"] = str(f)
+        for e in d["exports"]:
+            seen.setdefault(e["mangled"], set()).add(d["source"])
+            out[e["mangled"]] = d
+    return {u: d for u, d in out.items() if len(seen[u]) == 1}
+
+def write_if_changed(f: Path, text: str) -> None:
+    """Write atomically, and not at all when the file already holds this text (its time
+    stamp is what rebuilds the files that import from it)."""
+    try:
+        if f.read_text() == text: return
+    except OSError: pass
+    f.parent.mkdir(parents=True, exist_ok=True)
+    tmp = f.with_suffix(".tmp%d" % os.getpid())
+    tmp.write_text(text); os.replace(tmp, f)
+
+def summary_name(source: Path) -> str:
+    return f"{source.name}.{hashlib.sha256(str(source).encode()).hexdigest()[:12]}.summary.json"
+
+def name_rules(path: Path, tu, certified_names: set[str], own_usrs: frozenset = frozenset()) -> list[str]:
     """A call `f(...)` in a certified function means the file's own `f`: no overloads, no
     default arguments on certified functions, and no function of the same name in the
     global namespace or namespace topstack (argument-dependent lookup)."""
     problems = []
     seen: dict[str, str] = {}
+    first: dict[str, str] = {}
     for c in source_declarations(path, tu):
         if c.kind != K.FUNCTION_DECL:
             continue
         ty = c.type.get_canonical().spelling
-        if seen.setdefault(c.spelling, ty) != ty and c.spelling in certified_names:
+        first.setdefault(c.spelling, c.get_usr())
+        if seen.setdefault(c.spelling, ty) != ty and c.spelling in certified_names \
+                and not (c.get_usr() in FN_NAMES and first[c.spelling] in FN_NAMES):      # V35
             problems.append(f"line {c.location.line}: {c.spelling}() is overloaded")
         if c.spelling in certified_names and not c.is_definition() and "=" in [t.spelling for t in c.get_tokens()]:
             problems.append(f"line {c.location.line}: default arguments are not allowed")
@@ -286,8 +409,9 @@ def name_rules(path: Path, tu, certified_names: set[str]) -> list[str]:
                 return False
             p = p.semantic_parent
         return p is not None and (p.kind == K.TRANSLATION_UNIT or (p.kind == K.NAMESPACE and p.spelling == "topstack"))
-    others = {c.spelling for c in tu.cursor.walk_preorder()
-              if c.kind in (K.FUNCTION_DECL, K.FUNCTION_TEMPLATE) and not in_file(c, path) and reachable(c)}
+    others = {c.spelling for c in tu_index(tu)["fns"]           # V47
+              if not in_file(c, path) and reachable(c)
+              and c.mangled_name not in own_usrs}        # V46: a header's declaration of the file's own function
     for n in sorted(certified_names & others):
         problems.append(f"{n}() has the name of a global or topstack library function; rename it")
     return problems
@@ -309,8 +433,7 @@ def typedef_rules(tu) -> list[str]:
             q = p.semantic_parent                      # std's inline versioning namespace
             if q is not None and q.kind == K.NAMESPACE and q.spelling == "std": return True
         return p is not None and p.kind == K.TRANSLATION_UNIT
-    for c in tu.cursor.walk_preorder():
-        if c.spelling not in astcmp.STD_TYPEDEFS or not c.kind.is_declaration(): continue
+    for c in tu_index(tu)["typedefs"]:              # V47: declarations named like the standard types
         if not in_system(c):
             problems.append(f"line {c.location.line}: {c.spelling} is a standard integer type name; declare nothing with it")
         elif c.kind in (K.TYPEDEF_DECL, K.TYPE_ALIAS_DECL) and scope_ok(c):
@@ -333,14 +456,29 @@ def glue_rules(path: Path, tu, include, cert_extents, helpers, objects, project_
         ordinary_files = {str(path), *map(str, project_headers)}
     location_paths = {}
     problems = []
-    for c in tu.cursor.walk_preorder():
-        loc = c.location.file
-        if loc is None:
-            continue
-        if loc.name not in location_paths:
-            location_paths[loc.name] = str(Path(loc.name).resolve())
-        file = location_paths[loc.name]
+    # V46 (TRUSTED): in a project header, a function declaration without a body or default
+    # arguments may name TopStack types. It has no code; ordinary code cannot call it
+    # (calling it takes a TopStack value, and ordinary code has none); certified code can
+    # call it only as an import, and the link check makes sure that the definition linked is
+    # the certified one and that nothing else refers to it.
+    header_decls = {}
+    def scan(c):
+        for d in c.get_children():
+            if d.kind == K.NAMESPACE: scan(d)
+            elif d.kind == K.FUNCTION_DECL and not d.is_definition() and d.location.file is not None \
+                    and not any(k.kind == K.PARM_DECL and any(x.kind not in (K.TYPE_REF, K.TEMPLATE_REF, K.NAMESPACE_REF)
+                                                             for x in k.get_children()) for k in d.get_children()):
+                header_decls.setdefault(str(Path(d.location.file.name).resolve()), []).append(
+                    (d.extent.start.offset, d.extent.end.offset))
+    if project_headers: scan(tu.cursor)
+    for c, name in tu_index(tu)["own"]:             # V47: ordinary files are not system headers
+        if name not in location_paths:
+            location_paths[name] = str(Path(name).resolve())
+        file = location_paths[name]
         if file not in ordinary_files or (file == str(path) and inside(c)):
+            continue
+        if file != str(path) and any(a <= c.extent.start.offset and c.extent.end.offset <= b
+                                     for a, b in header_decls.get(file, ())):
             continue
         if topstack_node(c, include):
             problems.append(f"{file} line {c.location.line}: TopStack is used outside the certified code")
@@ -391,9 +529,31 @@ def wrapv_effective(flags) -> bool:
 def ts(c): return [t.spelling for t in c.get_tokens()]
 
 def strip(c):
-    while c.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR) and len(kids(c)) == 1:
-        c = kids(c)[0]
-    return c
+    while True:
+        while c.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR) and len(kids(c)) == 1:
+            c = kids(c)[0]
+        e = esc_obj(c)
+        if e is None: return c
+        c = e
+
+def is_esc_ty(t) -> bool:
+    """V49: a topstack::Escape<T> (the class itself, not a pointer or reference to one)."""
+    return ESC.fullmatch(t.get_canonical().spelling.replace(" ", "")) is not None
+
+def esc_obj(c, star=False):
+    """V49: the Escape variable e behind e->f, e.get() or e's conversion to T* (with star,
+    behind *e instead): it stands for the T* it holds. None for anything else."""
+    if c.kind != K.CALL_EXPR: return None
+    sp = c.spelling
+    if star: ok = sp == "operator*"
+    else: ok = sp in ("operator->", "get") or (sp.startswith("operator ") and sp.endswith("*"))
+    if not ok or not kids(c): return None
+    o = kids(c)[0]
+    if o.kind == K.MEMBER_REF_EXPR and kids(o) and o.spelling == sp: o = kids(o)[0]
+    while o.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR) and len(kids(o)) == 1: o = kids(o)[0]
+    if o.kind != K.DECL_REF_EXPR or not is_esc_ty(o.type): return None
+    if sp == "get" and list(c.get_arguments()): return None
+    return o
 
 def deep(c):
     """Strip implicit wrappers, including the ones around a temporary."""
@@ -412,6 +572,7 @@ def index_parts(call):
 def member_op(c):
     """'->' or '.' for a member expression."""
     base = kids(c)[0]; end = base.extent.end.offset
+    if base.kind == K.CALL_EXPR and base.spelling == "operator->" and esc_obj(base) is not None: return "->"   # V49: e->f
     for t in c.get_tokens():
         if t.extent.start.offset >= end and t.spelling in ("->", "."):
             return t.spelling
@@ -422,22 +583,44 @@ DEP_ARGS: dict = {}    # V23: inside a template, a type parameter -> the structs
 LAM_AT: dict = {}      # V24: a lambda's type -> (the free function it is in, its variable)
 STMPLS: dict = {}      # V24: certified struct templates, by name -> their parameter kinds ("type"/scalar atom)
 SINSTS: dict = {}      # V24: struct template name -> {instantiation key tuple: instance name}
+LAM_SINSTS: set = set()    # V41: instances of struct templates for a lambda, `Op<run$f>`
 STRUCT_CURSORS: dict = {}   # V23: the certified structs, by name
 
-def ctype(t) -> str:
+RESTRICT_BUF = re.compile(r"(topstack::(?:GrowBuf|SlotPool)<[^()]*?>&)__restrict")   # V31
+
+ESC = re.compile(r"topstack::Escape<(.+)>")
+
+ESC_ANY = re.compile(r"(?:const)?topstack::Escape<.+>[&*]*(?:const)?&*")
+
+def is_esc_any(t) -> bool:
+    """V49: a type that names an Escape at all: the class, const, a reference or a pointer."""
+    return ESC_ANY.fullmatch(t.get_canonical().spelling.replace(" ", "")) is not None
+
+ESC_PLACE = ("topstack::Escape<T> is allowed only as a local variable, declared as "
+             "`topstack::Escape<T> e(args);` under two topstack::Scopes: not as a parameter, "
+             "a result, a field, a global, a template argument or a lambda capture, and not copied into another "
+             "Escape. Pass or copy the T* it holds instead (`T* q = e;`)")
+
+def ctype(t, esc=False) -> str:
     s = t.get_canonical().spelling.replace("(anonymous namespace)::", "").replace(" ", "").replace("struct", "")
+    if (m := ESC.fullmatch(s)) is not None: s = m[1] + "*"     # V49: an Escape<T> holds a T*
+    s = RESTRICT_BUF.sub(r"\1", s)     # V31: astcmp E20 decides where `__restrict` is allowed
     for k, v in TPARAMS.items():
         s = s.replace(k, v)
     if TPARAMS:                            # a dependent TopStack type is spelled without its namespace
         s = re.sub(r"(?<![\w:])(GrowBuf|SlotPool|RecordBuf)<", r"topstack::\1<", s)
     if STMPLS:                             # V24: an instance of a struct template, as Coq names it
-        s = re.sub(r"(?<![\w:])(\w+)<([^<>]*)>", sinst_norm, s)
+        while True:                        # V40: innermost first, so `Box<Box<Pt>>` names Box<Pt> first
+            t2 = re.sub(r"(?<![\w:])(\w+)<([^<>]*)>", lambda m: sinst_norm(m).replace("<", "\x01").replace(">", "\x02"), s)
+            if t2 == s: break
+            s = t2
+        s = s.replace("\x01", "<").replace("\x02", ">")
     return s
 
 def sinst_norm(m) -> str:
     """V24: `S<a,b>` for a struct template S: its arguments spelled as Coq prints them
     (spaces as ~), and the instantiation recorded."""
-    base, args = m[1], m[2].split(",")
+    base, args = m[1], [a.replace("\x01", "<").replace("\x02", ">") for a in m[2].split(",")]
     if base not in STMPLS: return m[0]
     kinds = STMPLS[base]
     if len(args) != len(kinds): return m[0]
@@ -445,6 +628,17 @@ def sinst_norm(m) -> str:
     for k, a in zip(kinds, args):
         if k == "type" and a in SCAL:
             out.append(CTY[SCAL[a]].replace(" ", "~")); key.append(f"(type {SCAL[a]})")
+        elif k == "type" and a in STRUCT_CURSORS and re.fullmatch(r"[A-Za-z_]\w*", a):   # V39: a struct argument
+            out.append(a); key.append(f"(type {a})")
+        elif k == "type" and any(a in d.values() for d in SINSTS.values()):           # V40: an instance of a struct template
+            out.append(a); key.append(f"(type {a})")
+        elif k == "type" and a.startswith("(lambdaat"):                                   # V41: a lambda variable's type
+            at = [v for kk, v in LAM_AT.items()                                           # spelled as ctype spells it
+                  if kk.replace("(anonymous namespace)::", "").replace(" ", "").replace("struct", "") == a]
+            if len(at) != 1 or len(at[0]) != 1: return m[0]
+            h = f"{at[0][0][0]}${at[0][0][1]}"
+            out.append(h); key.append(f"(lam {h})")
+            LAM_SINSTS.add(f"{base}<{h}>")
         elif k != "type" and re.fullmatch(r"-?\d+[uUlL]*", a):
             v = lit_value(a.lstrip("-")) * (-1 if a.startswith("-") else 1)
             out.append(str(v)); key.append(f"(val {v})")
@@ -456,7 +650,8 @@ def sinst_norm(m) -> str:
 
 def is_sname(t: str) -> bool:
     """A struct's name: an identifier, or (V24) an instance of a struct template."""
-    return bool(re.fullmatch(r"[A-Za-z_]\w*", t)) or (bool(re.fullmatch(r"(\w+)<[^<>]*>", t)) and t.split("<")[0] in STMPLS)
+    return bool(re.fullmatch(r"[A-Za-z_]\w*", t)) or (bool(re.fullmatch(r"(\w+)<[^<>]*>", t)) and t.split("<")[0] in STMPLS) \
+        or any(t in d.values() for d in SINSTS.values())          # V40: a nested instance, Box<Box<Pt>>
 
 def struct_of(c) -> str:
     """V24: the struct a method belongs to: its name, or its instance's name."""
@@ -520,6 +715,20 @@ def obj_src(c):
     if c.kind in (K.DECL_REF_EXPR, K.MEMBER_REF_EXPR): return c
     raise NotCertifiable("a struct value is a named object here")
 
+SV = "std::basic_string_view<char>"   # V43: std::string_view, as ctype spells it
+
+def sv_src(a):
+    """V43: what a std::string_view argument or initializer comes from: ("name", x) for another
+    string_view variable, ("str", literal cursor) for a string literal, else refused."""
+    lits = [x for x in a.walk_preorder() if x.kind == K.STRING_LITERAL]
+    refs = [x for x in a.walk_preorder() if x.kind == K.DECL_REF_EXPR]
+    if len(lits) == 1 and not refs: return ("str", lits[0])
+    if len(refs) == 1 and not lits and plain_ty(ctype(refs[0].type)) == SV \
+            and all(x.kind in (K.UNEXPOSED_EXPR, K.CALL_EXPR, K.DECL_REF_EXPR, K.PAREN_EXPR) for x in a.walk_preorder()):
+        return ("name", refs[0].spelling)
+    raise NotCertifiable("a std::string_view comes from a string literal or another std::string_view "
+                         "variable (a view of a GrowBuf or of other memory is outside the subset)")
+
 def plain_ty(t: str) -> str:
     """A local's type without a top-level const (E7 in astcmp)."""
     if t.startswith("const") and not t.endswith("*") and "[" not in t: t = t[5:]
@@ -556,6 +765,7 @@ class Parser:
         self.objects = set(objects)
         self.lams = {}            # V21: lambda or closure variable -> its parameter cursors
         self.mut_lams = set()     # V23: the mutable ones
+        self.lam_caps = {}        # V41: each lambda's captures, as (param flag)
         self.fps = {}             # V21: function pointer variable -> (kind, param types)
         self.fp_cands = {}        # V21: function pointer variable -> the functions assigned to it
         self.tmpls = TMPLS        # V21: template name -> cursor
@@ -610,21 +820,39 @@ class Parser:
         if len(inner) != 1: raise NotCertifiable("sizeof form")
         return self.name(inner[0])
 
-    def is_null(self, c): return deep(c).kind == K.CXX_NULL_PTR_LITERAL_EXPR
+    def is_null(self, c):
+        """`nullptr`, or (V56) `NULL` (GNU `__null`) where C++ converts it to a pointer."""
+        d = deep(c)
+        if d.kind == K.CXX_NULL_PTR_LITERAL_EXPR: return True
+        return d.kind == K.GNU_NULL_EXPR and c.type.get_canonical().kind == cl.TypeKind.POINTER
 
     def is_ptr(self, c):
         c = strip(c)
         return c.kind in (K.DECL_REF_EXPR, K.MEMBER_REF_EXPR) and ctype(c.type).endswith("*")
 
+    def ptr_field(self, c):
+        """V53: `p->f` with f a pointer field: (p, f), else None."""
+        c = strip(c)
+        if c.kind != K.MEMBER_REF_EXPR or not ctype(c.type).endswith("*"): return None
+        try: kd, b, path = self.chain(c)
+        except NotCertifiable: return None
+        return (b, path) if kd == "arrow" else None
+
+    def notnull(self, p):
+        """`p != nullptr`: a pointer, or (V53) a pointer field `q->f`."""
+        pf = self.ptr_field(p)
+        return f"(notnullf {pf[0]} {pf[1]})" if pf else f"(notnull {self.name(p)})"
+
     def cond(self, c):
         """A condition: a pointer means `p != nullptr`."""
         c = strip(c)
-        if self.is_ptr(c): return f"(notnull {self.name(c)})"
+        if self.is_ptr(c): return self.notnull(c)
         return self.expr(c)
 
     def expr(self, c):
         if DFLT and isinstance(c, cl.Cursor) and c in DFLT: c = DFLT[c]           # V25: a default argument
         c = strip(c); k = c.kind; ks = kids(c)
+        if (eo := esc_obj(c, star=True)) is not None: return f"(deref {self.name(eo)})"   # V49: *e
         if k == K.INTEGER_LITERAL:
             return self.num(c, "")
         if k == K.FLOATING_LITERAL:
@@ -672,6 +900,9 @@ class Parser:
             mref = strip(kids(c)[0])
             if mref.kind != K.MEMBER_REF_EXPR or not kids(mref): raise NotCertifiable("size form")
             return f"(size {self.name(kids(mref)[0])})"
+        if k == K.CALL_EXPR and c.spelling == "basic_string_view" and plain_ty(ctype(c.type)) == SV:   # V43
+            kd, v = sv_src(c)
+            return f"(var {v})" if kd == "name" else self.strlit(c)
         if k == K.CHARACTER_LITERAL:
             lit = ts(c)[0]
             if not re.fullmatch(r"'[^'\\]'", lit): raise NotCertifiable(f"character literal {lit}")
@@ -706,7 +937,7 @@ class Parser:
             a, b = ks
             if op in ("==", "!=") and (self.is_null(a) or self.is_null(b)):
                 p = b if self.is_null(a) else a
-                return f"(notnull {self.name(p)})" if op == "!=" else f"(not (notnull {self.name(p)}))"
+                return self.notnull(p) if op == "!=" else f"(not {self.notnull(p)})"
             rhs = strip(b)
             def size_of(x):
                 x = strip(x)
@@ -730,14 +961,17 @@ class Parser:
         if k == K.ARRAY_SUBSCRIPT_EXPR and len(ks) == 2:          # a string literal array
             return f"(index {self.name(ks[0])} {self.expr(ks[1])})"
         if k == K.CALL_EXPR and c.referenced is not None and c.referenced.kind == K.FUNCTION_DECL \
-                and c.referenced.spelling in self.fns:            # a nested (pure) call
+                and irname(c.referenced) in self.fns:            # a nested (pure) call
             s = self.site; self.site += 1
-            return f"(xcall {s} {c.referenced.spelling} {' '.join(self.xarg(p, a) for p, a in zip(c.referenced.get_arguments(), c.get_arguments()))})"
+            return f"(xcall {s} {irname(c.referenced)} {' '.join(self.xarg(p, a) for p, a in zip(c.referenced.get_arguments(), c.get_arguments()))})"
         if k == K.CALL_EXPR and c.referenced is not None and c.referenced.kind == K.FUNCTION_DECL \
-                and c.referenced.spelling in self.tmpls and c.referenced.get_num_template_arguments() > 0:   # V21
+                and (c.referenced.spelling in self.tmpls or c.referenced.spelling in TOVL) and c.referenced.get_num_template_arguments() > 0:   # V21
             g = self.tmpl_name(c.referenced)
             s = self.site; self.site += 1
             return f"(xcall {s} {g} {' '.join(self.lam_arg(a) or self.expr(a) for a in c.get_arguments())})"
+        if (dt := dep_tcall(c, TPARAMS)):                                                               # V39
+            s = self.site; self.site += 1
+            return f"(xcall {s} {dep_tname(*dt)} {' '.join(self.expr(a) for a in list(deep(c).get_arguments()))})"
         if self.lam_target(c):                                                                          # V21
             s = self.site; self.site += 1
             return f"(xcall {s} {self.lam_target(c)} {' '.join(self.expr(a) for a in list(c.get_arguments())[1:])})"
@@ -769,16 +1003,35 @@ class Parser:
     def ptrval(self, c):
         """A pointer used as a field value: nullptr or a pointer name."""
         if self.is_null(c): return "(nullv)"
+        if self.is_call(c):                                                     # V56: a clearer refusal
+            raise NotCertifiable("a call's result stored straight into a pointer field (`p->left = f(...)`): "
+                                 "put it in a pointer variable first (`Node* t = f(...); p->left = t;`). "
+                                 "A recursive function cannot link nodes into a tree it was handed, "
+                                 "since Goose's recursion rule (7.8) refuses that store, so build the tree with a loop")
+        if (pf := self.ptr_field(deep(c))): return f"(arrow {pf[0]} {pf[1]})"      # V53: q->g
         return f"(ptrof {self.name(deep(c))})"
 
     def flat_values(self, init_list):
         out = []
-        for y in kids(init_list):
+        given = kids(init_list)
+        rd = init_list.type.get_canonical().get_declaration()
+        fields = [f for f in rd.get_children() if f.kind == K.FIELD_DECL]
+        for j, y in enumerate(given):
             sub = next((x for x in y.walk_preorder() if x.kind == K.INIT_LIST_EXPR), None)
             yt = ctype(y.type)
             if sub is not None and yt in self.structs: out += self.flat_values(sub)
+            elif deep(y).kind == K.GNU_NULL_EXPR and j < len(fields) \
+                    and fields[j].type.get_canonical().kind == cl.TypeKind.POINTER:
+                out.append("(nullv)")                     # V56: NULL for a pointer field
             elif yt.endswith("*") or self.is_null(y): out.append(self.ptrval(y))
             else: out.append(self.expr(y))
+        st = plain_ty(ctype(init_list.type))
+        fd = FIELDDFLT.get(st)
+        if fd is not None and len(given) < len(fd):                          # V50: T{} and T{a}
+            rest = fd[len(given):]
+            if any(r is None for r in rest):
+                raise NotCertifiable(f"{st}{{...}} leaves out a field whose default is not a number, character or bool literal: give every field")
+            out += rest
         return out
 
     def strlit(self, c):
@@ -897,6 +1150,8 @@ class Parser:
             if t in SCAL: prm = f"({'ref' if byref else 'val'} {SCAL[t]} {v})"
             elif t.startswith("topstack::GrowBuf<") and byref: prm = f"(buf {elem(t[18:-1])} {v})"
             elif t in self.structs and byref: prm = f"(struct {t} {v})"
+            elif t == SV and not byref: prm = f"(view {v})"                                  # V43: by copy
+            elif t == SV: raise NotCertifiable(f"a lambda captures the std::string_view {v} by copy, not by reference")
             else: raise NotCertifiable(f"a lambda captures {v} (of type {t}) {'by reference' if byref else 'by copy'}")
             caps.append(f"({prm} {'explicit' if v in explicit else 'implicit'})")
         # the result: written (-> T), else what its returns return
@@ -922,6 +1177,7 @@ class Parser:
         finally:
             self.kind, self.names = saved
         self.lams[name] = ps
+        self.lam_caps[name] = caps                                                     # V41
         if self.owner is not None:                                                     # V24
             LAM_AT.setdefault(lam.type.get_canonical().spelling, []).append((self.owner, name))
         return f"(lam {name} {dflt + 3 * mut + deduced} (caps {' '.join(caps)}) (params {' '.join(param_sexp(p) for p in ps)}) {rk} ({' '.join(items)}))"
@@ -932,6 +1188,9 @@ class Parser:
         def fname(x):
             x = deep(x)
             if x.kind == K.UNARY_OPERATOR and ts(x)[:1] == ["&"]: x = deep(kids(x)[0])
+            if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.kind == K.FUNCTION_DECL \
+                    and irname(x.referenced) != x.referenced.spelling:                  # V35
+                raise NotCertifiable(f"a function pointer to {x.referenced.spelling}(), which is overloaded")
             if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.kind == K.FUNCTION_DECL \
                     and x.referenced.spelling in self.fns:
                 return x.referenced.spelling
@@ -994,8 +1253,12 @@ class Parser:
             pt = plain_ty(ctype(p.type))
             if pt in SCAL: out.append(f"(exp {self.expr(a)})")
             elif FNPTR.fullmatch(pt): out.append(f"(exp {self.fp_value(a)})")              # V23
+            elif pt == SV:                                                                     # V43
+                kd, v = sv_src(a)
+                out.append(f"(name {v})" if kd == "name" else f"(exp {self.strlit(a)})")
             elif pt in self.structs: out.append(f"(name {self.name(obj_src(a))})")   # V14: a struct by value
             elif pt.endswith("*") and self.is_null(a): out.append("(null)")
+            elif pt.endswith("*") and (pf := self.ptr_field(deep(a))): out.append(f"(exp (arrow {pf[0]} {pf[1]}))")   # V53
             else: out.append(f"(name {self.name(a)})")
         return out
 
@@ -1004,7 +1267,9 @@ class Parser:
         n = ref.get_num_template_arguments()
         args, keys = [], []
         for i in range(n):
-            kd = ref.get_template_argument_kind(i)
+            try: kd = ref.get_template_argument_kind(i)
+            except ValueError:                             # V48: libclang has no name for a pack's kind
+                raise NotCertifiable("a parameter pack in a certified template")
             if kd == cl.TemplateArgumentKind.TYPE and is_lambda_type(ref.get_template_argument_type(i)):   # V24
                 at = LAM_AT.get(ref.get_template_argument_type(i).get_canonical().spelling, [])
                 if len(at) != 1: raise NotCertifiable("a lambda passed to a template is a lambda variable of a free function")
@@ -1022,8 +1287,9 @@ class Parser:
                 args.append(str(v)); keys.append(f"(val {v})")
             else:
                 raise NotCertifiable("template argument kind")
-        INSTS.setdefault(ref.spelling, {})[tuple(keys)] = True
-        return (ref.spelling + "<" + ", ".join(args) + ">").replace(" ", "~")
+        g = tres(ref.spelling, len(list(ref.get_arguments())))                     # V48
+        INSTS.setdefault(g, {})[tuple(keys)] = True
+        return (g + "<" + ", ".join(args) + ">").replace(" ", "~")
 
     def lam_target(self, c):
         """V21: `f(...)` for a lambda or closure variable f: f's name, else None."""
@@ -1048,6 +1314,12 @@ class Parser:
         f = deep(kids(c)[0])
         if f.kind == K.DECL_REF_EXPR and f.referenced is not None and f.referenced.kind == K.PARM_DECL \
                 and plain_ty(ctype(f.referenced.type)).rstrip("&") in TPARAMS.values():
+            return f.spelling
+        # V41: in a struct template's method, `f(...)` for its field `F f;` (a lambda stored in it)
+        if f.kind == K.MEMBER_REF_EXPR and f.referenced is not None and f.referenced.kind == K.FIELD_DECL \
+                and self.this is not None and plain_ty(ctype(f.referenced.type)) in TPARAMS.values() \
+                and (not kids(f) or deep(kids(f)[0]).kind == K.CXX_THIS_EXPR):
+            if kids(f) and ts(f)[:2] == ["this", "->"]: raise NotCertifiable("a lambda field is called as f(...), not this->f(...)")
             return f.spelling
         return None
 
@@ -1074,8 +1346,13 @@ class Parser:
         x = deep(a)
         if x.kind == K.UNARY_OPERATOR and ts(x)[:1] == ["&"]: x = deep(kids(x)[0])
         if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.kind == K.FUNCTION_DECL:
+            if irname(x.referenced) != x.referenced.spelling:                            # V35
+                raise NotCertifiable(f"a function pointer to {x.referenced.spelling}(), which is overloaded")
             if x.referenced.spelling not in self.fns: raise NotCertifiable("a function pointer to a function of the file")
             return f"(var &{x.referenced.spelling})"
+        if any("(lambda at " in (d.type.spelling or "") for d in x.walk_preorder()):           # V45
+            raise NotCertifiable("a lambda passed where a function pointer is expected (take it as `template <class F>` "
+                                 "and call f(x), or pass a static function with &f)")
         if FNPTR.fullmatch(plain_ty(ctype(x.type))):
             return f"(var {self.name(x)})"
         raise NotCertifiable("a function pointer value: &f, or a function pointer")
@@ -1109,10 +1386,11 @@ class Parser:
         if self.dep_method(c): return True
         c = deep(c)
         if self.lam_target(c) or self.fp_target(c) or self.dep_target(c): return True
+        if dep_tcall(c, TPARAMS): return True                                 # V39
         if c.kind != K.CALL_EXPR or c.referenced is None: return False
         ref = c.referenced
         if ref.kind == K.FUNCTION_DECL:
-            return ref.spelling in self.fns or (ref.spelling in self.tmpls and ref.get_num_template_arguments() > 0)
+            return irname(ref) in self.fns or ((ref.spelling in self.tmpls or ref.spelling in TOVL) and ref.get_num_template_arguments() > 0)
         return ref.kind == K.CXX_METHOD and ref.semantic_parent is not None and struct_of(ref.semantic_parent) in self.structs
 
     def is_pred(self, c):
@@ -1129,6 +1407,18 @@ class Parser:
             return f"(call {s} (meth {tn} {obj} {m}) {dst} {' '.join(self.args(meth.get_arguments(), c0.get_arguments()))})"
         call = deep(call)
         ref = call.referenced
+        if (dtc := dep_tcall(call, TPARAMS)):                                 # V39: a template from a template
+            tc = TMPLS[dtc[0]]
+            prms = [k for k in kids(tc) if k.kind == K.PARM_DECL]
+            out = []
+            for q, a in zip(prms, call.get_arguments()):
+                x = deep(a)
+                if q.type.spelling.replace(" ", "").endswith("&"):
+                    if x.kind != K.DECL_REF_EXPR: raise NotCertifiable("a reference argument is a variable")
+                    out.append(f"(name {x.spelling})")
+                else: out.append(f"(exp {self.expr(a)})")
+            s = self.site; self.site += 1
+            return f"(call {s} (free {dep_tname(*dtc)}) {dst} {' '.join(out)})"
         if (dt := self.dep_target(call)):                                     # V24: a lambda passed in
             s = self.site; self.site += 1
             return f"(call {s} (free {dt}) {dst} {' '.join(f'(exp {self.expr(a)})' for a in call.get_arguments())})"
@@ -1145,16 +1435,16 @@ class Parser:
             s = self.site; self.site += 1
             return f"(call {s} (free {lt or ft}) {dst} {' '.join(out)})"
         if ref is None: raise NotCertifiable("call to a non-certified function")
-        if ref.kind == K.FUNCTION_DECL and ref.spelling in self.tmpls and ref.get_num_template_arguments() > 0:
+        if ref.kind == K.FUNCTION_DECL and (ref.spelling in self.tmpls or ref.spelling in TOVL) and ref.get_num_template_arguments() > 0:
             callee = f"(free {self.tmpl_name(ref)})"
             params = list(ref.get_arguments()); cargs = list(call.get_arguments())
             if len(params) != len(cargs): raise NotCertifiable("argument count")
             out = [f"(name {la[5:-1]})" if (la := self.lam_arg(a)) else self.args([p], [a])[0] for p, a in zip(params, cargs)]   # V24
             s = self.site; self.site += 1
             return f"(call {s} {callee} {dst} {' '.join(out)})"
-        if ref.kind == K.FUNCTION_DECL and ref.spelling in self.fns:
-            callee = f"(free {ref.spelling})"
-            params = self.fns[ref.spelling].get_arguments()
+        if ref.kind == K.FUNCTION_DECL and irname(ref) in self.fns:
+            callee = f"(free {irname(ref)})"
+            params = self.fns[irname(ref)].get_arguments()
         elif ref.kind == K.CXX_METHOD and struct_of(ref.semantic_parent) in self.structs:
             mref = strip(kids(call)[0])
             if mref.kind != K.MEMBER_REF_EXPR: raise NotCertifiable("method call form")
@@ -1165,7 +1455,7 @@ class Parser:
             else:
                 if member_op(mref) != ".": raise NotCertifiable("method call through a pointer")
                 obj = self.name(base)
-            callee = f"(meth {struct_of(ref.semantic_parent)} {obj} {ref.spelling})"
+            callee = f"(meth {struct_of(ref.semantic_parent)} {obj} {irname(ref)})"
             params = ref.get_arguments()
         else:
             raise NotCertifiable("call to a non-certified function")
@@ -1194,6 +1484,30 @@ class Parser:
             obj, idx = b
             return f"(get (indexf {self.name(obj)} {self.expr(idx)} {path}))"
         raise NotCertifiable("link read form")
+
+    def esc_decl(self, d, ty, n, init):
+        """V49: `topstack::Escape<T> n(args);`: a T owned by the Scope just outside the
+        innermost one (Coq's hn_scope checks that it is, in this body)."""
+        toks = ts(d)
+        if n not in toks or toks[toks.index(n) + 1: toks.index(n) + 2] != ["("] or toks[-1] != ")":
+            raise NotCertifiable("an Escape is declared as `topstack::Escape<T> e(args);` "
+                                 "(not copied from another Escape: copy the T* it holds instead, `T* q = e;`)")
+        c = strip(init[-1]) if init else None
+        while c is not None and c.kind == K.UNEXPOSED_EXPR and kids(c): c = strip(kids(c)[0])
+        if c is None or c.kind != K.CALL_EXPR: raise NotCertifiable("an Escape is declared as `topstack::Escape<T> e(args);`")
+        args = list(c.get_arguments())
+        if not args and c.referenced is None: args = kids(c)            # in a template
+        if any(is_esc_any(a.type) for a in args):
+            raise NotCertifiable("an Escape is not copied into another Escape: copy the T* it holds instead, `T* q = e;`")
+        vs = self.arg_values(args)
+        if not vs: raise NotCertifiable("topstack::Escape<T> e(args) takes the object's initial value")
+        if not self.scopes:
+            raise NotCertifiable("topstack::Escape<T> needs a topstack::Scope open: its object belongs to the "
+                                 "Scope just outside the innermost one")
+        # V59: under this function's only Scope, the object belongs to the caller's innermost
+        # Scope at the call ($up; Coq's ue_file puts the body in the caller there)
+        own = self.scopes[-2] if len(self.scopes) >= 2 else "$up"
+        return f"(escnew {elem(ty[:-1])} {n} {own} {' '.join(vs)})"
 
     def ptr_decl(self, et, n, init, i, stmts, out):
         """T* n = ...; returns how many extra statements it used."""
@@ -1224,6 +1538,16 @@ class Parser:
                 obj, idx = b
                 out.append(f"(ptrload {et} decl {n} (indexf {self.name(obj)} {self.expr(idx)} {path}))")
             return 0
+        if rhs.startswith("topstack::heap_new<"):                     # V27: no null test follows
+            if not self.scopes: raise NotCertifiable("topstack::heap_new without an open Scope")
+            c = strip(init[-1])
+            while c.kind == K.UNEXPOSED_EXPR and kids(c): c = strip(kids(c)[0])
+            args = list(c.get_arguments())
+            if not args and c.kind == K.CALL_EXPR and c.referenced is None:   # V30: heap_new<T>(e) in a template
+                args = kids(c)[1:]
+            vs = self.arg_values(args)
+            if not vs: raise NotCertifiable("topstack::heap_new takes the object's initial value")
+            out.append(f"(heapnew {et} {n} {self.scopes[-1]} {' '.join(vs)})"); return 0
         o, vs = self.alloc(init[-1])
         if i + 1 >= len(stmts) or stmts[i + 1].kind != K.IF_STMT:
             raise NotCertifiable("an allocation is followed by `if (!p) return;`")
@@ -1268,6 +1592,9 @@ class Parser:
         if lhs_s.kind == K.UNARY_OPERATOR and ts(lhs_s)[0] == "*":
             p = self.name(kids(lhs_s)[0])
             return f"(deref {p})", lambda v: f"(store {p} {v})"
+        if (eo := esc_obj(strip(lhs_s), star=True)) is not None:              # V49: *e = v
+            p = self.name(eo)
+            return f"(deref {p})", lambda v: f"(store {p} {v})"
         sa = self.safe_access(lhs_s)                                        # V22
         if sa is not None and sa[0] == "sderef":
             return f"(sderef {sa[1]})", lambda v: f"(sstore {sa[1]} {v})"
@@ -1303,6 +1630,8 @@ class Parser:
                 return ["(ret (null))"], 0
             if not ex: raise NotCertifiable("a value function returns a value")
             if k.startswith("(ptr"):
+                if (pf := self.ptr_field(deep(ex[0]))): return [f"(ret (exp (arrow {pf[0]} {pf[1]})))"], 0   # V53
+                if deep(ex[0]).kind == K.CALL_EXPR: return [f"(ret (exp {self.expr(ex[0])}))"], 0   # V57: return g(...);
                 return ["(ret (null))" if self.is_null(ex[0]) else f"(ret (name {self.name(deep(ex[0]))}))"], 0
             if k.startswith("(obj"):
                 return [f"(ret (name {self.name(obj_src(ex[0]))}))"], 0
@@ -1316,8 +1645,12 @@ class Parser:
         if c.kind == K.DECL_STMT:
             ds = kids(c)
             if len(ds) != 1 or ds[0].kind != K.VAR_DECL: raise NotCertifiable("one declaration per statement")
-            d = ds[0]; ty = plain_ty(ctype(d.type)); n = d.spelling
+            d = ds[0]; ty = plain_ty(ctype(d.type, esc=is_esc_ty(d.type))); n = d.spelling
             init = self.init_of(d); out = []; extra = 0
+            if is_esc_ty(d.type):                                     # V49: topstack::Escape<T> e(args);
+                out.append(self.esc_decl(d, ty, n, init))
+                self.names.add(n)
+                return out, 0
             mk = deep(init[-1]) if init else None
             if mk is not None and mk.kind == K.CALL_EXPR and mk.spelling == "mark" and kids(mk) \
                     and kids(strip(kids(mk)[0])) and strip(kids(strip(kids(mk)[0]))[0]).spelling in self.recbufs:   # V21
@@ -1354,6 +1687,14 @@ class Parser:
                 src = [x for x in init[-1].walk_preorder() if x.kind == K.DECL_REF_EXPR and x.spelling != "move"]
                 if len(src) != 1: raise NotCertifiable("GrowBuf<T> d = std::move(s);")
                 out.append(f"(move {elem(ty[18:-1])} {n} {self.name(src[0])})")
+            elif ty == SV:                                                                                    # V43
+                if not init: raise NotCertifiable("a std::string_view is initialized with a string literal")
+                kd, v = sv_src(init[-1])
+                if kd != "str": raise NotCertifiable("a std::string_view local is initialized with a string literal "
+                                                     "(a copy of another view is outside the subset)")
+                out.append(f"(view {n} {self.strlit(init[-1])[5:-1]})")
+            elif ty in (SV + "&", "const" + SV + "&"):
+                raise NotCertifiable("a std::string_view is held by value, not by reference")
             elif ty.endswith("&") and init:                                                                   # V21
                 base = ty[:-1]; cst = base.startswith("const")
                 if cst: base = base[5:]
@@ -1402,6 +1743,24 @@ class Parser:
                 tok = ts(lit[0])
                 if len(tok) != 1 or not re.fullmatch(r'"[^"\\]*"', tok[0]): raise NotCertifiable("string literal form")
                 out.append(f"(lit {n} {' '.join(str(ord(ch)) for ch in tok[0][1:-1])})")
+            elif ty.startswith("topstack::Caught<"):                           # V36: auto r = catch_from<E>(g, ...);
+                cf = deep(init[-1]) if init else None
+                ref = cf.referenced if cf is not None and cf.kind == K.CALL_EXPR else None
+                if ref is None or ref.spelling != "catch_from" or ref.semantic_parent is None \
+                        or ref.semantic_parent.spelling != "topstack":
+                    raise NotCertifiable("a topstack::Caught comes from `auto r = topstack::catch_from<E>(f, args...);`")
+                et = ty[len("topstack::Caught<"):-1].rsplit(",", 1)[-1]
+                if et not in SCAL or SCAL[et] in ("f32", "f64"):
+                    raise NotCertifiable("catch_from<E>: the error is an integer or a bool")
+                ca = list(cf.get_arguments())
+                g0 = deep(ca[0]) if ca else None
+                if g0 is None or g0.kind != K.DECL_REF_EXPR or g0.referenced is None \
+                        or g0.referenced.kind != K.FUNCTION_DECL or irname(g0.referenced) not in self.fns:
+                    raise NotCertifiable("catch_from calls a certified function by its name (not a lambda)")
+                g = irname(g0.referenced); gps = list(self.fns[g].get_arguments())
+                if len(gps) != len(ca) - 1: raise NotCertifiable("argument count")
+                s = self.site; self.site += 1
+                out.append(f"(catch {s} {SCAL[et]} {n} {g} {' '.join(self.args(gps, ca[1:]))})")
             elif ty in SCAL:
                 st = SCAL[ty]
                 if not init:                                        # V25: T x; assigned before any read
@@ -1411,6 +1770,23 @@ class Parser:
                 else: out.append(f"(var {st} {n} {self.cond(init[-1]) if st == 'bool' else self.expr(init[-1])})")
             elif ty.endswith("*"):
                 extra = self.ptr_decl(elem(ty[:-1]), n, init, i, stmts, out)
+            elif ty in LAM_SINSTS and init and is_copy(init[-1]):
+                # V44: S<decltype(f)> y = x;  a copy of such an object, its captures (its state) too
+                self.structs.add(ty); self.objects.add(ty)
+                out.append(f"(objcopy {ty} {n} {self.name(obj_src(init[-1]))})")
+            elif ty in LAM_SINSTS:
+                # V41: S<decltype(f)> x{f}: an object of a struct template that holds the lambda f
+                il = init[-1] if init else None
+                refs = [x for x in il.walk_preorder() if x.kind == K.DECL_REF_EXPR] if il is not None else []
+                h = re.fullmatch(r"\w+<(\w+)\$(\w+)>", ty)
+                if il is None or il.kind != K.INIT_LIST_EXPR or len(kids(il)) != 1 or len(refs) != 1 or h is None \
+                        or refs[0].spelling != h[2] or h[1] != self.owner or refs[0].spelling not in self.lams:
+                    raise NotCertifiable("an object of a struct template for a lambda is made as S<decltype(f)> x{f}: the lambda field comes first and the braces hold only the lambda")
+                # V42: a mutable lambda too; its copies are the object's own state
+                if not all(c.startswith("((val ") for c in self.lam_caps.get(h[2], [])):
+                    raise NotCertifiable("a lambda held by a struct template captures only numbers, by copy")
+                self.structs.add(ty); self.objects.add(ty)
+                out.append(f"(local {ty} {n} (name {h[2]}))")
             elif ty in self.structs and init and init[-1].kind == K.INIT_LIST_EXPR:
                 # V14: S x{a, b}: the fields from the braces
                 out.append(f"(local {ty} {n}{''.join(' (exp ' + self.expr(e) + ')' for e in kids(init[-1]))})")
@@ -1426,6 +1802,9 @@ class Parser:
                     if ref is None or ref.kind != K.CONSTRUCTOR: raise NotCertifiable("constructor call")
                     args = self.args(ref.get_arguments(), ctor[0].get_arguments())
                 out.append(f"(local {ty} {n}{''.join(' ' + a for a in args)})")
+            elif init and any("(lambda at " in (d.type.spelling or "") for d in init[-1].walk_preorder()):    # V45
+                raise NotCertifiable(f"a lambda stored in a field of the plain struct {ty} (hold it in a struct template, "
+                                     "`template <class F> struct S { F f; }`, or store a static function with &f)")
             else: raise NotCertifiable(f"declaration of type {ty}")
             self.names.add(n)
             return out, extra
@@ -1470,9 +1849,18 @@ class Parser:
             # prints that form as the loop from s)
             vd = kids(ks[0])[0]; ini = [x for x in kids(vd) if x.kind != K.TYPE_REF]
             s0 = 0
+            skip = ""
             if len(ini) == 1 and strip(ini[0]).kind == K.INTEGER_LITERAL:
                 s0 = int(self.num(strip(ini[0]), "")[len("(num "):-1]) if self.num(strip(ini[0]), "").startswith("(num ") else 0
-            skip = f"(if (lt (var {k}) (num {s0})) ((continue) (continue)) ()) " if s0 >= 1 else ""
+                skip = f"(if (lt (var {k}) (num {s0})) ((continue) (continue)) ()) " if s0 >= 1 else ""
+            elif len(ini) == 1:
+                # V33: a loop from a variable y, or y + 1: the checker accepts it when it knows
+                # 0 <= start (an enclosing loop's index, or y > 0 / y >= 0 tested around it)
+                st = strip(ini[0])
+                if st.kind == K.DECL_REF_EXPR or (st.kind == K.BINARY_OPERATOR and self.binop(st) == "+"):
+                    skip = f"(if (lt (var {k}) {self.expr(st)}) ((continue) (continue)) ()) "
+                else:
+                    raise NotCertifiable("a counting loop starts from a literal, a variable or a variable + 1")
             return [f"(for {k} {b} {post} ({skip}{' '.join(self.block(body_of(ks[3])))}))"], 0
         if c.kind == K.CXX_FOR_RANGE_STMT:                                     # V21
             ks = kids(c)
@@ -1524,10 +1912,12 @@ class Parser:
                 if g: return [f"(ptrload {et} set {b} {g})"], 0
                 if self.is_call(rhs): return [self.call(rhs, f"(ptrset {et} {b})")], 0
                 r = deep(rhs)
-                if r.kind == K.CXX_NULL_PTR_LITERAL_EXPR: return [f"(ptrsetnull {et} {b})"], 0
+                if self.is_null(rhs): return [f"(ptrsetnull {et} {b})"], 0
                 if r.kind == K.UNARY_OPERATOR and "".join(ts(r)).startswith("&"):          # V23
-                    raise NotCertifiable("a pointer to a local is set once, where it is declared "
-                                         "(`T* p = &x;`), and never re-pointed")
+                    sk, sb, _ = self.chain(strip(kids(r)[0]))
+                    if kd == "name" and sk == "name":                                   # V38: p = &y;
+                        return [f"(ptrre {b} {sb})"], 0
+                    raise NotCertifiable("a pointer to a local is re-pointed only as `p = &y;`, y a local")
                 rk, rb, rpath = self.chain(r)
                 if rk == "name": return [f"(ptrset {et} {b} {rb})"], 0
                 if rk == "arrow": return [f"(ptrload {et} set {b} (arrow {rb} {rpath}))"], 0
@@ -1589,6 +1979,22 @@ class Parser:
             if not kids(mref): raise NotCertifiable("truncate/clear form")
             obj = self.name(kids(mref)[0])
             return [f"(trunc {obj} {self.expr(list(cc.get_arguments())[-1])})" if cc.spelling == "truncate" else f"(clear {obj})"], 0
+        fr = cc.referenced if cc.kind == K.CALL_EXPR else None
+        if fr is not None and fr.spelling == "fail" and fr.semantic_parent is not None \
+                and fr.semantic_parent.spelling == "topstack":                    # V36: topstack::fail(e);
+            a = list(cc.get_arguments()); ps = list(fr.get_arguments())
+            if len(a) != 1 or len(ps) != 1: raise NotCertifiable("topstack::fail(e) takes one error")
+            pt = plain_ty(ctype(ps[0].type))
+            if pt not in SCAL or SCAL[pt] in ("f32", "f64"):
+                raise NotCertifiable("topstack::fail(e): the error is an integer or a bool")
+            s = self.site; self.site += 1
+            return [f"(throw {s} {SCAL[pt]} {self.cond(a[0]) if SCAL[pt] == 'bool' else self.expr(a[0])})"], 0
+        hd = re.fullmatch(r"topstack::heap_delete\((\w+)\);?", t)               # V30
+        if hd:
+            ref = [x for x in cc.walk_preorder() if x.kind == K.DECL_REF_EXPR and x.spelling == hd[1]]
+            if not ref or ref[0].referenced is None or ref[0].referenced.kind != K.VAR_DECL:
+                raise NotCertifiable("topstack::heap_delete takes a local pointer variable made by topstack::heap_new")
+            return [f"(heapdel {self.name(ref[0])})"], 0
         if self.is_call(cc):
             return [self.call(cc, "none")], 0
         if TPARAMS and cc.kind == K.CALL_EXPR and cc.referenced is None:
@@ -1612,7 +2018,9 @@ class Parser:
                 return False
             if x.kind == K.TYPE_REF and record_name(x) in self.objects:
                 return False
-            if x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.spelling in self.fns:
+            if x.kind == K.CALL_EXPR and x.referenced is not None and irname(x.referenced) in self.fns:
+                return False
+            if x.kind == K.OVERLOADED_DECL_REF and (x.spelling in TMPLS or x.spelling in TOVL):   # V39 (V48)
                 return False
         return True
 
@@ -1699,6 +2107,8 @@ def param_sexp(p) -> str:
     if (sg := fnptr_sig(t)) is not None:                                    # V23
         return f"(fnp {sg[0]} (pts {' '.join(sg[1])}) {n})"
     if t.endswith("&") and t[:-1] in SCAL: return f"(ref {SCAL[t[:-1]]} {n})"
+    if t == SV: return f"(view {n})"                                         # V43
+    if t in (SV + "&", "const" + SV + "&"): raise NotCertifiable("a std::string_view is passed by value, not by reference")
     if t.startswith("topstack::GrowBuf<") and t.endswith(">&"): return f"(buf {elem(t[18:-2])} {n})"
     if t.startswith("topstack::SlotPool<") and t.endswith(">&"):               # V26: a pool by reference
         if t.startswith("topstack::SlotPool<topstack::Tracked<"): raise NotCertifiable("a SlotPool of Tracked values passed to a function")
@@ -1712,13 +2122,115 @@ PREDS: set = set()
 TMPLS: dict = {}        # V21: certified function templates, by name
 DFLT: dict = {}         # V25: a defaulted argument of a call -> its parameter's default expression
 LEAFSELF: dict = {}     # V26: struct -> for each leaf, whether it is a {this} link
+FIELDDFLT: dict = {}    # V50: plain struct -> for each field, its default if a literal scalar, else None
+
+def is_literal(c):
+    """V50: a number, character or bool literal, possibly negated (AST comparison E23 checks it too)."""
+    c = strip(c)
+    while c.kind == K.UNEXPOSED_EXPR and len(kids(c)) == 1: c = strip(kids(c)[0])
+    if c.kind == K.UNARY_OPERATOR and ts(c)[:1] == ["-"] and kids(c):
+        c = strip(kids(c)[0])
+        return c.kind in (K.INTEGER_LITERAL, K.FLOATING_LITERAL)
+    return c.kind in (K.INTEGER_LITERAL, K.FLOATING_LITERAL, K.CHARACTER_LITERAL, K.CXX_BOOL_LITERAL_EXPR)
 FACTORIES: dict = {}    # V21: certified closure factories, by name
 INSTS: dict = {}        # V21: template name -> {instantiation key tuple: True}
+
+def dep_tcall(c, tparams: dict):
+    """V39: in a function template's body, a call `g(a, ...)` of another certified function
+    template g whose arguments depend on the caller's type parameters (clang leaves it
+    unresolved until an instance is made). g's arguments, as C++ deduces them for the forms
+    accepted here: each type parameter P of g is the type of the argument passed to g's first
+    parameter declared `P` or `P&`, and that argument is a variable or parameter whose type is
+    one of the caller's type parameters (or a reference to one) or a number type. Returns
+    (g, [caller type parameter name, or (type t) for a number type t]), or None when the call
+    is not of this kind. (Untrusted: the comparison checks the deduction, astcmp E22.)"""
+    if not tparams: return None
+    c = deep(c)
+    if c.kind != K.CALL_EXPR or c.referenced is not None or not kids(c): return None
+    f = deep(kids(c)[0])
+    if f.kind not in (K.DECL_REF_EXPR, K.OVERLOADED_DECL_REF): return None
+    g = f.spelling or (f.referenced.spelling if f.referenced is not None and f.referenced.kind == K.OVERLOADED_DECL_REF else "")
+    args = list(c.get_arguments()) if c.get_arguments() is not None else []
+    if not args: args = [x for x in kids(c)][1:]
+    if g in TOVL:                                                           # V48: the overload taking that many
+        if len(args) not in TOVL[g]: raise NotCertifiable(f"no overload of the template {g} takes {len(args)} arguments")
+        g = TOVL[g][len(args)]
+    if g not in TMPLS: return None
+    tc = TMPLS[g]
+    tps = [k for k in kids(tc) if k.kind in (K.TEMPLATE_TYPE_PARAMETER, K.TEMPLATE_NON_TYPE_PARAMETER)]
+    prms = [k for k in kids(tc) if k.kind == K.PARM_DECL]
+    if len(args) != len(prms): raise NotCertifiable(f"a call of the template {g} inside a template passes every argument")
+    out = []
+    if "<" in ts(f):                                                        # V40
+        out = written_targs(g, ts(f), tps, tparams)
+        if len(out) == len(tps): return g, out
+    for tp in tps[len(out):]:                                               # V44: after a written prefix
+        if tp.kind != K.TEMPLATE_TYPE_PARAMETER:
+            raise NotCertifiable(f"a call of the template {g} inside a template: only type parameters are deduced")
+        at = [i for i, q in enumerate(prms) if q.type.spelling.replace(" ", "") in (tp.spelling, tp.spelling + "&")]
+        if not at: raise NotCertifiable(f"a call of the template {g} inside a template: each type parameter is a parameter's type, `P` or `P&`")
+        a = deep(args[at[0]])
+        if a.kind != K.DECL_REF_EXPR or a.referenced is None or a.referenced.kind not in (K.PARM_DECL, K.VAR_DECL):
+            raise NotCertifiable(f"a call of the template {g} inside a template passes a variable or parameter for each type parameter")
+        t = plain_ty(ctype(a.type)).rstrip("&")
+        if t in tparams.values(): out.append(t)
+        elif t.replace(" ", "") in SCAL and t not in tparams.values(): out.append(f"(type {SCAL[t.replace(' ', '')]})")
+        else: raise NotCertifiable(f"a call of the template {g} inside a template: an argument's type is a type parameter or a number type")
+    return g, out
+
+def written_targs(g: str, toks: list, tps: list, tparams: dict) -> list:
+    """V40: `g<A, B>(...)` inside a template: the written arguments, one for each of g's
+    template parameters (none left to deduction). A type argument is one of the caller's type
+    parameters or a number type; a value argument is an integer literal or one of the caller's
+    value parameters. (Untrusted: astcmp E23 compares the written arguments with the canonical
+    text's, and the checker checks the instance's body and every argument's type.)"""
+    i = toks.index("<")
+    if toks[:i] != [g.split("@")[0]] or toks[-1] != ">":                  # V48: g@k is written g
+        raise NotCertifiable(f"a call of the template {g} inside a template writes its arguments as `{g}<...>(...)`")
+    parts, cur = [], []
+    for t in toks[i + 1:-1]:
+        if t in ("<", ">", "(", ")", "::"): raise NotCertifiable(f"a call of the template {g} inside a template: a written template argument is a type parameter, a number type or a literal")
+        if t == ",": parts.append(cur); cur = []
+        else: cur.append(t)
+    parts.append(cur)
+    if len(parts) > len(tps): raise NotCertifiable(f"a call of the template {g} inside a template writes too many template arguments")
+    tps = tps[:len(parts)]                                         # V44: the rest are deduced (dep_tcall)
+    vparams = [k.spelling for k in kids(TMPLS_CALLER[0]) if k.kind == K.TEMPLATE_NON_TYPE_PARAMETER] if TMPLS_CALLER else []
+    out = []
+    for tp, w in zip(tps, parts):
+        txt = " ".join(w)
+        if txt == "unsigned": txt = "unsigned int"
+        if tp.kind == K.TEMPLATE_TYPE_PARAMETER:
+            if txt in tparams.values(): out.append(txt)
+            elif txt.replace(" ", "") in SCAL and txt not in tparams.values(): out.append(f"(type {SCAL[txt.replace(' ', '')]})")
+            elif re.fullmatch(r"\w+", txt) and txt in STRUCT_CURSORS: out.append(f"(type {txt})")
+            else: raise NotCertifiable(f"a call of the template {g} inside a template: a written type argument is one of the template's type parameters, a number type or a struct of the file")
+        else:
+            if len(w) == 1 and re.fullmatch(r"[0-9]+", w[0]): out.append(f"(val {int(w[0])})")
+            elif len(w) == 1 and w[0] in vparams: out.append(w[0])
+            elif len(w) == 3 and w[0] in vparams and w[1] in ("+", "-", "*") and re.fullmatch(r"[0-9]+", w[2]) \
+                    and int(w[2]) < 2**31:                                                  # V44: P + k
+                pk = [k for k in kids(TMPLS_CALLER[0]) if k.kind == K.TEMPLATE_NON_TYPE_PARAMETER and k.spelling == w[0]]
+                if not pk or plain_ty(ctype(pk[0].type)) not in ("int", "char", "long", "longlong", "signedchar",
+                                                                   "unsignedchar", "short", "unsignedshort"):
+                    raise NotCertifiable(f"a call of the template {g} inside a template: in a written value argument "
+                                         f"`{' '.join(w)}`, {w[0]} has a signed type (an unsigned one wraps around)")
+                out.append(f"{w[0]} {w[1]} {int(w[2])}")
+            else: raise NotCertifiable(f"a call of the template {g} inside a template: a written value argument is an integer literal, "
+                                       "one of the template's value parameters, or such a parameter plus, minus or times a literal (`M + 1`)")
+    return out
+
+TMPLS_CALLER: list = []    # V40: the template whose body is being read, for written value arguments
+
+def dep_tname(g: str, out: list) -> str:
+    """V39: the IR name of the instance a dependent template call names (in the pattern)."""
+    txt = [CTY.get(a[6:-1], a[6:-1]) if a.startswith("(type ") else a[5:-1] if a.startswith("(val ") else a for a in out]
+    return (g + "<" + ", ".join(txt) + ">").replace(" ", "~")
 GLOBAL_NAMES: set = set()   # V21: certified globals
 
 def fn_key(f) -> str:
     """A free function's name, or S::m for a method."""
-    return f"{f.semantic_parent.spelling}::{f.spelling}" if f.kind == K.CXX_METHOD else f.spelling
+    return f"{f.semantic_parent.spelling}::{irname(f)}" if f.kind == K.CXX_METHOD else irname(f)      # V37
 
 def bool_predicates(cert, cert_structs) -> set:
     fns = list(cert) + [m for sd in cert_structs for m in kids(sd) if m.kind == K.CXX_METHOD]
@@ -1764,7 +2276,7 @@ def body_sexp(fn, kind, ctx, this=None, fields=()):
     for a in kids(fn):                                                     # V26: pool parameters
         if a.kind == K.PARM_DECL and (pt := plain_ty(ctype(a.type))).startswith("topstack::SlotPool<") and pt.endswith(">&"):
             p.pools.add(a.spelling); p.pool_t[a.spelling] = elem(pt[19:-2])
-    if fn.kind == K.FUNCTION_DECL and not TPARAMS: p.owner = fn.spelling         # V24
+    if fn.kind == K.FUNCTION_DECL and not TPARAMS: p.owner = irname(fn)          # V24
     p.names |= {a.spelling for a in kids(fn) if a.kind == K.TEMPLATE_NON_TYPE_PARAMETER}
     if fn.semantic_parent is not None and fn.semantic_parent.kind == K.CLASS_TEMPLATE:          # V24
         p.names |= {a.spelling for a in kids(fn.semantic_parent) if a.kind == K.TEMPLATE_NON_TYPE_PARAMETER}
@@ -1773,8 +2285,12 @@ def body_sexp(fn, kind, ctx, this=None, fields=()):
             p.fps[a.spelling] = sg
     # V21: the functions each function pointer of this body is ever set to
     def fnames(x):
-        return [y.referenced.spelling for y in x.walk_preorder() if y.kind == K.DECL_REF_EXPR and y.referenced is not None
-                and y.referenced.kind == K.FUNCTION_DECL]
+        out = [y.referenced for y in x.walk_preorder() if y.kind == K.DECL_REF_EXPR and y.referenced is not None
+               and y.referenced.kind == K.FUNCTION_DECL]
+        for g in out:                                                          # V35
+            if irname(g) != g.spelling:
+                raise NotCertifiable(f"line {x.location.line}: a function pointer to {g.spelling}(), which is overloaded")
+        return [g.spelling for g in out]
     for x in fn.walk_preorder():
         if x.kind == K.VAR_DECL and FNPTR.fullmatch(ctype(x.type)):
             p.fp_cands.setdefault(x.spelling, [])
@@ -1800,14 +2316,45 @@ def body_sexp(fn, kind, ctx, this=None, fields=()):
     r = ""
     if ret is not None:
         if kind.startswith("(ptr"):
-            r = " (ret (null))" if p.is_null(ret) else f" (ret (name {p.name(deep(ret))}))"
+            pf = p.ptr_field(deep(ret))                                           # V53: return q->f;
+            r = (f" (ret (exp (arrow {pf[0]} {pf[1]})))" if pf else
+                 f" (ret (exp {p.expr(ret)}))" if deep(ret).kind == K.CALL_EXPR else  # V57: return g(...);
+                 " (ret (null))" if p.is_null(ret) else f" (ret (name {p.name(deep(ret))}))")
         elif kind.startswith("(obj"):
             r = f" (ret (name {p.name(obj_src(ret))}))"
         else:
             r = f" (ret (exp {p.expr(ret)}))"
     return f"({' '.join(items)})" + r
 
+def esc_scan(c) -> None:
+    """V49: refuse topstack::Escape anywhere but where the model has it: a local
+    `topstack::Escape<T> e(args);` used as the T* it holds (e->f, *e, e.get(), T* q = e,
+    passing e where a T* is taken) or deleted with topstack::heap_delete(e). So not as a
+    parameter, a result, a field, a global, a reference, a const object, an argument of
+    Escape type (a copy, or a template's deduced T) or inside a lambda that did not declare it."""
+    if c.kind in (K.FIELD_DECL, K.VAR_DECL) and c.semantic_parent is not None \
+            and c.semantic_parent.kind != K.FUNCTION_DECL and is_esc_any(c.type):
+        raise NotCertifiable(ESC_PLACE)
+    if c.kind in (K.FUNCTION_DECL, K.CXX_METHOD, K.CONSTRUCTOR, K.FUNCTION_TEMPLATE):
+        if any(is_esc_any(a.type) for a in c.get_arguments()) or is_esc_any(c.result_type):
+            raise NotCertifiable(ESC_PLACE)
+    lam_ext = []
+    for x in c.walk_preorder():
+        if x.kind == K.LAMBDA_EXPR: lam_ext.append(x.extent)
+        if x.kind in (K.PARM_DECL, K.FIELD_DECL) and is_esc_any(x.type): raise NotCertifiable(ESC_PLACE)
+        if x.kind == K.VAR_DECL and is_esc_any(x.type) and not is_esc_ty(x.type): raise NotCertifiable(ESC_PLACE)
+        if x.kind == K.CALL_EXPR and x.spelling not in ("heap_delete", "Escape") \
+                and not x.spelling.startswith("operator"):
+            if any(is_esc_any(a.type) for a in x.get_arguments()): raise NotCertifiable(ESC_PLACE)
+        if x.kind == K.DECL_REF_EXPR and is_esc_any(x.type) and x.referenced is not None:
+            d = x.referenced.extent
+            for e in lam_ext:
+                if e.start.offset <= x.extent.start.offset < e.end.offset \
+                        and not (e.start.offset <= d.start.offset < e.end.offset):
+                    raise NotCertifiable(ESC_PLACE)
+
 def fn_sexp(fn, ctx) -> str:
+    esc_scan(fn)                                                             # V49
     if is_lambda_type(fn.result_type):                                       # V21: a closure factory
         body = [x for x in kids(fn) if x.kind == K.COMPOUND_STMT]
         stmts = kids(body[0]) if body else []
@@ -1820,16 +2367,59 @@ def fn_sexp(fn, ctx) -> str:
         fparams = {a.spelling: plain_ty(ctype(a.type)) for a in fn.get_arguments()}
         lam = pr.lambda_sexp("-", deep(kids(stmts[0])[0]), fparams)
         return f"(fn {fn.spelling} clos (params {' '.join(params)}) ({lam}))"
-    kind = ret_kind(fn.result_type.get_canonical().spelling, fn.spelling in ctx["called"], fn.spelling in ctx["preds"])
+    kind = ret_kind(fn.result_type.get_canonical().spelling, irname(fn) in ctx["called"], irname(fn) in ctx["preds"])
     params = [param_sexp(p) for p in fn.get_arguments()]
-    return f"(fn {fn.spelling} {kind} (params {' '.join(params)}) {body_sexp(fn, kind, ctx)})"
+    return f"(fn {irname(fn)} {kind} (params {' '.join(params)}) {body_sexp(fn, kind, ctx)})"
+
+def nested_insts(used_t) -> None:
+    """V39: the instances that calls inside templates name: for each instance of a caller,
+    the callee's arguments with the caller's in place, until no new instance appears.
+    (Untrusted: a missing instance leaves a call of an undefined function, which the checker
+    rejects.)"""
+    edges = []
+    for tn, tc in used_t.items():
+        tnames = [k.spelling for k in kids(tc) if k.kind in (K.TEMPLATE_TYPE_PARAMETER, K.TEMPLATE_NON_TYPE_PARAMETER)]
+        TPARAMS.clear(); added = []; TMPLS_CALLER[:] = [tc]
+        pos = 0
+        for k in kids(tc):
+            if k.kind == K.TEMPLATE_TYPE_PARAMETER:
+                TPARAMS[f"type-parameter-0-{pos}"] = k.spelling; pos += 1
+                if k.spelling not in SCAL: SCAL[k.spelling] = k.spelling; added.append(k.spelling)
+            elif k.kind == K.TEMPLATE_NON_TYPE_PARAMETER: pos += 1
+        try:
+            for x in tc.walk_preorder():
+                if x.kind != K.CALL_EXPR: continue
+                try: d = dep_tcall(x, dict(TPARAMS))
+                except NotCertifiable: d = None
+                if d: edges.append((tn, tnames, d[0], d[1]))
+        finally:
+            TPARAMS.clear(); TMPLS_CALLER.clear()
+            for a in added: SCAL.pop(a, None)
+    grew = True
+    while grew:
+        grew = False
+        for caller, tnames, callee, pat in edges:
+            for key in list(INSTS.get(caller, {})):
+                def sub1(a):
+                    if a in tnames: return key[tnames.index(a)]
+                    m = re.fullmatch(r"(\w+) ([-+*]) ([0-9]+)", a)                    # V44: P + k
+                    if m and m[1] in tnames and key[tnames.index(m[1])].startswith("(val "):
+                        z = int(key[tnames.index(m[1])][5:-1]); k = int(m[3])
+                        return f"(val {z + k if m[2] == '+' else z - k if m[2] == '-' else z * k})"
+                    return a
+                new = tuple(sub1(a) for a in pat)
+                if any(not x.startswith("(") for x in new): continue
+                if new not in INSTS.setdefault(callee, {}):
+                    INSTS[callee][new] = True; grew = True
+                    if len(INSTS[callee]) > 256: return          # the checker rejects the calls left without instances
 
 def tmpl_sexp(t, ctx) -> str:
     """V21: (tmpl (tparams (type T) (val int N) ...) FN (insts ARGS...)): the pattern, with a
     type parameter written as its name (a struct name to the reader) and a value parameter
     as a variable."""
+    esc_scan(t)                                                              # V49
     params, added = [], []
-    TPARAMS.clear()
+    TPARAMS.clear(); TMPLS_CALLER[:] = [t]
     try:
         pos = 0
         for k in kids(t):
@@ -1845,28 +2435,45 @@ def tmpl_sexp(t, ctx) -> str:
         # V23: the structs each type parameter is instantiated with (for x.m() on a T value)
         DEP_ARGS.clear()
         tnames = [k.spelling for k in kids(t) if k.kind in (K.TEMPLATE_TYPE_PARAMETER, K.TEMPLATE_NON_TYPE_PARAMETER)]
-        for key in INSTS.get(t.spelling, {}):
+        for key in INSTS.get(irname(t), {}):
             for tn, a in zip(tnames, key):
                 m = re.fullmatch(r"\(type (\w+)\)", a)
                 if m and m[1] in STRUCT_CURSORS: DEP_ARGS.setdefault(tn, []).append(m[1])
         for tn in list(DEP_ARGS):
             if any(re.fullmatch(r"\(type (\w+)\)", key[tnames.index(tn)]) and
                    re.fullmatch(r"\(type (\w+)\)", key[tnames.index(tn)])[1] not in STRUCT_CURSORS
-                   for key in INSTS.get(t.spelling, {})):
+                   for key in INSTS.get(irname(t), {})):
                 raise NotCertifiable(f"{tn} stands for both structs and scalar types")
         kind = ret_kind(ctype(t.result_type), True, t.spelling in ctx["preds"])
         if kind == "root": kind = "void"
         ps = [param_sexp(p) for p in kids(t) if p.kind == K.PARM_DECL]
-        fn = f"(fn {t.spelling} {kind} (params {' '.join(ps)}) {body_sexp(t, kind, ctx)})"
+        fn = f"(fn {irname(t)} {kind} (params {' '.join(ps)}) {body_sexp(t, kind, ctx)})"
     finally:
-        TPARAMS.clear(); DEP_ARGS.clear()
+        TPARAMS.clear(); DEP_ARGS.clear(); TMPLS_CALLER.clear()
         for a in added: SCAL.pop(a, None)
-    insts = " ".join("(" + " ".join(key) + ")" for key in INSTS.get(t.spelling, {}))
+    insts = " ".join("(" + " ".join(key) + ")" for key in INSTS.get(irname(t), {}))
     return f"(tmpl (tparams {' '.join(params)}) {fn} (insts {insts}))"
+
+def out_of_line_member(c, tc) -> bool:
+    """TRUSTED (V45): c is a definition of a member of the struct template tc outside it, under
+    a template header whose parameters are tc's own, in order and by name: `template <class T,
+    int N> R S<T, N>::m(...)`. A member specialization (`template <>`) or a partial
+    specialization's member is not."""
+    if not c.is_definition(): return False
+    toks = ts(c)
+    own = [k for k in kids(tc) if k.kind in (K.TEMPLATE_TYPE_PARAMETER, K.TEMPLATE_NON_TYPE_PARAMETER)]
+    hdr = [k for k in kids(c) if k.kind in (K.TEMPLATE_TYPE_PARAMETER, K.TEMPLATE_NON_TYPE_PARAMETER)]
+    if toks[:2] != ["template", "<"] or toks[2:3] == [">"] or len(hdr) != len(own): return False
+    if any(h.kind != o.kind or h.spelling != o.spelling for h, o in zip(hdr, own)): return False
+    try: i = toks.index("::")
+    except ValueError: return False
+    want = [tc.spelling, "<"] + sum(([o.spelling, ","] for o in own), [])[:-1] + [">"]
+    return toks[i - len(want):i] == want
 
 def stmpl_sexp(t, ctx) -> str:
     """V24: (stmpl (tparams (type T) (val int N) ...) STRUCT (insts ARGS...)): a struct
     template's pattern, a type parameter written as its name and a value one as a variable."""
+    esc_scan(t)                                                              # V49
     params, added = [], []
     TPARAMS.clear()
     try:
@@ -1890,6 +2497,7 @@ def stmpl_sexp(t, ctx) -> str:
 
 def global_sexp(g, written: bool) -> str:
     """V21: (global SPELL const|mut T NAME EXPR)."""
+    if is_esc_any(g.type): raise NotCertifiable(ESC_PLACE)                    # V49
     toks = ts(g)
     spell = 1 if toks[:2] == ["static", "const"] else 2 if toks[:1] == ["constexpr"] else 0 if toks[:1] == ["static"] \
         else 3 if toks[:1] == ["const"] else None
@@ -1941,6 +2549,7 @@ def inherited_fields(sd) -> list:
     return out
 
 def struct_sexp(sd, ctx) -> str:
+    esc_scan(sd)                                                             # V49
     fields, ctor, dtor, methods = [], None, None, []
     names = [f.spelling for f in kids(sd) if f.kind == K.FIELD_DECL]
     bases = [b for b in kids(sd) if b.kind == K.CXX_BASE_SPECIFIER]       # V26: single inheritance
@@ -1952,17 +2561,38 @@ def struct_sexp(sd, ctx) -> str:
         if bt not in ctx["structs"]: raise NotCertifiable(f"a base struct of the certified code ({bt})")
         fields.append(f"(base {bt})")
         names = inherited_fields(sd) + names
+    fdl = []                                                                # V50: each field's literal default, or None
     for f in kids(sd):
+        if f.kind == K.FIELD_DECL and len(fdl) != sum(1 for x in fields if not x.startswith("(base ")):
+            fdl += [None] * (sum(1 for x in fields if not x.startswith("(base ")) - len(fdl))   # a field that was not a scalar
+        if sd.kind == K.CLASS_TEMPLATE and f.kind in (K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR) and not f.is_definition():
+            d = f.get_definition()                                                   # V45: defined outside
+            if d is not None and d != f and out_of_line_member(d, sd): f = d
         if f.kind == K.CXX_BASE_SPECIFIER: continue
         if f.kind in (K.CXX_METHOD, K.DESTRUCTOR) and f.is_virtual_method():
             raise NotCertifiable("a virtual function")
         if f.kind == K.FIELD_DECL:
             t = ctype(f.type)
             init = [x for x in kids(f) if x.kind not in (K.TYPE_REF, K.NAMESPACE_REF, K.TEMPLATE_REF)]
+            if (am := re.fullmatch(r"(\w+)\[(\d+)\]", t)) and am[1] in SCAL:              # V34: T f[N] = {...};
+                il = [x for x in init if x.kind == K.INIT_LIST_EXPR]
+                if len(il) != 1: raise NotCertifiable("a fixed array field is initialized with a brace list (`= {}` for zeros)")
+                es = [x for x in kids(il[0]) if x.kind != K.UNEXPOSED_EXPR or kids(x)]
+                if not 0 < int(am[2]) <= 4096 or len(es) > int(am[2]): raise NotCertifiable("a fixed array field has 1 to 4096 elements")
+                p0 = Parser({}, 'void'); st = SCAL[am[1]]
+                fields.append(f"(arrfield {st} {f.spelling} {am[2]} {' '.join(p0.cond(e) if st == 'bool' else p0.expr(e) for e in es)})")
+                continue
             if init and init[-1].kind == K.INIT_LIST_EXPR and len(kids(init[-1])) == 1: init = [kids(init[-1])[0]]
-            if t in SCAL:
+            if t in TPARAMS.values() and init and init[-1].kind == K.INIT_LIST_EXPR and not kids(init[-1]) \
+                    and ts(f)[-2:] == ["{", "}"]:                                   # V44: T f{}; zero or a struct's own
+                fields.append(f"(scalar {t} {f.spelling} (var $vinit))")
+            elif t in SCAL and t in TPARAMS.values() and not init:                  # V39: T f; holds a struct T
+                fields.append(f"(struct {t} {f.spelling})")
+            elif t in SCAL:
                 if not init: raise NotCertifiable("a scalar field needs an initializer")
                 fields.append(f"(scalar {SCAL[t]} {f.spelling} {Parser({}, 'void').expr(init[-1])})")
+                fdl.append(fields[-1][len(f"(scalar {SCAL[t]} {f.spelling} "):-1] if is_literal(init[-1]) else None)
+                continue
             elif t.endswith("*"): fields.append(f"(ptr {elem(t[:-1])} {f.spelling})")
             elif (sg := fnptr_sig(t)) is not None:                                  # V23
                 g = deep(init[-1]) if init else None
@@ -2005,7 +2635,7 @@ def struct_sexp(sd, ctx) -> str:
             kind = ret_kind(ctype(f.result_type) if TPARAMS else f.result_type.get_canonical().spelling, True,
                             fn_key(f) in ctx.get("preds", bool_predicates([], [sd])))
             params = [param_sexp(p) for p in f.get_arguments()]
-            methods.append(f"(fn {f.spelling} {kind} (params {' '.join(params)}) {body_sexp(f, kind, ctx, sd.spelling, names)})")
+            methods.append(f"(fn {irname(f)} {kind} (params {' '.join(params)}) {body_sexp(f, kind, ctx, sd.spelling, names)})")
         elif f.kind in (K.CXX_ACCESS_SPEC_DECL, K.TEMPLATE_TYPE_PARAMETER, K.TEMPLATE_NON_TYPE_PARAMETER):
             continue
         else:
@@ -2017,6 +2647,9 @@ def struct_sexp(sd, ctx) -> str:
         elif k == "link": lv.append(fx.endswith(" self)"))
         elif k == "struct": lv += LEAFSELF.get(fx[1:-1].split()[1], [])
     LEAFSELF[sd.spelling] = lv
+    nf = sum(1 for x in fields if not x.startswith("(base "))
+    if not bases and sd.kind != K.CLASS_TEMPLATE:                          # V50: T{a} leaves out trailing literal defaults
+        FIELDDFLT[sd.spelling] = fdl + [None] * (nf - len(fdl))
     parts = [f"(fields {' '.join(fields)})"] + ([ctor] if ctor else []) + ([dtor] if dtor else []) \
             + ([f"(methods {' '.join(methods)})"] if methods else [])
     return f"(struct {sd.spelling} {' '.join(parts)})"
@@ -2066,8 +2699,11 @@ def certified_sets(fns, structs, include, *, require_named=False, island_spans=(
                     if n in sts and n not in cert_s: cert_s.add(n); named.add(n); changed = True
     # A struct only named by certified code (it may be used by an island) is certified
     # only if it is in the subset; otherwise it stays ordinary.
+    class _Names(set):          # V39: in this probe, an instance S<...> of a struct template S is a struct
+        def __contains__(self, x):
+            return set.__contains__(self, x) or (isinstance(x, str) and bool(re.fullmatch(r"[A-Za-z_]\w*<[\w ,~<>-]*>", x)))
     def fits(s):
-        try: struct_sexp(s, {"fns": {}, "structs": cert_s, "include": include, "islands": [],
+        try: struct_sexp(s, {"fns": {}, "structs": _Names(cert_s), "include": include, "islands": [],
                              "island_ids": [0], "objects": set(), "called": set()}); return True
         except (NotCertifiable, IndexError, AttributeError): return False
     if not require_named:
@@ -2137,7 +2773,56 @@ def mismatch_hint(msg: str) -> str:
     if "CXXFunctionalCastExpr" in body and "InitListExpr" in body:
         return ("a struct built as a temporary T{...}: build it in place with the fields as arguments, "
                 "push(a, b) or make<T>(a, b) (required for structs with links)")
+    m2 = re.search(r"source 'void \((.+)\)' vs canonical 'void \(([\w:]+) &&\)'", body)
+    if m2 and not m2[1].startswith(m2[2]):                         # V59
+        t = m2[2]
+        return (f"heap_new and Escape take a struct as one value: write `{t}{{a, b, ...}}`, as in "
+                f"`topstack::Escape<{t}> e({t}{{a, b}});` or `topstack::heap_new<{t}>({t}{{a, b}})`")
     return "your code here differs from the checked (canonical) form: " + body
+
+def mirror_claims(mirror: str) -> dict:
+    """V29 (untrusted, a report): what each certified function's Goose mirror shows about it.
+    The Goose design note proposes a per-function certificate of the claims the compiler
+    checked; this is TopStack's. Every function of a certified file is memory safe (the
+    file's proof); beyond that, for each function: `checkfree` when its mirror is declared
+    checkfree (Goose proved it needs no bounds check), `stops` the places it can end the
+    root early (a failed allocation, push, input read or overflow test: each is the C++
+    `if (...) return ...;` the program wrote), `aborts` the TopStack rule checks it keeps
+    (each a rule_violation abort in C++), `recursive` when it calls itself, and `bounded`
+    when its loops are all counted and nothing it runs recurses (so it always finishes;
+    read from the mirror's text, not proved)."""
+    out = {}
+    heads = list(re.finditer(r"^((?:checkfree )?)((?:recursive )?)fn (\w+)\(", mirror, re.M))
+    for i, m in enumerate(heads):
+        if not re.match(r"[fh]_", m[3]): continue
+        body = mirror[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(mirror)]
+        body = body[body.index("{"):] if "{" in body else body
+        out[claim_name(m[3][2:])] = {                                                       # V35 (V48)
+            "checkfree": bool(m[1]),
+            "stops": body.count("nondet_fail()"),
+            "aborts": body.count("assert("),
+            "recursive": bool(m[2]),
+            "calls": sorted(set(re.findall(r"\bh_(\w+)\(", body)) - {m[3][2:]}),
+            "loops": len(re.findall(r"^for ", body, re.M)), "whiles": len(re.findall(r"^while ", body, re.M))}
+    # bounded: only counted loops (Goose `for x in a..b`), no recursion, and every function
+    # it calls is bounded too (a syntactic fact of the mirror, reported, not proved)
+    def bounded(f, seen=()):
+        c = out.get(f)
+        if c is None or f in seen: return False
+        return not c["recursive"] and c["whiles"] == 0 and all(bounded(g.replace("__", "::"), seen + (f,)) for g in c["calls"])
+    for f in out:
+        out[f]["bounded"] = bounded(f)
+    for c in out.values():
+        del c["calls"], c["loops"], c["whiles"]
+    return out
+
+def claim_name(n: str) -> str:
+    """A mirror function's name in C++ terms (untrusted, for the report): S__m is S::m,
+    f@k is f (overload k), and g<A> (V48: g@k<A>) a template's instance."""
+    t = re.fullmatch(r"(\w+?)(?:A__(\d+))?L__(\w*)R__", n)
+    if t:
+        return f"{t[1]}<{t[3].replace('S__', ' ').replace('__', '::')}>" + (f" (overload {t[2]})" if t[2] else "")
+    return re.sub(r"A::(\d+)$", r" (overload \1)", n.replace("__", "::"))
 
 def goose_name(x: str) -> str:
     """A mirror name back in C++ terms: v_a__b is a.b (v_d__x an internal $x)."""
@@ -2154,18 +2839,25 @@ def goose_where(g, mirror: str, path: Path, entries) -> tuple:
     mline, msg = int(m[1]), m[2]
     head = None
     for l in mirror.splitlines()[:mline][::-1]:
-        h = re.match(r"(?:checkfree )?fn ([fh])_(\w+)\(", l)
+        h = re.match(r"(?:checkfree )?(?:recursive )?fn ([fh])_(\w+)\(", l)
         if h: head = h[2]; break
     fname = None
     if head:
         parts = head.split("__")
         fname = f"{parts[0]}::{parts[1]}" if len(parts) == 2 else head
+        if re.fullmatch(r"\w+A__\d+", head): fname = re.sub(r"A__(\d+)$", r"@\1", head)        # V35
     code = mirror.splitlines()[mline - 1] if mline <= len(mirror.splitlines()) else ""
     msg = re.sub(r"checkfree fn \w+ keeps a bounds check: ", "the index may be out of range: ", msg)
     pretty = re.sub(r"\bv_\w+", lambda mm: goose_name(mm[0]), msg)
+    # V49: the region of Scope X's Escape objects is X$e in the model
+    pretty = re.sub(r"rooted at (\w+)\$e\b", r"rooted at an Escape object, which belongs to Scope \1", pretty)
+    # V59: a called helper's Scope, inlined at call site N as $uN_<scope>
+    pretty = re.sub(r"rooted at s_\w+?__d__u\d+_(\w+)",
+                    r"rooted at the called function's Scope \1 (it ends when that call returns)", pretty)
+    pretty = re.sub(r"rooted at s_[A-Za-z0-9]+__([A-Za-z]\w*)", r"rooted at Scope \1", pretty)
     line = 0
     base = fname.split("::")[0] if fname else None
-    cur = next((c for k, c, _, _ in entries if c.spelling == base), None)
+    cur = next((c for k, c, _, _ in entries if irname(c) == base), None)
     if cur is not None:
         line = cur.location.line
         if fname and "::" in fname:
@@ -2177,6 +2869,21 @@ def goose_where(g, mirror: str, path: Path, entries) -> tuple:
         for i in range(cur.extent.start.line, min(cur.extent.end.line, len(src)) + 1):
             if any(re.search(r"(^|[^\w.])" + re.escape(a.split(".")[-1]) + r"\s*\[", src[i - 1]) for a in arrays):
                 line = i; break
+        # a pointer stored into a variable that outlives its owner (`p = q;`): point at that
+        # assignment rather than at the function (V28, untrusted)
+        # a pointer returned past its owner (`return p;`): the mirror returns a desugared name,
+        # so point at the function's one `return name;` line when there is exactly one (V29, untrusted)
+        if line == cur.location.line and "returning a reference" in msg:
+            rets = [i for i in range(cur.extent.start.line, min(cur.extent.end.line, len(src)) + 1)
+                    if (mm := re.search(r"\breturn\s+([A-Za-z_]\w*)\s*;", src[i - 1]))
+                    and mm[1] not in ("true", "false", "nullptr")]
+            if len(rets) == 1: line = rets[0]
+        asg = re.match(r"\s*(v_\w+)\s*\.?=\s*(v_\w+)\s*;", code)
+        if line == cur.location.line and asg and "outlive" in msg:
+            t, v = (goose_name(x).split(".")[-1].split("$")[-1] for x in asg.groups())
+            for i in range(cur.extent.start.line, min(cur.extent.end.line, len(src)) + 1):
+                if re.search(r"(^|[^\w.])" + re.escape(t) + r"\s*=\s*" + re.escape(v) + r"\b", src[i - 1]):
+                    line = i; break
     hint = ""
     if "may be out of range" in msg:
         hint = (" (Goose cannot prove this index is in range: name the index, and test it against the "
@@ -2190,7 +2897,8 @@ def signature(text: str) -> str:
     return text[:text.index("{")].strip() + ";"
 
 def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Path | None = None, *, native=False,
-            emit_certificate: Path | None = None, replay=None) -> dict:
+            emit_certificate: Path | None = None, replay=None, summaries: Path | None = None,
+            summary_out: Path | None = None) -> dict:
     flags = normalize_flags(flags)
     sysinc = system_includes(cxx)
     roots = [Path(d).absolute() for d in sysinc[1::2]]
@@ -2199,7 +2907,7 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
     SYSTEM_DIRS[:] = list(dict.fromkeys(roots + [d.resolve() for d in roots + asm_links]))
     # The build's own -I/-D/-std come first, in order, so the headers found here are the
     # ones the real compile finds; --include is only a fallback search directory.
-    user = [f for f in flags if f.startswith(("-D", "-U", "-I", "-isystem", "-std="))]
+    user = [f for f in flags if f.startswith(("-D", "-U", "-I", "-iquote", "-isystem", "-std="))]
     args = ["-std=c++20", *user, "-I" + str(include), *sysinc]
     clang_args = ["-std=c++20", *user, "-I" + str(include), "-iquote", str(path.parent)]
     tu = cl.Index.create().parse(str(path), args=args, options=cl.TranslationUnit.PARSE_DETAILED_PROCESSING_RECORD)
@@ -2229,7 +2937,7 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
         if replay is not None and replay["inputs"] != inputs:
             rep.update(result="NOT_CERTIFIED", problems=["source, compile flags, or header digest changed"])
             return rep
-    if not any(topstack_node(x, include) for x in tu.cursor.walk_preorder() if in_file(x, path)):
+    if not any(topstack_node(x, include) for x, name in tu_index(tu)["own"] if name == str(path)):   # V47
         if emit_certificate is not None or replay is not None:
             rep["problems"].append("translation certificates require a certified TopStack root")
         rep["result"] = "NOT_CERTIFIED" if rep["problems"] else "ORDINARY"
@@ -2240,9 +2948,76 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
     claims = evidence.island_spans(replay) if replay is not None else {}
     cert, cert_structs = certified_sets(fns, structs, include, require_named=replay is not None,
                                         island_spans=claims.values())
+    # V35: the overloads of a certified free function f get the IR names f@1, f@2, ... in the
+    # order they are written. Every function of that name in the file must be certified (see
+    # name_rules), each defined on its own line, none a closure factory or a template, none a
+    # root, and none named by a function pointer (the parser refuses &f for them).
+    FN_NAMES.clear()
+    groups = {}
+    for f in cert:
+        if f.kind == K.FUNCTION_DECL: groups.setdefault(f.spelling, []).append(f)
+    for n, fs in groups.items():
+        if len(fs) < 2: continue
+        fs = sorted(fs, key=lambda f: (f.location.line, f.location.column))
+        if len({f.location.line for f in fs}) < len(fs):
+            rep["problems"].append(f"line {fs[0].location.line}: the overloads of {n}() must each be defined on a line of their own")
+        if any(is_lambda_type(f.result_type) for f in fs):
+            rep["problems"].append(f"line {fs[0].location.line}: {n}() returns a lambda, so it cannot be overloaded")
+        if any(c.kind == K.FUNCTION_TEMPLATE and c.spelling == n for c in declarations):
+            rep["problems"].append(f"line {fs[0].location.line}: {n}() is both overloaded and a function template")
+        for k, f in enumerate(fs, 1):
+            FN_NAMES[f.get_usr()] = f"{n}@{k}"
+    # V37: the overloads of a method m of a certified struct get the IR names m@1, m@2, ... in
+    # the order they are written, by the same rules: each on a line of its own, and no two
+    # with the same parameter types (overloads that differ only in const or & qualifiers).
+    for sd in cert_structs:
+        mg = {}
+        for m in kids(sd):
+            if m.kind == K.CXX_METHOD: mg.setdefault(m.spelling, []).append(m)
+        for n, ms in mg.items():
+            if len(ms) < 2: continue
+            ms = sorted(ms, key=lambda f: (f.location.line, f.location.column))
+            if len({f.location.line for f in ms}) < len(ms):
+                rep["problems"].append(f"line {ms[0].location.line}: the overloads of {sd.spelling}::{n}() must each be defined on a line of their own")
+            if len({tuple(a.type.get_canonical().spelling for a in f.get_arguments()) for f in ms}) < len(ms):
+                rep["problems"].append(f"line {ms[0].location.line}: two overloads of {sd.spelling}::{n}() take the same parameter types")
+            for k, f in enumerate(ms, 1):
+                FN_NAMES[f.get_usr()] = f"{n}@{k}"
+    # V48: the overloads of a function template g get the IR names g@1, g@2, ... in the
+    # order they are written: each on a line of its own, each taking a different number of
+    # parameters, none with a default argument or a parameter pack, and no plain function
+    # named g. So a call with n arguments can only mean the overload taking n (tres), which
+    # the comparison checks (TRUSTED, astcmp E14 and E23).
+    TOVL.clear()
+    tg = {}
+    for c in declarations:
+        if c.kind == K.FUNCTION_TEMPLATE and any(x.kind == K.COMPOUND_STMT for x in kids(c)):
+            tg.setdefault(c.spelling, []).append(c)
+    for n, ts_ in tg.items():
+        if len(ts_) < 2: continue
+        ts_ = sorted(ts_, key=lambda f: (f.location.line, f.location.column))
+        ar = [len([k for k in kids(f) if k.kind == K.PARM_DECL]) for f in ts_]
+        if len({f.location.line for f in ts_}) < len(ts_):
+            rep["problems"].append(f"line {ts_[0].location.line}: the overloads of template {n} must each be defined on a line of their own")
+        if len(set(ar)) < len(ar):
+            dup = next(f for i, f in enumerate(ts_) if ar[i] in ar[:i])
+            rep["problems"].append(f"line {dup.location.line}: template {n}: its overloads must each take a different "
+                                   f"number of parameters (give versions with the same count their own names)")
+        bad = [f for f in ts_ if any("=" in ts(k) or "..." in ts(k) for k in kids(f)
+               if k.kind in (K.PARM_DECL, K.TEMPLATE_TYPE_PARAMETER, K.TEMPLATE_NON_TYPE_PARAMETER))]
+        if bad:
+            rep["problems"].append(f"line {bad[0].location.line}: template {n}: an overloaded template has no default "
+                                   f"arguments and no parameter packs")
+        plain = [c for c in declarations if c.kind == K.FUNCTION_DECL and c.spelling == n]
+        if plain:
+            rep["problems"].append(f"line {plain[0].location.line}: {n}() is both a function template and a plain "
+                                   f"function (give one of them another name)")
+        TOVL[n] = {}
+        for k, (f, a) in enumerate(zip(ts_, ar), 1):
+            FN_NAMES[f.get_usr()] = f"{n}@{k}"; TOVL[n][a] = f"{n}@{k}"
     # V21: the function templates certified code calls (and the functions they call), the
     # closure factories, and the globals certified code names.
-    all_tmpls = {c.spelling: c for c in declarations if c.kind == K.FUNCTION_TEMPLATE
+    all_tmpls = {irname(c): c for c in declarations if c.kind == K.FUNCTION_TEMPLATE
                  and any(x.kind == K.COMPOUND_STMT for x in kids(c))}
     by_usr_fns = {f.get_usr(): f for f in fns}
     used_t = {}
@@ -2251,23 +3026,100 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
         grew = False
         for o in list(cert) + list(cert_structs) + list(used_t.values()):
             for x in o.walk_preorder():
+                if x.kind == K.OVERLOADED_DECL_REF and o in used_t.values() and x.spelling in all_tmpls \
+                        and x.spelling not in used_t:                       # V39: called from a template
+                    used_t[x.spelling] = all_tmpls[x.spelling]; grew = True
+                if x.kind == K.CALL_EXPR and x.referenced is None and o in used_t.values() and kids(x):   # V48
+                    f0 = deep(kids(x)[0])
+                    g0 = f0.spelling or (f0.referenced.spelling if f0.referenced is not None else "")
+                    if g0 in TOVL:
+                        key = TOVL[g0].get(len(list(x.get_arguments())))
+                        if key is not None and key not in used_t:
+                            used_t[key] = all_tmpls[key]; grew = True
                 r = x.referenced if x.kind in (K.CALL_EXPR, K.DECL_REF_EXPR) else None
                 if r is None or r.kind != K.FUNCTION_DECL: continue
-                if r.get_num_template_arguments() > 0 and r.spelling in all_tmpls and r.spelling not in used_t:
+                if r.get_num_template_arguments() > 0 and r.spelling in TOVL:          # V48
+                    key = TOVL[r.spelling].get(len(list(r.get_arguments())))
+                    if key is not None and key not in used_t:
+                        used_t[key] = all_tmpls[key]; grew = True
+                elif r.get_num_template_arguments() > 0 and r.spelling in all_tmpls and r.spelling not in used_t:
                     used_t[r.spelling] = all_tmpls[r.spelling]; grew = True
                 elif r.get_usr() in by_usr_fns and by_usr_fns[r.get_usr()] not in cert:
                     cert.append(by_usr_fns[r.get_usr()]); grew = True
+    # V46: calls of certified roots of other files. A call in certified code of a function
+    # this file only declares is an import when a summary written by certifying the
+    # defining file exports that function (same USR). Its whole checked program joins this
+    # file's program, so the Coq checker and Goose see the callee's body; the comparison
+    # still covers only this file's own code (the callee's was compared when its file was
+    # certified), and the link check (topstack_launcher.py) makes sure the linked
+    # definition is that certified one.
+    imports, unresolved = {}, set()
+    exported = load_summaries(summaries) if summaries is not None and replay is None else {}
+    for o in list(cert) + list(cert_structs) + list(used_t.values()):
+        for x in o.walk_preorder():
+            r = x.referenced if x.kind in (K.CALL_EXPR, K.DECL_REF_EXPR) else None
+            if r is None or r.kind != K.FUNCTION_DECL or r.get_usr() in by_usr_fns or r.get_num_template_arguments() > 0:
+                continue
+            if r.get_definition() is not None and in_file(r.get_definition(), path): continue
+            u = r.mangled_name
+            if u in exported:
+                imports[u] = (r, exported[u])
+            elif r.location.file is not None and not system_header(Path(r.location.file.name)) \
+                    and not Path(r.location.file.name).resolve().is_relative_to(include):
+                unresolved.add(u)
+    rep["unresolved"] = sorted(unresolved)
+    for o in list(cert) + list(cert_structs) + list(used_t.values()):
+        for x in o.walk_preorder():
+            r = x.referenced if x.kind == K.CALL_EXPR else None
+            if r is not None and r.kind == K.FUNCTION_DECL and r.mangled_name in unresolved and r.location.file is not None \
+                    and str(Path(r.location.file.name).resolve()) in {str(Path(h).resolve()) for h, k in headers.items() if k == "project"}:
+                rep["problems"].append(f"line {x.location.line}: {r.spelling}() is declared in {Path(r.location.file.name).name} but "
+                                       f"not certified here: certify the file that defines it first, and pass its summary "
+                                       f"(--summaries, or TOPSTACK_SUMMARY_DIR with the launcher)")
+    # V46: an export is a certified free function of this file that a project header
+    # declares (that declaration is how other files call it). It keeps external linkage;
+    # the link check makes sure only certified code that imports it refers to it.
+    project_hdrs = {str(Path(h).resolve()) for h, k in headers.items() if k == "project"}
+    hdecl = set()
+    def hscan(c):
+        for d in c.get_children():
+            if d.kind == K.NAMESPACE: hscan(d)
+            elif d.kind == K.FUNCTION_DECL and not d.is_definition() and d.location.file is not None \
+                    and str(Path(d.location.file.name).resolve()) in project_hdrs:
+                hdecl.add(d.mangled_name)
+    if project_hdrs: hscan(tu.cursor)
+    exports = {f.mangled_name: f for f in cert if f.kind == K.FUNCTION_DECL and f.mangled_name in hdecl}
+    for f in exports.values():
+        if irname(f) != f.spelling:
+            rep["problems"].append(f"line {f.location.line}: {f.spelling}() is declared in a header for other files, so it cannot be overloaded")
+        elif f.semantic_parent is None or f.semantic_parent.kind != K.TRANSLATION_UNIT:
+            rep["problems"].append(f"line {f.location.line}: {f.spelling}() is declared in a header for other files, so it must be in the global namespace")
+        elif is_lambda_type(f.result_type):
+            rep["problems"].append(f"line {f.location.line}: {f.spelling}() is declared in a header for other files, so it cannot return a lambda")
+        elif f.linkage != cl.LinkageKind.EXTERNAL:
+            rep["problems"].append(f"line {f.location.line}: {f.spelling}() is declared in a header for other files, so it must not be static")
     # TRUSTED (V21): a call of g<args> runs the pattern certified here: no explicit
     # specialization of g, no second template and no function named g
     tnames = [c.spelling for c in declarations if c.kind == K.FUNCTION_TEMPLATE]
-    for tn in used_t:
-        if tnames.count(tn) > 1 or any(c.kind == K.FUNCTION_DECL and c.spelling == tn for c in declarations):
-            rep["problems"].append(f"line {used_t[tn].location.line}: template {tn}: no overloads or explicit "
-                                   f"specializations of a certified template")
+    for tk in used_t:
+        tn = tk.split("@")[0]                                                               # V48
+        spec = [c for c in declarations if c.kind == K.FUNCTION_DECL and c.spelling == tn and ts(c)[:3] == ["template", "<", ">"]]
+        if spec:                                                                            # V45: clearer messages
+            rep["problems"].append(f"line {spec[0].location.line}: template {tn}: no explicit specializations "
+                                   f"(`template <>`) of a certified template (write the special case as its own function)")
+        elif tn in TOVL: pass                                                               # V48: checked above
+        elif any(c.kind == K.FUNCTION_DECL and c.spelling == tn for c in declarations):         # V48
+            plain = next(c for c in declarations if c.kind == K.FUNCTION_DECL and c.spelling == tn)
+            rep["problems"].append(f"line {plain.location.line}: {tn}() is both a function template and a plain "
+                                   f"function (give one of them another name)")
+        elif tnames.count(tn) > 1:
+            rep["problems"].append(f"line {used_t[tk].location.line}: template {tn}: no overloads of a certified "
+                                   f"template (give each version its own name)")
+    used_t = dict(sorted(used_t.items(), key=lambda kv: kv[1].extent.start.offset))   # V39: in the file's order
     TMPLS.clear(); TMPLS.update(used_t); INSTS.clear(); LAM_AT.clear()
     # V25: default arguments: each argument a call leaves out is its parameter's default
     # (the comparison checks, TRUSTED, that it is a literal and the one the definition gives)
-    DFLT.clear(); LEAFSELF.clear()
+    DFLT.clear(); LEAFSELF.clear(); FIELDDFLT.clear()
     for o in list(cert) + list(cert_structs):
         for x in o.walk_preorder():
             r = x.referenced if x.kind == K.CALL_EXPR else None
@@ -2287,7 +3139,8 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
                 r = x.referenced if x.kind == K.TEMPLATE_REF else None
                 if r is not None and r.spelling in all_st and r == all_st[r.spelling] and r.spelling not in used_st:
                     used_st[r.spelling] = r; grew = True
-    STMPLS.clear(); SINSTS.clear()
+    STMPLS.clear(); SINSTS.clear(); LAM_SINSTS.clear()
+    STRUCT_CURSORS.clear(); STRUCT_CURSORS.update({c.spelling: c for c in cert_structs})   # V39: struct arguments
     for tn, tc in used_st.items():
         ks = []
         for k in kids(tc):
@@ -2301,14 +3154,21 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
     # TRUSTED (V24): an instance S<args> is the pattern certified here: no explicit or partial
     # specialization of S, no other declaration named S, and no member defined outside S
     for tn, tc in used_st.items():
-        for c in tu.cursor.walk_preorder():
+        for c in tu_index(tu)["structs"]:          # V47: only these kinds are looked at below
             if c.kind in (K.STRUCT_DECL, K.CLASS_DECL, K.CLASS_TEMPLATE, K.CLASS_TEMPLATE_PARTIAL_SPECIALIZATION, K.UNION_DECL) \
                     and c.spelling == tn and c != tc:
                 rep["problems"].append(f"line {c.location.line}: struct template {tn}: no specializations or other "
                                        f"declarations of a certified struct template")
             if c.kind in (K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR) and c.semantic_parent is not None \
                     and c.semantic_parent.spelling == tn and c.lexical_parent != tc:
-                rep["problems"].append(f"line {c.location.line}: struct template {tn}: members are defined inside it")
+                # V45: a member of the pattern defined outside it, `template <class T> R S<T>::m(...) {...}`,
+                # with the struct's own parameter names (not a member specialization `template <>`)
+                if ts(c)[:3] == ["template", "<", ">"]:
+                    rep["problems"].append(f"line {c.location.line}: struct template {tn}: no member specializations "
+                                           f"(`template <>`) of a certified struct template")
+                elif not out_of_line_member(c, tc):
+                    rep["problems"].append(f"line {c.location.line}: struct template {tn}: a member defined outside it "
+                                           f"is written `template <...> R {tn}<...>::m(...)` with the template's own parameter names")
         if not anonymous_member(tc) and any(k.kind in (K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR) for k in kids(tc)):
             rep["problems"].append(f"line {tc.location.line}: certified object {tn} must be in an unnamed namespace")
     STRUCT_CURSORS.clear(); STRUCT_CURSORS.update({c.spelling: c for c in cert_structs})   # V23
@@ -2324,8 +3184,9 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
         if g.linkage not in (cl.LinkageKind.INTERNAL, cl.LinkageKind.UNIQUE_EXTERNAL):
             rep["problems"].append(f"line {g.location.line}: certified global {g.spelling} must have internal linkage (declare it static)")
     GLOBAL_NAMES.clear(); GLOBAL_NAMES.update(used_g)
-    cert_names = {f.spelling for f in cert}
-    rep["problems"] += name_rules(path, tu, cert_names)
+    cert_names = {irname(f) for f in cert}                                     # V35
+    rep["problems"] += name_rules(path, tu, {f.spelling for f in cert},
+                                  frozenset(f.mangled_name for f in cert if f.kind == K.FUNCTION_DECL))
     rep["problems"] += typedef_rules(tu)
     snames = [s.spelling for s in cert_structs]
     objects = {s.spelling for s in cert_structs
@@ -2333,13 +3194,13 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
     for s in cert_structs:
         if s.spelling in objects and not anonymous_member(s):
             rep["problems"].append(f"line {s.location.line}: certified object {s.spelling} must be in an unnamed namespace")
-    named = [c.spelling for c in fns + structs]
+    named = [irname(c) for c in fns] + [c.spelling for c in structs]          # V35
     if any(named.count(n) > 1 for n in cert_names | set(snames)):
         rep["problems"].append("certified declaration names must be unique within the source")
     # A void function some certified code calls is a void helper; any other is a root.
-    called = {x.referenced.spelling for owner in list(cert) + cert_structs + list(used_t.values()) for x in owner.walk_preorder()
+    called = {irname(x.referenced) for owner in list(cert) + cert_structs + list(used_t.values()) for x in owner.walk_preorder()
               if x.kind in (K.CALL_EXPR, K.DECL_REF_EXPR) and x.referenced is not None and x.referenced.kind == K.FUNCTION_DECL
-              and x.referenced.spelling != owner.spelling}        # a call of itself does not count (V21: an address does)
+              and irname(x.referenced) != irname(owner)}        # a call of itself does not count (V21: an address does)
     entries = []          # (kind, cursor, sexp or None, error)
     ctx = {"islands": []}
     if replay is not None:
@@ -2359,10 +3220,10 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
         global PREDS
         PREDS = bool_predicates(cert, cert_structs)
         inst_names = {n for d in SINSTS.values() for n in d.values()}                            # V24
-        ctx = {"fns": {f.spelling: f for f in cert}, "structs": set(snames) | inst_names | set(used_st), "include": include,
+        ctx = {"fns": {**{r.spelling: r for r, _ in imports.values()}, **{irname(f): f for f in cert}}, "structs": set(snames) | inst_names | set(used_st), "include": include,
                "islands": [], "island_ids": [0], "objects": objects | {n for n in inst_names if any(
                    k.kind in (K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR) for k in kids(used_st[n.split("<")[0]]))},
-               "called": called, "preds": PREDS}
+               "called": called | {irname(f) for f in exports.values()}, "preds": PREDS}
         for struct in cert_structs:
             try: entries.append(("struct", struct, struct_sexp(struct, ctx), None))
             except (NotCertifiable, IndexError, AttributeError) as exc:
@@ -2371,6 +3232,7 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
             try: entries.append(("fn", fn, fn_sexp(fn, ctx), None))
             except (NotCertifiable, IndexError, AttributeError) as exc:
                 entries.append(("fn", fn, None, str(exc)))
+        nested_insts(used_t)                                                   # V39
         for t in used_t.values():                                              # V21
             try: entries.append(("tmpl", t, tmpl_sexp(t, ctx), None))
             except (NotCertifiable, IndexError, AttributeError) as exc:
@@ -2390,8 +3252,8 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
                 rep["roots"].append({"function": cursor.spelling,
                                      "line": int(line[1]) if line else cursor.location.line,
                                      "status": "UNSUPPORTED",
-                                     "detail": f"outside the certified subset: {line[2] if line else error}"})
-        root_names = {entry[1].spelling for entry in entries if entry[0] == "fn" and entry[2] is not None
+                                     "detail": unmangle(f"outside the certified subset: {line[2] if line else error}")})
+        root_names = {irname(entry[1]) for entry in entries if entry[0] == "fn" and entry[2] is not None
                       and re.match(r"\(fn \S+ root ", entry[2])}
     spans = {k: (b, e) for k, b, e in ctx["islands"]} if replay is None else claims
     verified_runs = None
@@ -2407,25 +3269,49 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
                                                 {f.get_usr() for f in cert}, objects)
     if all(entry[3] is None for entry in entries):
         for fn in cert:
-            if fn.spelling not in root_names and fn.linkage not in (cl.LinkageKind.INTERNAL, cl.LinkageKind.UNIQUE_EXTERNAL):
+            if irname(fn) != fn.spelling and any(irname(g) != irname(fn) and g.spelling == fn.spelling
+                                                 and (irname(g) in root_names) != (irname(fn) in root_names) for g in cert):
+                rep["problems"].append(f"line {fn.location.line}: {fn.spelling}() is overloaded, so its overloads "      # V37
+                                       f"must be all roots or all helpers")
+            if irname(fn) not in root_names and fn.mangled_name not in exports \
+                    and fn.linkage not in (cl.LinkageKind.INTERNAL, cl.LinkageKind.UNIQUE_EXTERNAL):
                 rep["problems"].append(
                     f"line {fn.location.line}: certified helper {fn.spelling} must have internal linkage (declare it static)")
-        if not root_names:
+        if not root_names and not exports:
             rep["problems"].append("TopStack use requires a certified root")
-    helpers = (cert_names - root_names) | {m.spelling for s in list(cert_structs) + list(used_st.values())
+    helpers = (cert_names - root_names) | {n.split("@")[0] for n in cert_names - root_names} | {m.spelling for s in list(cert_structs) + list(used_st.values())
                                            for m in kids(s) if m.kind == K.CXX_METHOD} \
-        | set(used_t) | set(used_g)
+        | set(used_t) | {n.split("@")[0] for n in used_t} | set(used_g)
     if all(e[3] is None for e in entries):
         with tempfile.TemporaryDirectory() as d:
             wd = keep or Path(d); wd.mkdir(parents=True, exist_ok=True)
             src = wd / "file.sexp"
+            # V46: this file's items, then the imported ones (each callee's whole checked
+            # program); a name used twice must be the same item
+            program_items = [[k, irname(c), e] for k, c, e, _ in entries]
+            have = {(k, n): no_lines(e) for k, n, e in program_items}
+            clashed = set()
+            # a replay checks the certificate's program, which already holds the imports
+            for u, (r, summ) in ([] if replay is not None else sorted(imports.items())):
+                for k, n, e in summ["program"]:
+                    if (k, n) in have:
+                        if have[(k, n)] != e and (k, n) not in clashed:
+                            clashed.add((k, n))
+                            rep["problems"].append(f"{r.spelling}() comes from {summ['source']}, whose certified code has a "
+                                                   f"{ {'fn': 'function', 'struct': 'struct'}.get(k, k) } {unmangle(n)} that differs "
+                                                   f"from one of the same name here (rename one of them)")
+                        continue
+                    have[(k, n)] = e; program_items.append([k, n, e])
+            rep["imports"] = [{"name": r.spelling, "mangled": u, "digest": summ["digest"],
+                               "from": summ["source"], "summary": summ["file"]} for u, (r, summ) in sorted(imports.items())]
+            def items(k): return [e for kk, _, e in program_items if kk == k]
             program = replay["program"] if replay is not None else (
-                "(file (structs " + " ".join(e[2] for e in entries if e[0] == "struct") + ")\n (fns "
-                + "\n  ".join(e[2] for e in entries if e[0] == "fn") + ")"
+                "(file (structs " + " ".join(items("struct")) + ")\n (fns "
+                + "\n  ".join(items("fn")) + ")"
                 # V21 sections only when used, so a V15-shaped file keeps its V15 shape
                 # (the V18 evidence tools read three-part files)
-                + "".join(f"\n ({sec} " + "\n  ".join(e[2] for e in entries if e[0] == k) + ")"
-                          for sec, k in (("tmpls", "tmpl"), ("globals", "global"), ("stmpls", "stmpl")) if any(e[0] == k for e in entries))
+                + "".join(f"\n ({sec} " + "\n  ".join(items(k)) + ")"
+                          for sec, k in (("tmpls", "tmpl"), ("globals", "global"), ("stmpls", "stmpl")) if items(k))
                 + ")\n")
             src.write_text(program)
             p = subprocess.run([str(TSCERT), "emit", str(src), str(wd)], capture_output=True, text=True)
@@ -2437,22 +3323,22 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
             elif decision == "CHECK_FAIL":
                 # The Coq checker said no. tscert then explains (untrusted, advisory): the first
                 # statement or rule that fails in each function, with its line.
-                owner_line = {c.spelling: c.location.line for _, c, _, _ in entries}
+                owner_line = {irname(c): c.location.line for _, c, _, _ in entries}
                 for _, c, _, _ in entries:
                     for m in kids(c):
                         if m.kind in (K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR):
-                            owner_line[f"{c.spelling}::{m.spelling}"] = m.location.line
+                            owner_line[f"{c.spelling}::{irname(m)}"] = m.location.line
                 diags = [l.split("\t", 3)[1:] for l in p.stdout.splitlines() if l.startswith("DIAG\t")]
                 for owner, ln, msg in diags:
                     msg = re.sub(r"\ba (?=[aeiou])", "an ", msg)            # "a int" -> "an int"
-                    rep["roots"].append({"function": owner or path.name, "line": int(ln) or owner_line.get(owner, 0),
-                                         "status": "CHECK_FAIL", "detail": msg})
+                    rep["roots"].append({"function": unmangle(owner) or path.name, "line": int(ln) or owner_line.get(owner, 0),
+                                         "status": "CHECK_FAIL", "detail": unmangle(msg)})
                 if not diags:
                     rep["roots"].append({"function": path.name, "line": 0, "status": "CHECK_FAIL",
                                          "detail": "the Coq checker rejected the file (types, scoping, calls, loop rules, or TopStack stack rules)"})
             else:
                 # TRUSTED: every certified struct and function means its canonical text.
-                printed = {(k, c.spelling): (wd / f"{k}_{c.spelling}.cpp").read_text() for k, c, _, _ in entries}
+                printed = {(k, irname(c)): (wd / f"{k}_{irname(c)}.cpp").read_text() for k, c, _, _ in entries}
                 if inputs is not None and not spans and any("__ts_island" in text for text in printed.values()):
                     rep.update(result="NOT_CERTIFIED", problems=["translation certificate contains an ordinary C++ island"])
                     return rep
@@ -2463,21 +3349,21 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
                     return text + "\n"
 
                 canon = "\n".join(includes) + "\nvoid __ts_island(int);\nint __ts_island_v();\n" \
-                    + "".join(scoped(c, printed[(k, c.spelling)]) for k, c, e, _ in entries if k == "global"
+                    + "".join(scoped(c, printed[(k, irname(c))]) for k, c, e, _ in entries if k == "global"
                               and not e.startswith(("(global 4 ", "(global 5 "))) \
                     + "".join(scoped(c, f"struct {c.spelling};") for k, c, _, _ in entries if k == "struct") \
-                    + "".join(scoped(c, printed[(k, c.spelling)].split("\n")[0] + f"\nstruct {c.spelling};")
+                    + "".join(scoped(c, printed[(k, irname(c))].split("\n")[0] + f"\nstruct {c.spelling};")
                               for k, c, _, _ in entries if k == "stmpl") \
-                    + "".join(scoped(c, signature(printed[(k, c.spelling)])) for k, c, _, _ in entries if k == "fn"
+                    + "".join(scoped(c, signature(printed[(k, irname(c))])) for k, c, _, _ in entries if k == "fn"
                               and not is_lambda_type(c.result_type)) \
-                    + "".join(scoped(c, printed[(k, c.spelling)]) for k, c, _, _ in entries if k == "stmpl") \
-                    + "".join(scoped(c, printed[(k, c.spelling)]) for k, c, _, _ in entries if k == "struct") \
-                    + "".join(scoped(c, printed[(k, c.spelling)]) for k, c, e, _ in entries if k == "global"
+                    + "".join(scoped(c, printed[(k, irname(c))]) for k, c, _, _ in entries if k == "stmpl") \
+                    + "".join(scoped(c, printed[(k, irname(c))]) for k, c, _, _ in entries if k == "struct") \
+                    + "".join(scoped(c, printed[(k, irname(c))]) for k, c, e, _ in entries if k == "global"
                               and e.startswith(("(global 4 ", "(global 5 "))) \
-                    + "".join(scoped(c, printed[(k, c.spelling)]) for k, c, _, _ in entries if k == "fn"
+                    + "".join(scoped(c, printed[(k, irname(c))]) for k, c, _, _ in entries if k == "fn"
                               and is_lambda_type(c.result_type)) \
-                    + "".join(scoped(c, printed[(k, c.spelling)]) for k, c, _, _ in entries if k == "tmpl") \
-                    + "".join(scoped(c, printed[(k, c.spelling)]) for k, c, _, _ in entries if k == "fn"
+                    + "".join(scoped(c, printed[(k, irname(c))]) for k, c, _, _ in entries if k == "tmpl") \
+                    + "".join(scoped(c, printed[(k, irname(c))]) for k, c, _, _ in entries if k == "fn"
                               and not is_lambda_type(c.result_type))
                 cpath = wd / "canonical.cpp"; cpath.write_text(canon)
                 if inputs is not None:
@@ -2492,7 +3378,14 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
                 jobs = []
                 for k, c, _, _ in entries:
                     jobs.append((path, clang_args, c.spelling, kinds[k], c.location.line))
-                    jobs.append((cpath, clang_args, c.spelling, kinds[k], None))
+                    # V35: an overload's canonical definition is the one on the line its name is
+                    # written with its mark (V48: a template's is the line after `template <...>`)
+                    if irname(c) != c.spelling:
+                        p0 = canon.rfind(printed[(k, irname(c))])
+                        mk = c.spelling + "/*@" + irname(c).split("@")[1] + "*/"
+                        cline = canon[:p0 + max(0, printed[(k, irname(c))].find(mk))].count("\n") + 1
+                    else: cline = None
+                    jobs.append((cpath, clang_args, c.spelling, kinds[k], cline))
                 src_bytes = path.read_bytes()
                 try:
                     asts = astcmp.decl_asts(jobs, includes, wd)
@@ -2500,6 +3393,11 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
                 except astcmp.Mismatch as e:
                     asts, failure = None, str(e)
                 astcmp.set_defaults([asts[2 * j] for j in range(len(entries))] if asts else [])   # E19 (V25)
+                if asts and failure is None:                                                     # E21 (V35)
+                    try:
+                        astcmp.set_overloads(canon.encode(), [asts[2 * j + 1] for j, e in enumerate(entries) if e[0] == "fn"])
+                        astcmp.set_method_overloads([asts[2 * j + 1] for j, e in enumerate(entries) if e[0] == "struct"])  # E22
+                    except astcmp.Mismatch as e: failure = str(e)
                 for j, (k, c, _, _) in enumerate(entries):
                     st = {"function": c.spelling, "line": c.location.line, "status": "CERTIFIED"}
                     try:
@@ -2511,24 +3409,40 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
                         if m:
                             st["line"] = src_bytes[:int(m[1])].count(b"\n") + 1; msg = m[2]
                         msg = mismatch_hint(msg)
-                        st.update(status="MISMATCH", detail=msg[:400], canonical_cpp=printed[(k, c.spelling)])
+                        st.update(status="MISMATCH", detail=msg[:400], canonical_cpp=printed[(k, irname(c))])
                     rep["roots"].append(st)
                 if verified_runs:
                     rep["problems"].append("some verified island runs were not matched in the canonical comparison")
                 # E14 (V21, TRUSTED): calls of template specializations name the same
                 # specializations on both sides (the AST dump does not show the arguments)
                 if TMPLS and all(r["status"] == "CERTIFIED" for r in rep["roots"]):
-                    names = [c.spelling for k, c, _, _ in entries if k in ("fn", "tmpl", "struct", "stmpl")]
+                    names = [astcmp.tkey(c) for k, c, _, _ in entries if k in ("fn", "tmpl", "struct", "stmpl")]
                     try:
                         a = astcmp.template_args(path, args, names)
-                        b = astcmp.template_args(cpath, args, names)
+                        b = astcmp.template_args(cpath, args, names, canonical=True)
                     except Exception as ex:                 # fail closed, whatever libclang does
                         a, b = None, str(ex)
                         rep["problems"].append(f"template arguments could not be compared: {ex}")
                     for k, c, _, _ in entries:
-                        if a is not None and k in ("fn", "tmpl", "struct", "stmpl") and a.get(c.spelling) != b.get(c.spelling):
+                        if a is not None and k in ("fn", "tmpl", "struct", "stmpl") and (a.get(astcmp.tkey(c)) is None
+                                                                                       or a.get(astcmp.tkey(c)) != b.get(astcmp.tkey(c))):
                             rep["problems"].append(f"line {c.location.line}: {c.spelling}: a template call names "
                                                    f"another specialization than the canonical text")
+                # E23 (V39, TRUSTED): a call of a template inside a template names the same
+                # instance on both sides (clang leaves it unresolved in the pattern)
+                if TMPLS and all(r["status"] == "CERTIFIED" for r in rep["roots"]):
+                    tn = [astcmp.tkey(c) for k, c, _, _ in entries if k == "tmpl"]
+                    try:
+                        a = astcmp.dep_template_calls(path, args, tn)
+                        b = astcmp.dep_template_calls(cpath, args, tn, canonical=True)
+                    except Exception as ex:                 # fail closed
+                        a, b = None, str(ex)
+                        rep["problems"].append(f"template calls inside templates could not be compared: {ex}")
+                    for k, c, _, _ in entries:
+                        if a is not None and k == "tmpl" and (a.get(astcmp.tkey(c)) is None
+                                                              or a.get(astcmp.tkey(c)) != b.get(astcmp.tkey(c))):
+                            rep["problems"].append(f"line {c.location.line}: {c.spelling}: a call of a template inside it "
+                                                   f"names another instance than the canonical text")
                 # TRUSTED: plain arithmetic means wrapping arithmetic, so the build must say so.
                 if "USES_WRAP" in lines and not wrapv_effective(flags):
                     rep["problems"].append("the file uses + - * on int: compile it with -fwrapv")
@@ -2553,12 +3467,14 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
                 direct = {l.split("\t")[1]: l.split("\t")[2] == "1" for l in lines if l.startswith("DIRECT\t")}
                 g = subprocess.run([goose, "check", str(wd / "mirror.goose"), "--color", "never"],
                                    capture_output=True, text=True, timeout=120)
-                rep["proof"] = {r: ("goose+direct" if d and g.returncode == 0 else "direct" if d else "goose")
+                rep["proof"] = {unmangle(r): ("goose+direct" if d and g.returncode == 0 else "direct" if d else "goose")
                                 for r, d in direct.items()}
+                if g.returncode == 0 or (direct and all(direct.values())):
+                    rep["claims"] = mirror_claims(rep["mirror"])     # V29: untrusted report
                 if g.returncode != 0 and not (direct and all(direct.values())):
                     rep["proof"] = {}
                     fn_name, line, detail = goose_where(g, rep["mirror"], path, entries)
-                    rep["roots"].append({"function": fn_name or path.name, "line": line, "status": "GOOSE_REJECT", "detail": detail})
+                    rep["roots"].append({"function": unmangle(fn_name) or path.name, "line": line, "status": "GOOSE_REJECT", "detail": unmangle(detail)})
     # TRUSTED: ordinary code stays out of the way. Roots are what the checked S-expression
     # marks `root`.
     extents = [(c.extent.start.offset, c.extent.end.offset) for c in list(cert) + cert_structs]
@@ -2569,20 +3485,93 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
     # makes it declare the same function only with the same signature.
     cert_usrs = {c.get_usr() for c in cert}
     extents += [(c.extent.start.offset, c.extent.end.offset) for c in declarations
-                if c.kind == K.FUNCTION_DECL and not c.is_definition() and in_file(c, path) and c.get_usr() in cert_usrs]
+                if c.kind == K.FUNCTION_DECL and not c.is_definition() and in_file(c, path)
+                and (c.get_usr() in cert_usrs or c.mangled_name in imports)]       # V46: or an import
     rep["problems"] += glue_rules(path, tu, include, extents, helpers, objects,
-                                  {p for p, k in headers.items() if k == "project"})
+                                  {p for p, k in headers.items() if k == "project"},
+                                  )
     rep["glue"] = [f.spelling for f in fns if f not in cert]
     for r in rep["roots"]:
         if r["status"] != "CERTIFIED":
             rep["problems"].append(f"line {r['line']}: {r['function']}: {r['status']}: {r.get('detail', '')}")
     rep["result"] = "CERTIFIED" if not rep["problems"] else "NOT_CERTIFIED"
+    # V46: what other files may call: the functions a project header declares
+    if rep["result"] == "CERTIFIED" and replay is None:
+        rep["exports"] = [{"name": irname(c), "mangled": c.mangled_name}
+                          for k, c, _, _ in entries if k == "fn" and c.mangled_name in exports]
+        plain = [[k, n, no_lines(e)] for k, n, e in program_items]
+        summ = {"version": 1, "source": str(path), "program": plain, "exports": rep["exports"]}
+        summ["digest"] = summary_digest(plain, rep["exports"])
+        rep["summary_digest"] = summ["digest"]
+        if summary_out is not None:
+            write_if_changed(summary_out, json.dumps(summ, indent=0) + "\n")
     if emit_certificate is not None and rep["result"] == "CERTIFIED":
         evidence.write_certificate(emit_certificate, inputs, program, canonical_bytes, goose_bytes, ctx["islands"])
     if replay is not None and rep["result"] == "CERTIFIED":
         rep["translation_replayed"] = True
     return rep
 
+
+_TOOL_DIGEST = {}
+
+def tool_digest(goose: str, cxx: str) -> str:
+    """V46: what the verdict depends on besides the file: the verifier itself (its Python
+    files and the extracted checker), Goose, and the compiler."""
+    import shutil
+    k = (goose, cxx)
+    if k not in _TOOL_DIGEST:
+        h = hashlib.sha256()
+        for f in sorted(HERE.glob("*.py")) + [TSCERT]:
+            h.update(f.name.encode() + b"\0" + f.read_bytes() + b"\0")
+        for exe in (goose, cxx):
+            w = shutil.which(exe)
+            h.update((w or exe).encode() + b"\0" + (Path(w).read_bytes() if w else b"missing") + b"\0")
+        h.update(subprocess.run([cxx, "--version"], capture_output=True).stdout)
+        _TOOL_DIGEST[k] = h.hexdigest()
+    return _TOOL_DIGEST[k]
+
+def certify_cached(path: Path, include: Path, goose: str, cxx="g++", flags=(), *, cache: Path | None,
+                   summaries: Path | None = None, summary_out: Path | None = None, native=False) -> dict:
+    """V46: certify(), or the stored verdict of an identical earlier run. The key covers the
+    tools, the flags, and the preprocessed file (every header's text and name, through the
+    compiler's -E with the same search flags). A stored verdict is used only if every summary
+    it imported still has the digest it had, and every call it could not resolve still has
+    no summary (so a summary that appears later is seen)."""
+    def run():
+        return certify(path, include, goose, cxx, flags, native=native, summaries=summaries, summary_out=summary_out)
+    if cache is None:
+        return run()
+    nflags = normalize_flags(flags)
+    user = [f for f in nflags if f.startswith(("-D", "-U", "-I", "-iquote", "-isystem", "-std="))]
+    pre = subprocess.run([cxx, "-E", "-std=c++20", *user, "-I" + str(include), "-iquote", str(path.parent), str(path)],
+                         capture_output=True)
+    if pre.returncode != 0:
+        return run()
+    h = hashlib.sha256()
+    for part in (tool_digest(goose, cxx), str(path), str(include), json.dumps(nflags), str(native),
+                 "summaries" if summaries is not None else "no summaries"):
+        h.update(part.encode() + b"\0")
+    h.update(pre.stdout)
+    entry = Path(cache) / (h.hexdigest() + ".json")
+    exported = load_summaries(summaries) if summaries is not None else {}
+    try:
+        d = json.loads(entry.read_text())
+        ok = all(exported.get(i["mangled"], {}).get("digest") == i["digest"] for i in d["rep"].get("imports", ())) \
+            and not any(u in exported for u in d["rep"].get("unresolved", ()))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        ok = False
+    if ok:
+        rep = dict(d["rep"], cached=True)
+        if summary_out is not None and d.get("summary") is not None:
+            write_if_changed(summary_out, d["summary"])
+        return rep
+    rep = run()
+    summary = summary_out.read_text() if summary_out is not None and rep.get("result") == "CERTIFIED" \
+        and summary_out.is_file() else None
+    Path(cache).mkdir(parents=True, exist_ok=True)
+    tmp = entry.with_suffix(".tmp%d" % os.getpid())
+    tmp.write_text(json.dumps({"rep": rep, "summary": summary})); os.replace(tmp, entry)
+    return rep
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2597,6 +3586,10 @@ def main():
     proof = p.add_mutually_exclusive_group()
     proof.add_argument("--emit-certificate", type=Path, help="write a V18 translation certificate")
     proof.add_argument("--replay-certificate", type=Path, help="recheck a V18 certificate without lowering C++")
+    p.add_argument("--summaries", type=Path, help="V46: read the summaries of other certified files here, so certified "
+                   "code may call their roots")
+    p.add_argument("--summary-out", type=Path, help="V46: write this file's summary (its checked program and exported roots)")
+    p.add_argument("--cache", type=Path, help="V46: reuse the verdict of an identical earlier run stored here")
     p.add_argument("--json", action="store_true")
     p.add_argument("flags", nargs="*", help="the compile command's flags (after --)")
     a = p.parse_args()
@@ -2608,18 +3601,32 @@ def main():
             if overrides:
                 raise evidence.EvidenceError("compiler environment overrides: " + ", ".join(overrides))
         replay = evidence.read_certificate(a.replay_certificate) if a.replay_certificate else None
-        r = certify(a.source.resolve(), a.include.resolve(), a.goose, a.cxx, a.flags, a.keep,
-                    native=wants_certificate, replay=replay, emit_certificate=a.emit_certificate)
+        if a.cache is not None and not wants_certificate and a.keep is None:
+            r = certify_cached(a.source.resolve(), a.include.resolve(), a.goose, a.cxx, a.flags, cache=a.cache.resolve(),
+                               summaries=a.summaries.resolve() if a.summaries else None,
+                               summary_out=a.summary_out.resolve() if a.summary_out else None)
+        else:
+            r = certify(a.source.resolve(), a.include.resolve(), a.goose, a.cxx, a.flags, a.keep,
+                        native=wants_certificate, replay=replay, emit_certificate=a.emit_certificate,
+                        summaries=a.summaries.resolve() if a.summaries else None,
+                        summary_out=a.summary_out.resolve() if a.summary_out else None)
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         r = {"result": "NOT_CERTIFIED", "roots": [], "problems": [str(exc)]}
     if a.json:
         print(json.dumps(r, indent=1))
     else:
-        print(f"{a.source}: {r['result']}")
+        print(f"{a.source}: {r['result']}" + (" (stored verdict)" if r.get("cached") else ""))
         for root, how in sorted(r.get("proof", {}).items()):
             print(f"  {root}: proved by " + {"goose+direct": "Goose and the direct Coq check",
                                               "direct": "the direct Coq check (no Goose assumption)",
                                               "goose": "Goose"}[how])
+        if r["result"] == "CERTIFIED":
+            for fn, c in sorted(r.get("claims", {}).items()):
+                print(f"  {fn}: memory safe" + (", no bounds checks (checkfree)" if c["checkfree"] else "")
+                      + (f", {c['stops']} early stop(s)" if c["stops"] else "")
+                      + (f", {c['aborts']} rule check(s)" if c["aborts"] else "")
+                      + (", recursive" if c["recursive"] else "")
+                      + (", always finishes (counted loops only)" if c["bounded"] else ""))
         for x in r["roots"]:
             print(f"  {x['function']} line {x['line']}: {x['status']}" + (f" - {x['detail']}" if x.get("detail") else ""))
         for x in r["problems"]:

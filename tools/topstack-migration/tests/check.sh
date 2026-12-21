@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Tests for topstack_heap_convert.py.
+#   GOOSE=path/to/goose tests/check.sh        (without GOOSE, the verifier part is skipped)
+# Needs libclang for Python, a C++20 compiler, and topstack-scopes built in
+# tools/topstack-scopes/build (or TOPSTACK_SCOPES set).
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+tool="$here/../topstack_heap_convert.py"
+scopes=${TOPSTACK_SCOPES:-$root/tools/topstack-scopes/build/topstack-scopes}
+cxx=${CXX:-c++}
+out=${KEEP_OUT:-$(mktemp -d)}; [ -z "${KEEP_OUT:-}" ] && trap 'rm -rf "$out"' EXIT; mkdir -p "$out"
+flags=(-std=c++20 "-I$root/include")
+fail=0
+ok() { echo "ok   $1"; }
+bad() { echo "FAIL $1"; fail=1; }
+
+# 1. The swap alone: every clean program builds and prints what the original prints.
+for f in "$here"/a*.cpp; do
+  b=$(basename "$f" .cpp)
+  python3 "$tool" "$f" -o "$out/$b.cpp" -- "${flags[@]}" > "$out/$b.swap.log" 2>&1
+  "$cxx" "${flags[@]}" "$f" "$here/driver.cpp" -o "$out/$b.orig" &&
+  "$cxx" "${flags[@]}" "$out/$b.cpp" "$here/driver.cpp" -o "$out/$b.conv" || { bad "$b builds"; continue; }
+  [ "$("$out/$b.orig")" = "$("$out/$b.conv")" ] && ok "$b: the swap prints the same" || bad "$b: the swap prints something else"
+done
+
+# 2. Cases the swap leaves alone, and deletes of what they made.
+python3 "$tool" "$here/edge_skips.cpp" -o "$out/edge.cpp" -- "${flags[@]}" > "$out/edge.log" 2>&1
+for want in "line 8: new T[n]" "line 9: delete[]" "line 11: placement new" "line 12: handed to a smart pointer" \
+            "line 13: handed to reset()" "line 14: new auto" "line 15: frees memory from a new left as written" \
+            "line 16: a new written by a macro" "line 17: frees memory from a new left as written"; do
+  grep -qF "$want" "$out/edge.log" || bad "edge_skips: report lacks '$want'"
+done
+grep -qF "heap_new<N>(1, topstack::heap_new<N>(2, nullptr))" "$out/edge.cpp" || bad "edge_skips: nested new"
+"$cxx" "${flags[@]}" "$here/edge_skips.cpp" -o "$out/edge.orig" && "$cxx" "${flags[@]}" "$out/edge.cpp" -o "$out/edge.conv" &&
+  "$out/edge.orig" && "$out/edge.conv" && ok "edge_skips: skips, builds and gives the same result" || bad "edge_skips runs"
+
+# 3. The use-after-free check follows the code that can run after a delete: correct
+#    programs get no report, and each function in buggy_flow.cpp gets one.
+python3 "$tool" "$here/clean_flow.cpp" -o "$out/cf.cpp" -- "${flags[@]}" > "$out/cf.log" 2>&1
+if grep -q "use after free\|double delete" "$out/cf.log"; then bad "clean_flow: false report"; sed 's/^/     /' "$out/cf.log"
+else "$cxx" "${flags[@]}" "$here/clean_flow.cpp" -o "$out/cf.orig" && "$cxx" "${flags[@]}" "$out/cf.cpp" -o "$out/cf.conv" &&
+  [ "$("$out/cf.orig")" = "$("$out/cf.conv")" ] && ok "clean_flow: no false reports, prints the same" || bad "clean_flow runs"; fi
+python3 "$tool" "$here/buggy_flow.cpp" -o "$out/bf.cpp" -- "${flags[@]}" > "$out/bf.log" 2>&1
+for f in d1 d2 d3 d4 d5; do
+  grep -q "use after free in $f:" "$out/bf.log" && ok "buggy_flow: $f reported" || { bad "buggy_flow: $f missed"; cat "$out/bf.log"; }
+done
+
+# 4. The whole run: Scopes, the verifier, and what each program's report must say.
+if [ -z "${GOOSE:-}" ]; then echo "skip the verifier part: set GOOSE"; exit $fail; fi
+while IFS='|' read -r b want; do
+  b=$(echo "$b" | xargs); want=$(echo "$want" | sed 's/^ *//')
+  case "$b" in ''|'#'*) continue;; esac
+  python3 "$tool" "$here/$b.cpp" -o "$out/$b.full.cpp" --hoist-print-args --scopes "$scopes" \
+    --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes \
+    -- "${flags[@]}" > "$out/$b.full.log" 2>&1
+  rc=$?
+  if grep -qF "$want" "$out/$b.full.log"; then
+    case "$b" in a1*|a2*|a3*|a6*) [ $rc = 0 ] && ok "$b: certified" || bad "$b: rc $rc";;
+                 *) [ $rc = 1 ] && ok "$b: $want" || bad "$b: rc $rc";; esac
+  else bad "$b: report lacks '$want'"; sed 's/^/     /' "$out/$b.full.log"; fi
+done < "$here/expected.txt"
+# 5. --auto-certify: array, vector and std:: rewrites make whole programs certify and print the same.
+for b in c1_arrays c2_vectors; do
+  python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
+    --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes \
+    -- "${flags[@]}" > "$out/$b.auto.log" 2>&1
+  rc=$?
+  if [ $rc = 0 ] && grep -q "verifier: topstack_main line .*: CERTIFIED" "$out/$b.auto.log" &&
+     "$cxx" "${flags[@]}" "$here/$b.cpp" -o "$out/$b.orig" && "$cxx" "${flags[@]}" "$out/$b.auto.cpp" -o "$out/$b.auto" &&
+     [ "$("$out/$b.orig")" = "$("$out/$b.auto")" ]; then ok "$b: certified, prints the same"
+  else bad "$b: rc $rc"; sed 's/^/     /' "$out/$b.auto.log"; fi
+done
+[ $fail = 0 ] && echo "all passed"
+exit $fail

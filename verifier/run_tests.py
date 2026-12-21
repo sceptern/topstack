@@ -10,6 +10,10 @@ Checks:
     fixtures      tests/certified: every file gives its expected result (expected.json)
     flags         compile flags that would change what the checked code means
     launcher      the compiler launcher (strict and audit policies, response files)
+    auto-restrict every fixture with buffer or pool parameters, marked __restrict by
+                  auto_restrict.py, gives the same result as written (V32)
+    model-runs    certified fixtures run in the extracted model give what the compiled
+                  C++ gives (V58)
     certificates  translation certificates: emit, replay, and tampered ones rejected
     islands       ordinary statements inside certified functions stay confined
     cmake         a CMake project built through the launcher, run under ASan and UBSan
@@ -56,9 +60,12 @@ def main():
     run("build", ["sh", str(HERE / "certified" / "ocaml" / "build.sh")])
     run("fixtures", [PY, str(RUN / "run_certified.py"), "--include", inc, "--goose", goose, "--jobs", j])
     run("flags", [PY, str(RUN / "run_flags.py"), "--include", inc, "--goose", goose])
+    run("model-runs", [PY, str(RUN / "run_model_runs.py"), "--include", inc, "--goose", goose])
     run("launcher", [PY, str(RUN / "run_launcher.py"), "--include", inc, "--goose", goose, "--cxx", a.cxx])
+    run("auto-restrict", [PY, str(RUN / "run_auto_restrict.py"), "--include", inc, "--goose", goose, "--jobs", j])
     run("certificates", [PY, str(RUN / "run_certificates.py"), "--include", inc, "--goose", goose, "--cxx", a.cxx])
     run("islands", [PY, str(RUN / "run_islands.py"), "--include", inc, "--goose", goose, "--cxx", a.cxx])
+    run("crossfile", [PY, str(RUN / "run_crossfile.py"), "--include", inc, "--goose", goose, "--cxx", a.cxx])
     run("cmake", ["sh", "-c", f'''set -e
 b=$(mktemp -d); trap 'rm -rf "$b"' EXIT
 TOPSTACK_INCLUDE={inc} GOOSE={goose} cmake -S cmake-certified -B "$b" \\

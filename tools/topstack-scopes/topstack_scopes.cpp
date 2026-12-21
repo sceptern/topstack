@@ -25,7 +25,22 @@
 //      calls are followed to every function or override they may reach, and
 //      destructors of locals and temporaries count as calls.
 // A loop body gets a Scope the same way, when nothing one iteration allocates outlives
-// the iteration. The stack must be nameable where the Scope goes: the thread's plain
+// the iteration.
+//
+// topstack::heap_new: any open Scope, whatever stack it is for, owns what heap_new makes
+// inside it and frees it at its brace. So a function or loop body that lets a heap_new
+// object outlive it (returned, stored elsewhere, kept by a callee, as above) gets no
+// Scope of any kind, and one whose heap_new objects all stay inside gets one plain
+// `topstack::Scope scope;` that serves for them and for the plain stack. heap_delete
+// changes nothing here: the object may still be reached through a copy. A
+// topstack::Escape<T> is owned by the Scope outside the innermost one. The tool counts
+// the function's own Scopes open at the Escape: with two or more, the owner is inside
+// the function and nothing leaves it; with one, the owner is the caller's innermost
+// Scope, so the object counts as heap memory the function hands its caller (callers can
+// get a Scope like for any returned heap_new object); with none, the owner depends on
+// Scopes the tool might add, so the function and its callers stay as they are. A loop
+// body around the Escape never gets a Scope, since that would become the owner. A
+// function that already opens a Scope gets no second one. The stack must be nameable where the Scope goes: the thread's plain
 // stack, a Stack& or Stack* parameter, or a global. Anything the tool can't follow
 // counts as escaping, so it can miss a Scope that would be fine, but shouldn't add one
 // that isn't.
@@ -69,7 +84,9 @@ static llvm::cl::opt<bool> Project("project",
 namespace {
 
 // Where memory (or a pointer value, or an index computed from pointers) comes from.
-enum class Kind { Plain, StackParam, Global, PtrParam, Other };
+// Heap: objects made with topstack::heap_new, which the innermost open Scope owns,
+// whatever stack that Scope is for.
+enum class Kind { Plain, StackParam, Global, PtrParam, Other, Heap };
 struct Key {
     Kind kind;
     int index = 0;                 // parameter number; -1 is `this`
@@ -85,7 +102,7 @@ struct Key {
     }
     Key plain() const { Key k = *this; k.region = false; return k; }
     bool operator==(const Key& o) const { return !(*this < o) && !(o < *this); }
-    bool is_stack() const { return kind == Kind::Plain || kind == Kind::StackParam || kind == Kind::Global || kind == Kind::Other; }
+    bool is_stack() const { return kind == Kind::Plain || kind == Kind::StackParam || kind == Kind::Global || kind == Kind::Other || kind == Kind::Heap; }
 };
 using Keys = std::set<Key>;
 
@@ -162,7 +179,7 @@ bool is_container_type(QualType T) {
 }
 
 const std::set<std::string> alloc_names = {"make", "try_make", "alloc", "try_alloc", "make_array",
-                                           "try_make_array"};
+                                           "try_make_array", "heap_new"};
 // Standard functions that read pointers they're given and keep none of them.
 const std::set<std::string> harmless_std = {
     "memcpy", "memmove", "memcmp", "memset", "strlen", "strcmp", "strncmp", "printf",
@@ -227,9 +244,11 @@ public:
             w.scoped_loops = scoped_loops;
             w.run();
             Keys add;
+            // Any Scope frees the iteration's heap_new objects: none may leave it.
+            bool heap_out = w.region_escapes.count({Kind::Heap}) > 0;
             for (const Key& k : w.region_allocs) {
-                bool nameable = k.kind == Kind::Plain || k.kind == Kind::StackParam || k.kind == Kind::Global;
-                if (nameable && !w.region_escapes.count(k) && !w.region_opaque && !w.region_scoped.count(k)) add.insert(k);
+                bool nameable = k.kind == Kind::Plain || k.kind == Kind::StackParam || k.kind == Kind::Global || k.kind == Kind::Heap;
+                if (nameable && !heap_out && !w.region_escapes.count(k) && !w.region_opaque && !w.region_scoped.count(k)) add.insert(k);
             }
             bool already = false;
             for (const Key& k : w.region_allocs) already |= w.region_scoped.count(k) > 0;
@@ -271,6 +290,8 @@ private:
         std::set<const Stmt*> scoped_loops;            // inner loop bodies freed every iteration
         bool in_region = false;
         int in_scoped = 0;
+        int scope_depth = 0;                           // the function's own Scopes open here
+        bool escape_leaves = false;                    // an Escape owned by the caller's Scope
         Keys region_allocs, region_escapes, region_scoped;
         bool region_opaque = false;
         bool inside(const Decl* D) {
@@ -363,6 +384,7 @@ private:
                 case Kind::Plain: return {k};
                 case Kind::Global: return {k};
                 case Kind::Other: return {k};
+                case Kind::Heap: return {k};
                 case Kind::StackParam: {
                     const Expr* a = arg_for(G, C, object, k.index);
                     return a ? Keys{stack_key(a)} : Keys{{Kind::Other}};
@@ -563,7 +585,7 @@ private:
         void apply_unknown_call(const Summary& S, const CXXRecordDecl* closure, const Keys& closure_keys,
                                 const Stmt* at) {
             auto unknown = [&](const Key& k) -> Keys {
-                if (k.kind == Kind::Plain || k.kind == Kind::Global || k.kind == Kind::Other) return {k};
+                if (k.kind == Kind::Plain || k.kind == Kind::Global || k.kind == Kind::Other || k.kind == Kind::Heap) return {k};
                 if (k.kind == Kind::PtrParam && k.index == -1) return closure_keys;
                 return {{Kind::Other}};
             };
@@ -785,6 +807,10 @@ private:
                         }
                     }
                 }
+                if (qname == "topstack::heap_new") {   // owned by the innermost open Scope
+                    if (!in_scoped && scope_depth == 0) allocs_here.insert({Kind::Heap});
+                    return {fresh_key({Kind::Heap})};
+                }
                 if (alloc_names.count(name) && object && is_stack_type(object->getType())) {
                     Key k = stack_key(object);
                     if (!in_scoped) allocs_here.insert(k);
@@ -794,6 +820,8 @@ private:
                     if (!in_scoped) allocs_here.insert({Kind::Plain});
                     return {fresh_key({Kind::Plain})};
                 }
+                // an Escape's ->, * and conversion give the object it holds
+                if (object && class_name(object->getType().getNonReferenceType()) == "topstack::Escape") return obj;
                 if (object && is_packed_type(object->getType())) return {};   // a number
                 // links: their value is the pointer they hold
                 if (object && is_link_type(object->getType())) {
@@ -837,7 +865,7 @@ private:
                                 callee = dyn_cast<FunctionDecl>(D->getDecl());
                         if (const Summary* CS = A.callee_summary(callee)) {
                             const Summary& S = *CS;
-                            for (auto& k : S.allocs) allocs_here.insert(k.kind == Kind::Plain || k.kind == Kind::Global ? k : Key{Kind::Other});
+                            for (auto& k : S.allocs) allocs_here.insert(k.kind == Kind::Plain || k.kind == Kind::Global || k.kind == Kind::Heap ? k : Key{Kind::Other});
                             for (auto& k : S.leaks) R.leaks.insert(k);
                             R.opaque |= S.opaque;
                             Keys out;
@@ -860,13 +888,22 @@ private:
                         if (!in_scoped) allocs_here.insert(m.plain());
                         if (m.is_stack()) fresh_key(m.plain());
                     }
-                for (auto& k : S.leaks) for (auto& m : map_key(k, G, C, object)) { if (m.kind == Kind::PtrParam) R.captured.insert(m.index); else R.leaks.insert(m); }
+                for (auto& k : S.leaks) for (auto& m : map_key(k, G, C, object)) {
+                    if (m.kind == Kind::PtrParam) R.captured.insert(m.index); else R.leaks.insert(m);
+                    // what the callee lets escape may be what it made in this iteration
+                    if (in_region && m.is_stack()) region_escapes.insert(m.plain());
+                }
                 if (!S.leaks.empty()) note("calls " + qname + ", which lets memory escape" + where(C));
                 for (int i : S.captured) {
                     const Expr* a = arg_for(G, C, object, i);
                     if (a) leak(keys(a), C, ("passed to " + qname + ", which keeps it").c_str());
                 }
-                if (S.opaque) { R.opaque = true; note("calls " + qname + ", which calls unknown code" + where(C)); }
+                if (S.opaque) {
+                    R.opaque = true;
+                    if (S.why.rfind("makes a topstack::Escape", 0) == 0)
+                        note("calls " + qname + ", which makes a topstack::Escape with no Scope of its own open, so its owner depends on the Scopes around this call" + where(C));
+                    else note("calls " + qname + ", which calls unknown code" + where(C));
+                }
                 for (auto& [i, fs] : S.param_fields) {
                     const Expr* a = arg_for(G, C, object, i);
                     Keys ak = a ? keys(a) : Keys{};
@@ -1035,6 +1072,27 @@ private:
             if (isa<CXXThisExpr>(E)) return {{Kind::PtrParam, -1}};
             if (auto* C = dyn_cast<CallExpr>(E)) return call(C);
             if (auto* Ctor = dyn_cast<CXXConstructExpr>(E)) {
+                if (class_name(E->getType()) == "topstack::Escape") {
+                    bool copy = false;
+                    for (const Expr* a : Ctor->arguments()) copy |= class_name(a->getType()) == "topstack::Escape";
+                    if (!copy) {
+                        // Made for the Scope outside the innermost one. With two of this
+                        // function's own Scopes open, that owner is here; with one, it is the
+                        // caller's innermost Scope, so the object is memory this function leaves
+                        // to its caller. Either way a new Scope in a loop body around it would
+                        // change the owner. With none open, the owner is somewhere up the calls:
+                        // a new Scope here or in any caller would change it.
+                        for (const Expr* a : Ctor->arguments()) keys(a);
+                        if (scope_depth >= 1 && !in_scoped) {
+                            if (in_region) region_escapes.insert({Kind::Heap});
+                            if (scope_depth == 1) escape_leaves = true;
+                            return {{Kind::Heap}};
+                        }
+                        R.opaque = true;
+                        note("makes a topstack::Escape with no Scope of its own open: its owner is the Scope outside the innermost one, so a new Scope here or in a caller would change it" + where(E));
+                        return {{Kind::Other}};
+                    }
+                }
                 Keys k;
                 std::vector<Keys> parts;
                 for (const Expr* a : Ctor->arguments()) { Keys x = keys(a); parts.push_back(x); k.insert(x.begin(), x.end()); }
@@ -1055,7 +1113,7 @@ private:
                             }
                     if (S->opaque) { R.opaque = true; note("constructs a " + type_key(E->getType()) + ", which calls unknown code" + where(E)); }
                     if (!S->leaks.empty()) note("constructs a " + type_key(E->getType()) + ", which lets memory escape" + where(E));
-                    for (auto& lk : S->leaks) R.leaks.insert(lk);
+                    for (auto& lk : S->leaks) { R.leaks.insert(lk); if (in_region && lk.is_stack()) region_escapes.insert(lk.plain()); }
                     for (auto& lk : S->allocs) allocs_here.insert(lk.kind == Kind::StackParam ? Key{Kind::Other} : lk);
                 } else {
                     for (auto& x : parts)
@@ -1226,7 +1284,8 @@ private:
                             Key k{Kind::Plain};
                             if (auto* CE = dyn_cast_or_null<CXXConstructExpr>(V->getInit()))
                                 if (CE->getNumArgs() >= 1) k = stack_key(CE->getArg(0));
-                            if (top_level) scoped.insert(k);
+                            if (top_level) { scoped.insert(k); scoped.insert({Kind::Heap}); }
+                            scope_depth++;
                             continue;
                         }
                         if (!V->getInit()) {
@@ -1246,6 +1305,7 @@ private:
             }
             if (auto* CS = dyn_cast<CompoundStmt>(S)) {
                 bool enter = CS == region, skip = scoped_loops.count(CS) > 0;
+                int depth_at_entry = scope_depth;
                 if (enter) in_region = true;
                 if (skip) in_scoped++;
                 if (enter)   // a Scope the body already has
@@ -1258,6 +1318,7 @@ private:
                                         if (auto* CE = dyn_cast_or_null<CXXConstructExpr>(V->getInit()))
                                             if (CE->getNumArgs() >= 1) k = stack_key(CE->getArg(0));
                                         region_scoped.insert(k);
+                                        region_scoped.insert({Kind::Heap});
                                     }
                 for (const Stmt* c : CS->body()) {
                     if (!in_region || in_scoped) { stmt(c, false); continue; }
@@ -1269,6 +1330,7 @@ private:
                 }
                 if (enter) in_region = false;
                 if (skip) in_scoped--;
+                scope_depth = depth_at_entry;
                 return;
             }
             for (const Stmt* c : S->children()) stmt(c, false);
@@ -1291,6 +1353,8 @@ private:
                 R = Summary{};
                 allocs_here.clear();
                 scoped.clear();
+                scope_depth = 0;
+                escape_leaves = false;
                 if (auto* CD = dyn_cast<CXXConstructorDecl>(F))
                     for (const CXXCtorInitializer* I : CD->inits()) {
                         Keys k = keys(I->getInit());
@@ -1305,6 +1369,7 @@ private:
                 if (!changed) break;
             }
             for (const Key& k : allocs_here) if (!scoped.count(k.plain())) R.allocs.insert(k.plain());
+            if (escape_leaves) R.allocs.insert({Kind::Heap});
             // keys leave the walker without region tags
             auto strip = [](Keys& ks) { Keys o; for (auto& k : ks) o.insert(k.plain()); ks = o; };
             strip(R.returns);
@@ -1350,11 +1415,28 @@ public:
 };
 
 // Whether memory on stack k, left by F, can have a Scope at F's start.
+// Whether F's body already opens a Scope at its top level.
+bool has_own_scope(const FunctionDecl* F) {
+    const FunctionDecl* Def = nullptr;
+    if (!F->hasBody(Def)) return false;
+    if (auto* Body = dyn_cast_or_null<CompoundStmt>(Def->getBody()))
+        for (const Stmt* c : Body->body())
+            if (auto* DS = dyn_cast<DeclStmt>(c))
+                for (const Decl* D : DS->decls())
+                    if (auto* V = dyn_cast<VarDecl>(D))
+                        if (class_name(V->getType()) == "topstack::Scope") return true;
+    return false;
+}
+
 bool can_scope(const FunctionDecl* F, const Summary& S, const Key& k) {
-    bool nameable = k.kind == Kind::Plain || k.kind == Kind::StackParam || k.kind == Kind::Global;
+    bool nameable = k.kind == Kind::Plain || k.kind == Kind::StackParam || k.kind == Kind::Global || k.kind == Kind::Heap;
     bool out = false;
-    for (auto& [i, ks] : S.outs) out |= ks.count(k) > 0;
-    return nameable && !out && !S.returns.count(k) && !S.leaks.count(k) && !S.opaque && !F->isMain();
+    const Key heap{Kind::Heap};
+    // A Scope for any stack also frees the heap_new objects made under it, so none of
+    // those may outlive the function either.
+    bool heap_out = S.returns.count(heap) || S.leaks.count(heap);
+    for (auto& [i, ks] : S.outs) { out |= ks.count(k) > 0; heap_out |= ks.count(heap) > 0; }
+    return nameable && !out && !heap_out && !S.returns.count(k) && !S.leaks.count(k) && !S.opaque && !F->isMain() && !(k.kind == Kind::Heap && has_own_scope(F));
 }
 
 // Without --project, other files may use a template from a header with other types:
@@ -1374,7 +1456,7 @@ bool header_template(const FunctionDecl* F, SourceManager& SM) {
 
 std::string scope_line(const FunctionDecl* F, const Key& k) {
     switch (k.kind) {
-        case Kind::Plain: return "topstack::Scope scope;";
+        case Kind::Plain: case Kind::Heap: return "topstack::Scope scope;";
         case Kind::StackParam: {
             const ParmVarDecl* P = F->getParamDecl(k.index);
             std::string n = P->getNameAsString();
@@ -1646,11 +1728,14 @@ int main(int argc, const char** argv) {
             const Summary& S = summaries[r.usr];
             r.why = S.why;
             if (header_template(F, SM)) r.why = "a template in a header, which other files may use with other types (use --project)";
+            if (r.why.empty() && S.allocs.count({Kind::Heap}) && has_own_scope(F))
+                r.why = "it opens a Scope already; what it leaves on the heap is an Escape for its caller's Scope";
             if (r.why.empty() && S.allocs.empty()) r.why = "nothing it allocates is left after it returns";
             if (r.why.empty() && !S.returns.empty()) r.why = "what it allocates may be returned";
             if (r.why.empty()) for (auto& [i, ks] : S.outs) if (!ks.empty()) r.why = "stored through a parameter";
             r.add = suggested[r.usr];
             for (const Key& k : r.add) {
+                if (k.kind == Kind::Heap && r.add.size() > 1) continue;   // another Scope covers it
                 std::string line = scope_line(Def, k);
                 r.fn.push_back({r.at + "warning: nothing '" + r.name + "' allocates outlives it; add `" + line + "`",
                                 insertion_at(SM, Body, file, line)});
@@ -1663,6 +1748,9 @@ int main(int argc, const char** argv) {
                     unsigned off = SM.getFileOffset(lbrace);
                     for (auto& [o, k] : S.loop_scopes) {
                         if (o != off) continue;
+                        bool other = false;   // another Scope here covers heap_new objects
+                        for (auto& [o2, k2] : S.loop_scopes) other |= o2 == off && k2.kind != Kind::Heap;
+                        if (k.kind == Kind::Heap && other) continue;
                         std::string line = scope_line(Def, k);
                         auto lp = SM.getPresumedLoc(lbrace);
                         r.loops[{o, k}] = {std::string(lp.getFilename()) + ":" + std::to_string(lp.getLine()) +

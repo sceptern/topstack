@@ -444,6 +444,12 @@ template <class T> TOPSTACK_HEAP_INLINE void heap_delete(T* obj) {
     }
 }
 
+// `delete p` is legal on a pointer to const; so is heap_delete. The object goes back to
+// the pool of its unqualified type, the one heap_new took it from.
+template <class T> TOPSTACK_HEAP_INLINE void heap_delete(const T* obj) { heap_delete(const_cast<T*>(obj)); }
+template <class T> TOPSTACK_HEAP_INLINE void heap_delete(volatile T* obj) { heap_delete(const_cast<T*>(obj)); }
+template <class T> TOPSTACK_HEAP_INLINE void heap_delete(const volatile T* obj) { heap_delete(const_cast<T*>(obj)); }
+
 template <class T> class Escape;
 namespace detail {
 template <class X> struct IsEscape : std::false_type {};
