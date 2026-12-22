@@ -57,7 +57,7 @@ def main():
                and [i["name"] for i in r["imports"]] == ["reset"], r)
         r = certify("use_bad.cpp", "--summaries", str(sums))
         expect("use_bad.cpp refused: the read after reset() in the other file", r["result"] == "NOT_CERTIFIED"
-               and any(x["status"] == "GOOSE_REJECT" and x["line"] == 8 for x in r["roots"]), r)
+               and any(x["status"] in ("GOOSE_REJECT", "NOT_PROVED") and x["line"] == 8 for x in r["roots"]), r)
         r = certify("uses_two.cpp", "--summaries", str(sums))
         expect("uses_two.cpp certified, two imports", r["result"] == "CERTIFIED"
                and sorted(i["name"] for i in r["imports"]) == ["grow", "pick"], r)

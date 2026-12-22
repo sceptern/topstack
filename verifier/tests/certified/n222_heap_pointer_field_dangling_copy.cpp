@@ -20,4 +20,8 @@ Node* w = topstack::heap_new<Node>(Node{3, nullptr});
 w->next = t;
 h->next = w->next;
 }
+Node* d = h->next;
+if (d == nullptr) return;
+int x = d->v;
+if (x < -1000) return;
 }

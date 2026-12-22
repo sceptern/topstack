@@ -333,6 +333,7 @@ def irname(c):
 
 def unmangle(s):
     """V35: f@k reads as f in a message (its line tells the overloads apart)."""
+    if isinstance(s, str): s = re.sub(r"\$s[vmc]\b|\$rg\w+", "", s)            # V68: a SlotArray's parts, named as the SlotArray
     return re.sub(r"/\*@\d+\*/", "", re.sub(r"(\w)@\d+\b", r"\1", s)) if isinstance(s, str) else s
 
 
@@ -608,7 +609,7 @@ def ctype(t, esc=False) -> str:
     for k, v in TPARAMS.items():
         s = s.replace(k, v)
     if TPARAMS:                            # a dependent TopStack type is spelled without its namespace
-        s = re.sub(r"(?<![\w:])(GrowBuf|SlotPool|RecordBuf)<", r"topstack::\1<", s)
+        s = re.sub(r"(?<![\w:])(GrowBuf|SlotPool|SlotArray|RecordBuf)<", r"topstack::\1<", s)
     if STMPLS:                             # V24: an instance of a struct template, as Coq names it
         while True:                        # V40: innermost first, so `Box<Box<Pt>>` names Box<Pt> first
             t2 = re.sub(r"(?<![\w:])(\w+)<([^<>]*)>", lambda m: sinst_norm(m).replace("<", "\x01").replace(">", "\x02"), s)
@@ -647,6 +648,13 @@ def sinst_norm(m) -> str:
     name = f"{base}<{','.join(out)}>"
     SINSTS.setdefault(base, {})[tuple(key)] = name
     return name
+
+def own_method(c) -> bool:
+    """V67: a call of a method the program defines itself, such as its own class's push() or size():
+    the names below mean TopStack's only when TopStack declares them."""
+    r = c.referenced
+    return (r is not None and r.kind == K.CXX_METHOD and r.location.file is not None
+            and header_kind(r.location.file.name)[1] == "project")        # not TopStack's, not std::string_view's
 
 def is_sname(t: str) -> bool:
     """A struct's name: an identifier, or (V24) an instance of a struct template."""
@@ -696,6 +704,14 @@ def map_kv(t: str):
     if m[1] not in SCAL or m[2] not in SCAL:
         raise NotCertifiable(f"a HashMap of scalar keys and values (here {m[1]} and {m[2]})")
     return SCAL[m[1]], SCAL[m[2]]
+
+def slots_t(t: str):
+    """V68: the element type of topstack::SlotArray<T>, or None."""
+    t = t.rstrip("&")
+    return t[len("topstack::SlotArray<"):-1] if t.startswith("topstack::SlotArray<") and t.endswith(">") else None
+
+SLOT_FORMS = ("a SlotArray is used through `if (!s.resize(n)) return ...;`, `s.truncate(n);`, `s.clear();`, `s.size()`, "
+              "`s.count()`, `s.has(i)`, `s.get(i)`, `s.get(i) = v;`, `s.emplace(i, v);`, `s.erase(i);`, `s.mark(i)` and `s.set_mark(i, m);`")
 
 def lit_value(tok: str) -> int:
     t = tok.rstrip("uUlL").replace("'", "")
@@ -881,11 +897,11 @@ class Parser:
         sa = self.safe_access(c)                                                    # V22
         if sa is not None:
             return f"(sderef {sa[1]})" if sa[0] == "sderef" else f"(pat {sa[1]} {sa[2]} {sa[3]})"
-        if k == K.CALL_EXPR and c.spelling == "empty" and not list(c.get_arguments()):      # V22: RecordBuf
+        if k == K.CALL_EXPR and c.spelling == "empty" and not own_method(c) and not list(c.get_arguments()):      # V22: RecordBuf
             mref = strip(kids(c)[0])
             if mref.kind == K.MEMBER_REF_EXPR and kids(mref) and deep(kids(mref)[0]).spelling in self.recbufs:
                 return f"(empty {deep(kids(mref)[0]).spelling})"
-        if k == K.CALL_EXPR and c.spelling == "alive" and not list(c.get_arguments()):
+        if k == K.CALL_EXPR and c.spelling == "alive" and not own_method(c) and not list(c.get_arguments()):
             mref = strip(kids(c)[0])
             if mref.kind == K.MEMBER_REF_EXPR and kids(mref) and deep(kids(mref)[0]).spelling in self.safes:
                 return f"(alive {deep(kids(mref)[0]).spelling})"
@@ -897,14 +913,14 @@ class Parser:
             q = deep(list(c.get_arguments())[0])
             if q.kind != K.DECL_REF_EXPR: raise NotCertifiable("pool.index_of(p) takes a pointer variable")
             return f"(indexof {self.name(kids(mref)[0])} {self.name(q)})"
-        if k == K.CALL_EXPR and c.spelling == "bytes" and not list(c.get_arguments()):   # V26: an offset
+        if k == K.CALL_EXPR and c.spelling == "bytes" and not own_method(c) and not list(c.get_arguments()):   # V26: an offset
             mref = strip(kids(c)[0])
             if mref.kind != K.MEMBER_REF_EXPR or not kids(mref) or strip(kids(mref)[0]).kind != K.DECL_REF_EXPR \
                     or strip(kids(mref)[0]).spelling not in self.recbufs:
                 raise NotCertifiable("bytes() of a RecordBuf, for read_at")
             self.site += 1
             return f"(xcall {self.site} $recat (var {strip(kids(mref)[0]).spelling}))"
-        if k == K.CALL_EXPR and c.spelling == "size" and not list(c.get_arguments()):
+        if k == K.CALL_EXPR and c.spelling == "size" and not own_method(c) and not list(c.get_arguments()):
             mref = strip(kids(c)[0])
             if mref.kind != K.MEMBER_REF_EXPR or not kids(mref): raise NotCertifiable("size form")
             return f"(size {self.name(kids(mref)[0])})"
@@ -926,6 +942,7 @@ class Parser:
             if op == "-": return f"(neg {self.expr(ks[0])})"                # V13
             if op == "~": return f"(compl {self.expr(ks[0])})"
             raise NotCertifiable(f"unary {op}")
+        if k in (K.CALL_EXPR, K.MEMBER_REF_EXPR) and (sr := self.slot_read(c)) is not None: return sr    # V68
         if self.is_sizeof(c):
             return f"(sizeof {self.sizeof_name(c)})"
         if k in (K.DECL_REF_EXPR, K.MEMBER_REF_EXPR):
@@ -954,7 +971,7 @@ class Parser:
             rhs = strip(b)
             def size_of(x):
                 x = strip(x)
-                if x.kind == K.CALL_EXPR and x.spelling == "size" and not list(x.get_arguments()) and kids(x):
+                if x.kind == K.CALL_EXPR and x.spelling == "size" and not own_method(x) and not list(x.get_arguments()) and kids(x):
                     mref = strip(kids(x)[0])
                     if mref.kind == K.MEMBER_REF_EXPR:
                         return self.name(strip(kids(mref)[0])) if kids(mref) else self.name(mref)
@@ -1018,9 +1035,7 @@ class Parser:
         if self.is_null(c): return "(nullv)"
         if self.is_call(c):                                                     # V56: a clearer refusal
             raise NotCertifiable("a call's result stored straight into a pointer field (`p->left = f(...)`): "
-                                 "put it in a pointer variable first (`Node* t = f(...); p->left = t;`). "
-                                 "A recursive function cannot link nodes into a tree it was handed, "
-                                 "since Goose's recursion rule (7.8) refuses that store, so build the tree with a loop")
+                                 "put it in a pointer variable first (`Node* t = f(...); p->left = t;`)")
         if (pf := self.ptr_field(deep(c))): return f"(arrow {pf[0]} {pf[1]})"      # V53: q->g
         return f"(ptrof {self.name(deep(c))})"
 
@@ -1249,13 +1264,14 @@ class Parser:
         if t.startswith("topstack::make<"):
             if not self.scopes: raise NotCertifiable("topstack::make without an open Scope")
             return self.scopes[-1], self.arg_values(init.get_arguments())
-        if init.kind == K.CALL_EXPR and init.spelling in ("make", "push"):
+        if init.kind == K.CALL_EXPR and init.spelling in ("make", "push") and not own_method(init):
             mref = strip(kids(init)[0])
             obj = strip(kids(mref)[0]) if kids(mref) else None
             if obj is None or obj.kind == K.CXX_THIS_EXPR:
                 if self.this is None: raise NotCertifiable("allocation form")
                 return "this." + mref.spelling, self.arg_values(init.get_arguments())
             return self.name(obj), self.arg_values(init.get_arguments())
+        if (sc := self.slot_call(init)) is not None: raise NotCertifiable(f"{SLOT_FORMS} (`{sc[1]}` here)")     # V68
         raise NotCertifiable("allocation form")
 
     def args(self, params, args):
@@ -1616,9 +1632,78 @@ class Parser:
         if map_kv(plain_ty(ctype(obj.type)).rstrip("&")) is None: return None
         return self.name(obj), c.spelling, list(c.get_arguments()), map_kv(plain_ty(ctype(obj.type)).rstrip("&"))
 
+    def slot_call(self, c):
+        """V68: `s.f(args)` on a SlotArray s (a variable, a parameter or a field): (s, f, args), else None."""
+        if c is None: return None
+        c = deep(c)
+        if c.kind != K.CALL_EXPR or not kids(c): return None
+        mref = strip(kids(c)[0])
+        if mref.kind != K.MEMBER_REF_EXPR or not kids(mref): return None
+        obj = strip(kids(mref)[0])
+        if obj.kind not in (K.DECL_REF_EXPR, K.MEMBER_REF_EXPR) or slots_t(plain_ty(ctype(obj.type))) is None: return None
+        meth = c.spelling or mref.spelling
+        if not meth:                                      # a template's pattern: `s.f(...)`, not looked up yet
+            end = obj.extent.end.offset
+            tk = [x.spelling for x in mref.get_tokens() if x.extent.start.offset >= end]
+            meth = tk[-1] if tk else ""
+        return self.name(obj), meth, list(c.get_arguments())
+
+    def slot_read(self, c):
+        """V68: a SlotArray read inside an expression, else None."""
+        fld = None
+        c = strip(c)
+        if c.kind == K.MEMBER_REF_EXPR and kids(c) and member_op(c) == ".":
+            fld = c.spelling or ts(c)[-1]; c = kids(c)[0]
+        elif c.kind != K.CALL_EXPR: return None
+        sc = self.slot_call(c)
+        if sc is None or sc[1] == "size" or (fld is not None and sc[1] != "get"): return None
+        o, f, a = sc
+        s = self.site; self.site += 1
+        if fld is not None and len(a) == 1: return f"(xcall {s} $getf (var {o}) {self.expr(a[0])} (var {fld}))"
+        if f in ("has", "get", "mark") and len(a) == 1: return f"(xcall {s} ${f} (var {o}) {self.expr(a[0])})"
+        if f == "count" and not a: return f"(xcall {s} $count (var {o}))"
+        raise NotCertifiable(f"{SLOT_FORMS} (`{f}` here)")
+
+    def slot_item(self, cc):
+        """V68: a statement `s.f(args);` on a SlotArray, else None."""
+        sc = self.slot_call(cc)
+        if sc is None: return None
+        o, f, a = sc
+        s = self.site; self.site += 1
+        ix = lambda: self.expr(a[0])
+        if f == "truncate" and len(a) == 1: return f"(slotop {s} trunc {o} {self.expr(a[0])})"
+        if f == "clear" and not a: return f"(slotop {s} clear {o})"
+        if f == "erase" and len(a) == 1: return f"(slotop {s} erase {o} {ix()})"
+        if f == "set_mark" and len(a) == 2: return f"(slotop {s} mark {o} {ix()} {self.expr(a[1])})"
+        if f == "emplace" and len(a) == 1: return f"(slotop {s} emplace {o} {ix()})"
+        if f == "emplace" and len(a) == 2:
+            return f"(slotop {s} emplace {o} {ix()} {' '.join(self.arg_values(a[1:]))})"
+        if f == "emplace": raise NotCertifiable("a SlotArray's emplace takes the index and one value: `s.emplace(i, T{...});`")
+        if f == "resize": raise NotCertifiable("a resize can fail, so its result is checked: `if (!s.resize(n)) return ...;`")
+        raise NotCertifiable(f"{SLOT_FORMS} (`{f}` here)")
+
+    def slot_compound(self, lhs):
+        if (st := self.slot_target(lhs)) is not None:
+            g = f"{st[0]}.get(i)" + (f".{st[2]}" if st[2] else "")
+            raise NotCertifiable(f"a SlotArray's item is changed as `{g} = {g} + 1;` (not with ++, -- or op=)")
+
+    def slot_target(self, lhs):
+        """V68: (s, index, field or None) for `s.get(i)` or `s.get(i).f` written to, else None."""
+        lhs = strip(lhs); fld = None
+        if lhs.kind == K.MEMBER_REF_EXPR and kids(lhs) and member_op(lhs) == ".":
+            fld = lhs.spelling or ts(lhs)[-1]; lhs = strip(kids(lhs)[0])
+        if lhs.kind != K.CALL_EXPR: return None
+        sc = self.slot_call(lhs)
+        if sc is None or sc[1] != "get" or len(sc[2]) != 1: return None
+        return sc[0], self.expr(sc[2][0]), fld
+
     def lvalue(self, lhs_s):
         """(read, write) for an assignment target: its current value, and a function
         from a new value to the item."""
+        if (st := self.slot_target(lhs_s)) is not None:                      # V68: s.get(i) = v;  s.get(i).f = v;
+            o, i, f = st; n = self.site; self.site += 3
+            rd = f"(xcall {n + 1} $get (var {o}) {i})" if f is None else f"(xcall {n + 1} $getf (var {o}) {i} (var {f}))"
+            return rd, lambda v: f"(slotop {n} {'set' if f is None else f'(setf {f})'} {o} {i} {v})"
         if lhs_s.kind == K.UNARY_OPERATOR and ts(lhs_s)[0] == "*":
             p = self.name(kids(lhs_s)[0])
             return f"(deref {p})", lambda v: f"(store {p} {v})"
@@ -1700,6 +1785,10 @@ class Parser:
                 raise NotCertifiable(f"a HashMap is used through `if (!m.put(k, v)) return ...;`, `V x = m.get_or(k, d);`, "
                                      f"`bool x = m.contains(k);`, `m.remove(k);`, `m.size()` and `m.clear();` "
                                      f"(not {meth}: an index or a visit order is outside the subset)")
+            if slots_t(ty) is not None:                                                                   # V68
+                if ty.endswith("&"): raise NotCertifiable("a reference to a SlotArray: use the SlotArray itself")
+                self.names.add(n)
+                return [f"(slots {elem(slots_t(ty))} {n})"], 0
             if map_kv(ty) is not None:                                                                    # V65
                 kv = map_kv(ty); self.names.add(n)
                 return [f"(map {kv[0]} {kv[1]} {n})"], 0
@@ -1743,6 +1832,9 @@ class Parser:
             elif ty in (SV + "&", "const" + SV + "&"):
                 raise NotCertifiable("a std::string_view is held by value, not by reference")
             elif ty.endswith("&") and init:                                                                   # V21
+                if (sc := self.slot_call(init[-1])) is not None:                                      # V68
+                    raise NotCertifiable(f"a reference to a SlotArray's item: read it (`T x = {sc[0]}.get(i);`) or write it "
+                                         f"(`{sc[0]}.get(i) = v;`, `{sc[0]}.get(i).f = v;`) through get")
                 base = ty[:-1]; cst = base.startswith("const")
                 if cst: base = base[5:]
                 if base in SCAL: t = SCAL[base]
@@ -1873,8 +1965,12 @@ class Parser:
                         and ts(strip(kids(cond)[1])) == ["0"] and i + 1 < len(stmts):
                     d = self.div_next(stmts[i + 1], self.name(kids(cond)[0]))
                     if d is not None: return [d], 1
-                if inner is not None and inner.kind == K.CALL_EXPR and inner.spelling == "push":
+                if inner is not None and inner.kind == K.CALL_EXPR and inner.spelling == "push" and not own_method(inner):
                     o, vs = self.alloc(inner); return [f"(push {o} {' '.join(vs)})"], 0
+                sc = self.slot_call(inner) if inner is not None else None                      # V68
+                if sc is not None and sc[1] == "resize" and len(sc[2]) == 1:
+                    s_ = self.site; self.site += 1
+                    return [f"(slotop {s_} resize {sc[0]} {self.expr(sc[2][0])})"], 0
                 mc = self.map_call(inner) if inner is not None else None                       # V65
                 if mc is not None and mc[1] == "put" and len(mc[2]) == 2:
                     s_ = self.site; self.site += 1
@@ -1983,10 +2079,12 @@ class Parser:
             op = self.binop(cc)[:-1]
             if op not in OPS: raise NotCertifiable(f"operator {op}=")
             lhs, rhs = kids(cc)
+            self.slot_compound(strip(lhs))
             read, write = self.lvalue(strip(lhs))
             return [write(f"({OPS[op]} {read} {self.expr(rhs)})")], 0
         if cc.kind == K.UNARY_OPERATOR and ("++" in ts(cc)[:1] + ts(cc)[-1:] or "--" in ts(cc)[:1] + ts(cc)[-1:]):
             op = "add" if "++" in ts(cc)[:1] + ts(cc)[-1:] else "sub"
+            self.slot_compound(strip(kids(cc)[0]))
             read, write = self.lvalue(strip(kids(cc)[0]))
             return [write(f"({op} {read} (num 1))")], 0
         if cc.kind == K.CALL_EXPR and cc.spelling == "operator=":            # p->link = q;
@@ -2010,7 +2108,7 @@ class Parser:
                 and strip(kids(strip(kids(cc)[0]))[0]).kind == K.DECL_REF_EXPR \
                 and strip(kids(strip(kids(cc)[0]))[0]).spelling in self.recbufs:          # V15: RecordBuf
             return [self.recbuf_call(cc)], 0
-        if cc.kind == K.CALL_EXPR and cc.spelling in ("free", "free_index"):        # V15: SlotPool
+        if cc.kind == K.CALL_EXPR and cc.spelling in ("free", "free_index") and not own_method(cc):        # V15: SlotPool
             mref = strip(kids(cc)[0])
             if not kids(mref) or self.name(kids(mref)[0]) not in self.pools: raise NotCertifiable("free form")
             o = self.name(kids(mref)[0]); a = list(cc.get_arguments())
@@ -2025,6 +2123,8 @@ class Parser:
             obj = self.name(kids(strip(kids(cc)[0]))[0]); a = list(cc.get_arguments())
             if len(a) != 2: raise NotCertifiable("Array set form")
             return [f"(write {obj} {self.expr(a[0])} {self.expr(a[1])})"], 0
+        si = self.slot_item(cc)                                                   # V68
+        if si is not None: return [si], 0
         mc = self.map_call(cc)                                                    # V65
         if mc is not None and mc[1] == "remove" and len(mc[2]) == 1:
             s_ = self.site; self.site += 1
@@ -2033,7 +2133,7 @@ class Parser:
             raise NotCertifiable(f"a HashMap is used through `if (!m.put(k, v)) return ...;`, `V x = m.get_or(k, d);`, "
                                  f"`bool x = m.contains(k);`, `m.remove(k);`, `m.size()` and `m.clear();` "
                                  f"(a put is checked: it can fail; {mc[1]} here)")
-        if cc.kind == K.CALL_EXPR and cc.spelling in ("truncate", "clear"):
+        if cc.kind == K.CALL_EXPR and cc.spelling in ("truncate", "clear") and not own_method(cc):
             mref = strip(kids(cc)[0])
             if not kids(mref): raise NotCertifiable("truncate/clear form")
             obj = self.name(kids(mref)[0])
@@ -2059,7 +2159,7 @@ class Parser:
         if TPARAMS and cc.kind == K.CALL_EXPR and cc.referenced is None:
             raise NotCertifiable("a template's body calls something that depends on its type parameters "
                                  "(a member of a T-typed value, or an overloaded function): outside the subset")
-        if cc.kind == K.CALL_EXPR and cc.spelling in ("push", "make"):
+        if cc.kind == K.CALL_EXPR and cc.spelling in ("push", "make") and not own_method(cc):
             raise NotCertifiable(f"`{t[:60]}`: an allocation can fail, so its result is checked: "
                                  "`if (!b.push(...)) return;` or `T* p = make...; if (!p) return;`")
         raise NotCertifiable(f"statement {cc.kind.name}: {t[:60]}")
@@ -2169,6 +2269,7 @@ def param_sexp(p) -> str:
     if t == SV: return f"(view {n})"                                         # V43
     if t in (SV + "&", "const" + SV + "&"): raise NotCertifiable("a std::string_view is passed by value, not by reference")
     if t.startswith("topstack::GrowBuf<") and t.endswith(">&"): return f"(buf {elem(t[18:-2])} {n})"
+    if t.endswith("&") and slots_t(t) is not None: return f"(slots {elem(slots_t(t))} {n})"      # V68
     if t.startswith("topstack::HashMap<") and t.endswith(">&"):              # V65: a HashMap by reference
         kv = map_kv(t[:-1])
         if kv: return f"(map {kv[0]} {kv[1]} {n})"
@@ -2373,6 +2474,7 @@ def body_sexp(fn, kind, ctx, this=None, fields=()):
         if not stmts or stmts[-1].kind != K.RETURN_STMT or not kids(stmts[-1]):
             raise NotCertifiable("a value function ends with `return e;`")
         ret = kids(stmts[-1])[0]
+        stmt_line = stmts[-1].location.line
         stmts = stmts[:-1]
     items = p.block(stmts, top=True)
     r = ""
@@ -2385,7 +2487,7 @@ def body_sexp(fn, kind, ctx, this=None, fields=()):
         elif kind.startswith("(obj"):
             r = f" (ret (name {p.name(obj_src(ret))}))"
         else:
-            r = f" (ret (exp {p.expr(ret)}))"
+            r = f" (ret (@ {stmt_line} (exp {p.expr(ret)})))"      # V67: the line, for explanations
     return f"({' '.join(items)})" + r
 
 def esc_scan(c) -> None:
@@ -2565,6 +2667,8 @@ def global_sexp(g, written: bool) -> str:
         else 3 if toks[:1] == ["const"] else None
     if spell is None: raise NotCertifiable(f"global {g.spelling}: static, static const, const or constexpr")
     t = plain_ty(ctype(g.type))
+    if slots_t(t) is not None:                                                # V68
+        raise NotCertifiable(f"global {g.spelling}: a SlotArray is a local, a parameter or a field: make it a field of a struct S and declare `static S {g.spelling};`")
     # V23: static topstack::GrowBuf<T> g;  and  static S g;  (default-constructed, no initializer)
     m = re.fullmatch(r"topstack::GrowBuf<(.+)>", t)
     if m or (re.fullmatch(r"[A-Za-z_]\w*", t) and t not in SCAL):
@@ -2672,6 +2776,7 @@ def struct_sexp(sd, ctx) -> str:
                         raise NotCertifiable("a link field has no initializer, or {this}")
                     slf = " self"
                 fields.append(f"(link {w} {o} {elem(tt)} {f.spelling}{slf})")
+            elif slots_t(t) is not None: fields.append(f"(slots {elem(slots_t(t))} {f.spelling})")      # V68
             elif t.startswith("topstack::GrowBuf<"): fields.append(f"(buf {elem(t[18:-1])} {f.spelling})")
             elif t.startswith("topstack::Text<"):                                   # V15: a record kind's text
                 if init: raise NotCertifiable("a Text field has no initializer")
@@ -2878,6 +2983,20 @@ def mirror_claims(mirror: str) -> dict:
         del c["calls"], c["loops"], c["whiles"]
     return out
 
+def slot_checks(tu, path) -> list:
+    """V68 (untrusted, a report): the lines where a SlotArray operation can end the program with
+    a rule_violation (a slot that is empty, full or out of range). The proof covers memory
+    safety; it does not show that these never happen."""
+    out = set()
+    for c in tu.cursor.walk_preorder():
+        if c.kind != K.CALL_EXPR or c.location.file is None or c.location.file.name != str(path) or not kids(c): continue
+        m = strip(kids(c)[0])
+        if m.kind != K.MEMBER_REF_EXPR or not kids(m): continue
+        if slots_t(ctype(strip(kids(m)[0]).type).replace("const", "")) is None \
+                and not re.fullmatch(r"SlotArray<.*>&?", ctype(strip(kids(m)[0]).type)): continue
+        if (c.spelling or ts(m)[-1]) in ("get", "emplace", "erase", "mark", "set_mark"): out.add(c.extent.end.line)
+    return sorted(out)
+
 def claim_name(n: str) -> str:
     """A mirror function's name in C++ terms (untrusted, for the report): S__m is S::m,
     f@k is f (overload k), and g<A> (V48: g@k<A>) a template's instance."""
@@ -2890,6 +3009,161 @@ def goose_name(x: str) -> str:
     """A mirror name back in C++ terms: v_a__b is a.b (v_d__x an internal $x)."""
     x = re.sub(r"^v_", "", x)
     return x.replace("d__", "$").replace("__", ".")
+
+BOUNDS_TIMEOUT = 60                  # seconds
+BOUNDS_MEMORY = 1536 << 20           # bytes
+
+def _bounds_limits():
+    import resource
+    resource.setrlimit(resource.RLIMIT_AS, (BOUNDS_MEMORY, BOUNDS_MEMORY))
+
+def tscert_lines(mode: str, src: Path) -> list:
+    try:
+        p = subprocess.run([str(TSCERT), mode, str(src)], capture_output=True, text=True, timeout=BOUNDS_TIMEOUT,
+                           preexec_fn=_bounds_limits)
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout or b""
+        return (out.decode() if isinstance(out, bytes) else out).splitlines()
+    return p.stdout.splitlines() if p.returncode == 0 else []
+
+def bounds_proof(src: Path) -> dict:
+    """V67: {root: proved} by the checks proved in DirectSafety.v and Bounds.v (extracted from
+    Coq). Out of time or memory proves nothing."""
+    return {l.split("\t")[1]: l.split("\t")[2] == "1" for l in tscert_lines("direct", src)
+            if re.fullmatch(r"DIRECT\t[^\t]*\t[01]", l)}
+
+def pointer_reports(lines, path: Path, tu) -> list:
+    """V68 (untrusted, advisory): the lines the pointer check (Arena.v) cannot follow, each with
+    the pointers followed there."""
+    at, opens, owner = {}, {}, {}
+    for c in tu.cursor.walk_preorder():
+        if c.location.file is None or c.location.file.name != str(path): continue
+        if c.kind in (K.FUNCTION_DECL, K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR, K.FUNCTION_TEMPLATE) and c.is_definition():
+            for i in range(c.extent.start.line, c.extent.end.line + 1): owner[i] = c.spelling
+        for ln in {c.extent.start.line, c.location.line}:
+            if c.kind == K.MEMBER_REF_EXPR and kids(c) and member_op(c) == "->": at.setdefault(ln, []).append(" ".join(ts(kids(c)[0])).replace(" ", ""))
+            elif c.kind == K.UNARY_OPERATOR and ts(c)[:1] == ["*"]: at.setdefault(ln, []).append(" ".join(ts(kids(c)[0])).replace(" ", ""))
+            elif c.kind == K.CALL_EXPR and c.spelling == "free" and len(kids(c)) == 2: at.setdefault(ln, []).append(" ".join(ts(kids(c)[1])).replace(" ", ""))
+            elif c.kind == K.VAR_DECL and ctype(c.type).startswith("topstack::") or c.kind == K.VAR_DECL and is_sname(ctype(c.type)):
+                opens[ln] = c.spelling
+    out = []
+    for ln in lines:
+        ps = list(dict.fromkeys(at.get(ln, [])))
+        if ln in opens and not ps:
+            msg = (f"`{opens[ln]}` ends before the function does, so pointers to what it holds could outlive it: "
+                   "declare it in the function's outermost block")
+            test = ""
+        elif ps:
+            q = " or ".join(f"`{x}`" for x in ps)
+            text = path.read_text(errors="replace").split("\n")
+            top = min((i for i in owner if owner[i] == owner.get(ln)), default=ln)
+            if any(re.search(rf"(if|while) ?\([^()]*(?<![\w.>]){re.escape(ps[-1])}(?![\w.(-])", x) for x in text[top - 1:ln - 1]):   # tested already
+                out.append({"line": ln, "function": owner.get(ln, path.name), "kind": "pointer", "expr": ps[-1], "test": "",
+                            "detail": f"cannot follow the pointers from here on ({q}): a pointer followed here, or earlier in the "
+                                      "same loop, may be null. Test each pointer against nullptr right before it is followed"})
+                continue
+            test = f"{ps[-1]} != nullptr"
+            simple = re.fullmatch(r"[A-Za-z_]\w*", ps[-1])
+            if len(ps) > 1: msg = f"cannot show that every pointer followed here is not null ({', '.join(f'`{x}`' for x in ps)}); test it first, as in `if ({test})`"
+            else: msg = (f"cannot show that {q} is not null here, or that what it points to still exists; test it first: `if ({test})`" if simple else
+                   f"cannot show that {q} is not null here: read it into a pointer variable and test that")
+        else: msg, test = "cannot follow the pointers used here", ""
+        out.append({"line": ln, "function": owner.get(ln, path.name), "kind": "pointer", "expr": ps[-1] if ps else "", "test": test, "detail": msg})
+    return out
+
+def open_accesses(src: Path, path: Path, tu, direct_only=True) -> list:
+    """V67 (untrusted, advisory): every index and division the bounds prover could not show,
+    with its source line and a test that would settle it."""
+    found, hints, ptrs = {}, [], []
+    for l in tscert_lines("fails", src):
+        f = l.split("\t")
+        if len(f) == 3 and f[0] == "PTR": ptrs.append(int(f[2]))
+        if len(f) == 7 and f[0] == "HINT": hints.append(f[1:])
+        if len(f) == 5 and f[0] == "OPEN": found.setdefault((int(f[2]), f[4]), set()).add(int(f[3]))
+    if ptrs and direct_only:                                                          # V68
+        r = pointer_reports(ptrs, path, tu)
+        if any(x["expr"] for x in r) or not found or any(k & {3, 5, 6} for k in found.values()): return r
+    if not found: return []
+    if any(k & {3, 5, 6} for k in found.values()):
+        return []                          # pointers or recursion it does not follow: Goose's message is the one to read
+    text = path.read_bytes()
+    def src_of(c): return " ".join(text[c.extent.start.offset:c.extent.end.offset].decode(errors="replace").split())
+    subs, divs, owner, counts = {}, {}, {}, {}
+    for c in tu.cursor.walk_preorder():
+        if c.location.file is None or c.location.file.name != str(path): continue
+        if c.kind in (K.FUNCTION_DECL, K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR, K.FUNCTION_TEMPLATE) and c.is_definition():
+            for i in range(c.extent.start.line, c.extent.end.line + 1): owner[i] = c.spelling
+        ks = kids(c)
+        if c.kind == K.CALL_EXPR and c.spelling == "operator[]" and len(ks) >= 2:
+            subs.setdefault(c.location.line, []).append((src_of(ks[0]), src_of(ks[-1])))
+            subs.setdefault(c.extent.start.line, []).append((src_of(ks[0]), src_of(ks[-1])))
+        elif c.kind == K.ARRAY_SUBSCRIPT_EXPR and len(ks) == 2:
+            t = next((x for x in (ks[0].type.get_canonical(), strip(ks[0]).type.get_canonical())
+                      if x.kind == cl.TypeKind.CONSTANTARRAY), None)
+            n = t.element_count if t is not None else 0
+            subs.setdefault(c.extent.start.line, []).append((src_of(ks[0]), src_of(ks[1])))
+            if n > 0: counts[src_of(ks[0])] = n
+        elif c.kind in (K.BINARY_OPERATOR, K.COMPOUND_ASSIGNMENT_OPERATOR) and len(ks) == 2:
+            gap = text[ks[0].extent.end.offset:ks[1].extent.start.offset].decode(errors="replace").strip()
+            if gap.strip("() ") in ("/", "%", "/=", "%="): divs.setdefault(c.extent.start.line, []).append(src_of(ks[1]))
+    # the prover names a buffer as the root calls it; the function being read may call it otherwise
+    def settle(x):
+        """An expression that reads an element (or picks one of two values) is another value each
+        time it is read, as far as the prover knows: it has to be put in a variable first."""
+        if not re.search(r"[\[?/%]|[A-Za-z_]\w*\s*\((?!\))", re.sub(r"static_cast<[^<>]*>\(|\.size\(\)", "", x)): return x, ""
+        return "k", f"put it in a variable first, `int k = {x};`, and use k: "
+    out = []
+    for line in sorted({l for l, _ in found}):
+        here = {o: k for (l, o), k in found.items() if l == line}
+        seen = list(dict.fromkeys(subs.get(line, [])))
+        for o, kinds in sorted(here.items()):
+            if 2 in kinds:
+                d = list(dict.fromkeys(x for x in divs.get(line, []) if not re.fullmatch(r"[0-9]+", x)))
+                for x in d or ["the divisor"]:
+                    v, how = settle(x)
+                    out.append({"line": line, "function": owner.get(line, path.name), "kind": "division", "expr": x,
+                                "test": f"{v} > 0" if d else "",
+                                "detail": f"cannot show that `{x}` is not 0 or -1 here" + (f"; {how or 'test it first: '}`if ({v} > 0)`" if d else "")})
+            if 4 in kinds:
+                out.append({"line": line, "function": owner.get(line, path.name), "kind": "shift", "expr": "", "test": "",
+                            "detail": "cannot show that the shift amount is in range here"})
+        idx = {o: k & {0, 1} for o, k in here.items() if k & {0, 1}}
+        if not idx: continue
+        short = lambda o: re.sub(r"^.*/", "", o)
+        amb = [(b, i) for b, i in seen if b not in {short(o) for o in idx}]
+        if len(amb) > len([o for o in idx if short(o) not in {x for x, _ in seen}]) > 0:
+            # which of them it is, the names do not tell
+            where = " or in ".join(f"`{b}[{i}]`" for b, i in amb)
+            out.append({"line": line, "function": owner.get(line, path.name), "kind": "index", "expr": "", "test": "",
+                        "detail": f"cannot show that the index in {where} is in range here"})
+            seen = [x for x in seen if x not in amb]
+            if not seen: continue
+        for b, i in seen or [("", "")]:
+            named = [o for o in idx if short(o) == b]
+            kinds = set().union(*(idx[o] for o in named)) if named else set().union(*idx.values())
+            if named == [] and any(short(o) in {x for x, _ in seen} for o in idx) and len(idx) == 1: continue
+            if not b:
+                out.append({"line": line, "function": owner.get(line, path.name), "kind": "index", "expr": "", "test": "",
+                            "detail": "cannot show that an index on this line is in range"})
+                continue
+            if re.fullmatch(r"[0-9]+", i): kinds = {1}
+            size = str(counts[b]) if b in counts else f"{b}.size()"
+            what = f"is below `{size}`" if kinds == {1} else "is not negative" if kinds == {0} else f"is between 0 and {int(size) - 1}" if b in counts else f"is between 0 and `{size}` - 1"
+            v, how = settle(i)
+            test = f"{i} < {size}" if re.fullmatch(r"[0-9]+", i) else f"{v} >= 0 && {v} < {size}"
+            out.append({"line": line, "function": owner.get(line, path.name), "kind": "index", "expr": f"{b}[{i}]", "test": test,
+                        "detail": f"cannot show that `{i}` {what} here; {how or 'test it first: '}`if ({test})`"})
+    lines = {c.spelling: c.location.line for c in tu.cursor.get_children() if c.kind == K.FUNCTION_DECL and c.is_definition()}
+    for root, lo, hi, before, after, names in hints:
+        if after != "0" and int(before) - int(after) < 3: continue
+        vs = [re.sub(r"^.*/", "", n) for n in names.split()]
+        if any("$" in v for v in vs): continue                 # a name of the desugaring's own
+        test = " || ".join(f"{v} < {lo} || {v} > {hi}" for v in vs)
+        got = "settles every line above" if after == "0" else f"settles most of the lines above ({before} open accesses become {after})"
+        out.append({"line": lines.get(unmangle(root), 0), "function": unmangle(root), "kind": "input", "expr": ", ".join(vs), "test": test,
+                    "detail": f"{', '.join(f'`{v}`' for v in vs)} can be any value here: one test where it comes in, "
+                              f"`if ({test}) return;`, {got} (use the limits your program needs)"})
+    return out
 
 def goose_where(g, mirror: str, path: Path, entries) -> tuple:
     """(function, source line, message) for a Goose rejection (untrusted, advisory): the
@@ -3379,7 +3653,7 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
             p = subprocess.run([str(TSCERT), "emit", str(src), str(wd)], capture_output=True, text=True)
             lines = p.stdout.splitlines()
             decision = lines[0] if lines else None
-            if p.returncode != 0 or decision not in ("CHECK_OK", "CHECK_FAIL"):
+            if p.returncode != 0 or decision not in ("CHECK_OK", "CHECK_DIRECT", "CHECK_FAIL"):
                 detail = p.stderr[-500:] if p.returncode else "native checker did not return a decision"
                 rep["roots"].append({"function": path.name, "line": 0, "status": "TOOL_ERROR", "detail": detail})
             elif decision == "CHECK_FAIL":
@@ -3527,16 +3801,33 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
                 # assumption. Goose always runs; a Goose rejection is overridden only when every
                 # root has the second proof.
                 direct = {l.split("\t")[1]: l.split("\t")[2] == "1" for l in lines if l.startswith("DIRECT\t")}
+                # TRUSTED (V67): CHECK_DIRECT: the file divides by something the static rule does not
+                # cover, so a Goose proof does not count: every root needs the direct one.
+                only_direct = decision == "CHECK_DIRECT"
                 g = subprocess.run([goose, "check", str(wd / "mirror.goose"), "--color", "never"],
                                    capture_output=True, text=True, timeout=120)
-                rep["proof"] = {unmangle(r): ("goose+direct" if d and g.returncode == 0 else "direct" if d else "goose")
+                goose_ok = g.returncode == 0 and not only_direct
+                rep["proof"] = {unmangle(r): ("goose+direct" if d and goose_ok else "direct" if d else "goose")
                                 for r, d in direct.items()}
-                if g.returncode == 0 or (direct and all(direct.values())):
+                if not goose_ok and direct and not all(direct.values()):
+                    # V67: the bounds prover (Bounds.v), only when Goose says no: it is slower than
+                    # the check above, and a Goose proof is enough.
+                    direct.update(bounds_proof(src))
+                    rep["proof"] = {unmangle(r): "direct" if d else "goose" for r, d in direct.items()}
+                if goose_ok or (direct and all(direct.values())):
                     rep["claims"] = mirror_claims(rep["mirror"])     # V29: untrusted report
-                if g.returncode != 0 and not (direct and all(direct.values())):
+                    rep["slot_checks"] = slot_checks(tu, path)
+                if not goose_ok and not (direct and all(direct.values())):
                     rep["proof"] = {}
+                    opened = open_accesses(src, path, tu, only_direct)
                     fn_name, line, detail = goose_where(g, rep["mirror"], path, entries)
-                    rep["roots"].append({"function": unmangle(fn_name) or path.name, "line": line, "status": "GOOSE_REJECT", "detail": unmangle(detail)})
+                    if g.returncode == 0 or only_direct:                              # V68: Goose was not asked about it
+                        if not opened: detail = "the direct proof could not follow this file (its pointers, indexes or divisions)"
+                    if not opened or (not only_direct and g.returncode != 0 and not re.search(r"index may be out of range|divi|bounds", detail)):
+                        rep["roots"].append({"function": unmangle(fn_name) or path.name, "line": line, "status": "GOOSE_REJECT", "detail": unmangle(detail)})
+                    rep["open"] = opened
+                    for o in opened:
+                        rep["roots"].append({"function": o["function"], "line": o["line"], "status": "NOT_PROVED", "detail": o["detail"]})
     # TRUSTED: ordinary code stays out of the way. Roots are what the checked S-expression
     # marks `root`.
     extents = [(c.extent.start.offset, c.extent.end.offset) for c in list(cert) + cert_structs]
@@ -3549,9 +3840,12 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
     extents += [(c.extent.start.offset, c.extent.end.offset) for c in declarations
                 if c.kind == K.FUNCTION_DECL and not c.is_definition() and in_file(c, path)
                 and (c.get_usr() in cert_usrs or c.mangled_name in imports)]       # V46: or an import
-    rep["problems"] += glue_rules(path, tu, include, extents, helpers, objects,
-                                  {p for p, k in headers.items() if k == "project"},
-                                  )
+    glue = glue_rules(path, tu, include, extents, helpers, objects,
+                      {p for p, k in headers.items() if k == "project"})
+    if any(r["status"] != "CERTIFIED" for r in rep["roots"]):
+        # a refused function counts as ordinary code: that it calls certified ones is not the news
+        glue = [x for x in glue if "ordinary code calls or references the certified helper" not in x]
+    rep["problems"] += glue
     rep["glue"] = [f.spelling for f in fns if f not in cert]
     for r in rep["roots"]:
         if r["status"] != "CERTIFIED":
@@ -3689,6 +3983,9 @@ def main():
                       + (f", {c['aborts']} rule check(s)" if c["aborts"] else "")
                       + (", recursive" if c["recursive"] else "")
                       + (", always finishes (counted loops only)" if c["bounded"] else ""))
+            if (sl := r.get("slot_checks")):
+                print(f"  SlotArray: a slot that is empty, full or out of range ends the program at line{'s' if len(sl) > 1 else ''} "
+                      + ", ".join(map(str, sl)) + " (get, emplace, erase, mark, set_mark)")
         for x in r["roots"]:
             print(f"  {x['function']} line {x['line']}: {x['status']}" + (f" - {x['detail']}" if x.get("detail") else ""))
         for x in r["problems"]:

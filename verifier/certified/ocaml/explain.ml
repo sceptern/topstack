@@ -89,7 +89,7 @@ let rec why_expr ss fs g e =
         sp "`%s`: a call on the right of && or || runs only sometimes. Call it first, into a variable, and test the variable" txt
     | XDiv (_, a, d) ->
         (match lit_val d with
-         | None -> sp "`%s`: division by a variable is written `if (%s <= 0) return;` and then `x = %s;` on its own line, or divide inside `if (%s > 0) { ... }`" txt (pc d) txt (pc d)
+         | None -> bin a d "division"      (* V67: the bounds prover decides *)
          | Some z when Zbig.equal z Zbig.zero || Zbig.equal z Zbig.minus_one -> sp "`%s`: division by 0 or -1 is not allowed" txt
          | Some _ -> bin a d "division")
     | XDeref p | XArrow (p, _) ->
@@ -583,7 +583,7 @@ let explain_fn ss fs this h =
   (match h.fn_kind with
    | FRoot -> (match List.find_opt (function PVal ((TyInt | TyU32 | TyI64 | TyU64 | TyBool | TyI8 | TyU8 | TyI16 | TyU16), _) -> false | _ -> true) h.fn_params with
        | Some p -> err 0 (sp "`%s` is a root (called by ordinary code): its parameters must be int, unsigned, long long, unsigned long long or bool values; `%s` is not" where
-                           (match p with PVal (_, x) | PRef (_, x) | PPtr (_, x) | PBuf (_, x) | PStruct (_, x) | PObjV (_, x) | PFn (_, _, x) | PPool (_, x) -> x | PView x -> x | PMap (_, _, x) -> x))
+                           (match p with PVal (_, x) | PRef (_, x) | PPtr (_, x) | PBuf (_, x) | PStruct (_, x) | PObjV (_, x) | PFn (_, _, x) | PPool (_, x) -> x | PView x -> x | PMap (_, _, x) | PSlots (_, x) -> x))
        | None -> ())
    | FObj s when not (vplain (sfuel ss) ss s) ->
        err 0 (sp "`%s` returns a %s by value, so %s must copy memberwise: only scalar fields and such structs, and no destructor" where s s)
@@ -670,12 +670,12 @@ let explain_fn ss fs this h =
      | None -> ())
   end;
   let nofail = fkind_nofail h.fn_kind in
-  try block ss fs nofail (fn_env ss this h) h.fn_body (ret_ok ss fs h)
+  try block ss fs nofail (fn_env ss this h @ (if any_div fs then [("%direct", TLoop)] else [])) h.fn_body (ret_ok ss fs h)
   with Not_found ->
     (match h.fn_kind, h.fn_ret with
      | FVal t, AExp e ->
          let g = ref [] in
-         ignore (chk_k ss fs nofail (fn_env ss this h) h.fn_body (fun g' -> g := g'; true));
+         ignore (chk_k ss fs nofail (fn_env ss this h @ (if any_div fs then [("%direct", TLoop)] else [])) h.fn_body (fun g' -> g := g'; true));
          err 0 (why_conv ss fs !g t e "the return value")
      | FPtrT t, _ -> err 0 (sp "the returned pointer must be a %s or nullptr" (ptr_kind t))
      | _ -> err 0 "the end of the function does not check")
@@ -685,6 +685,7 @@ let field_rule = function
                            (if t = TyF64 then "0.0" else if t = TyF32 then "0.0f" else "0")
                            (if t = TyBool then ", or false" else if t = TyChar then ", or 'a'" else "")
   | FPtr (t, f) -> sp "field `%s`: pointer fields point to scalars or plain structs (%s is not)" f (tn t)
+  | FSlots (t, f) -> sp "field `%s`: SlotArray<%s> needs a scalar, or a struct whose fields are all scalars with literal initial values" f (tn t)
   | FBuf (t, f) -> sp "field `%s`: GrowBuf<%s> needs an element type of TopStack memory" f (tn t)
   | FArr (t, f, n, _) -> sp "field `%s`: a fixed array field is `T %s[N] = {...};` of a scalar type, with 1 to 4096 elements and literal values of its type (%s[%d] is not)" f f (tn t) n
   | FText (_, f) | FArrF (_, _, f) -> sp "field `%s`: Text and Array fields are allowed only in a RecordBuf record kind" f

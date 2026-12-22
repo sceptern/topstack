@@ -56,12 +56,12 @@ while IFS='|' read -r b want; do
     -- "${flags[@]}" > "$out/$b.full.log" 2>&1
   rc=$?
   if grep -qF "$want" "$out/$b.full.log"; then
-    case "$b" in a1*|a2*|a3*|a6*) [ $rc = 0 ] && ok "$b: certified" || bad "$b: rc $rc";;
+    case "$b" in a1*|a2*|a3*|a5*|a6*) [ $rc = 0 ] && ok "$b: certified" || bad "$b: rc $rc";;
                  *) [ $rc = 1 ] && ok "$b: $want" || bad "$b: rc $rc";; esac
   else bad "$b: report lacks '$want'"; sed 's/^/     /' "$out/$b.full.log"; fi
 done < "$here/expected.txt"
 # 5. --auto-certify: array, vector, std:: and list-idiom rewrites make whole programs certify and print the same.
-for b in c1_arrays c2_vectors c3_list_idioms c4_objects_and_queues c5_strings c6_maps; do
+for b in c1_arrays c2_vectors c3_list_idioms c4_objects_and_queues c5_strings c6_maps c7_heap_arrays c8_array_classes c10_map_find c11_struct_arrays c12_tree c13_list_class c14_queue_class; do
   python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
     --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes \
     -- "${flags[@]}" > "$out/$b.auto.log" 2>&1
@@ -71,5 +71,22 @@ for b in c1_arrays c2_vectors c3_list_idioms c4_objects_and_queues c5_strings c6
      [ "$("$out/$b.orig")" = "$("$out/$b.auto")" ]; then ok "$b: certified, prints the same"
   else bad "$b: rc $rc"; sed 's/^/     /' "$out/$b.auto.log"; fi
 done
+# 5b. Rewrites that once changed the output, in a program that is not certified.
+b=c15_same_output
+python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
+  --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes \
+  -- "${flags[@]}" > "$out/$b.auto.log" 2>&1
+if "$cxx" "${flags[@]}" "$here/$b.cpp" -o "$out/$b.orig" && "$cxx" "${flags[@]}" "$out/$b.auto.cpp" -o "$out/$b.auto" &&
+   [ "$("$out/$b.orig")" = "$("$out/$b.auto")" ]; then ok "$b: prints the same"; else bad "$b: prints something else"; fi
+# 6. A program that writes past its array: nothing is added to it, it is not certified, and the
+#    report names the line of the bad write and the test to write there.
+b=c9_out_of_range
+python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
+  --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" -- "${flags[@]}" > "$out/$b.auto.log" 2>&1
+rc=$?
+at=$(grep -n "a\[i\] = i;" "$out/$b.auto.cpp" | cut -d: -f1)
+if [ $rc = 1 ] && grep -q "line $at in topstack_main: not proved: cannot show that .i. is below .a.size().*if (i >= 0 && i < a.size())" "$out/$b.auto.log" &&
+   ! grep -q "check_index\|a.size()" "$out/$b.auto.cpp"; then ok "$b: not certified, line $at reported, no check added"
+else bad "$b: rc $rc"; sed 's/^/     /' "$out/$b.auto.log"; fi
 [ $fail = 0 ] && echo "all passed"
 exit $fail

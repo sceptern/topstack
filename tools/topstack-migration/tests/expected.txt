@@ -3,7 +3,7 @@ a1_counter | verifier: run line 6: CERTIFIED
 a2_loop_structs | verifier: run line 13: CERTIFIED
 a3_helper | verifier: area line 13: CERTIFIED
 a4_recursion | in a recursive function, make the object inside a block
-a5_pass_to_helper | a pointer parameter has to be checked for null before use
+a5_pass_to_helper | verifier: add line 13: CERTIFIED
 a6_leak | verifier: run line 6: CERTIFIED
 b1_use_after_delete | use after free in run: the pointer deleted at line 9, or a copy of it, is used at line 10
 b2_double_delete | double delete in run: the pointer deleted at line 11, or a copy of it, is deleted again at line 12

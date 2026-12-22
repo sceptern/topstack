@@ -16,7 +16,11 @@ return n->v + x;
 
 void run(int k) {
 topstack::Scope hs;
-Node* a = topstack::heap_new<Node>(Node{k, nullptr});
+Node* a = nullptr;
+if (k > 3) {
+Node* b = topstack::heap_new<Node>(Node{k, nullptr});
+a = b;
+}
 int f = first(a);
 f = f + 1;
 }

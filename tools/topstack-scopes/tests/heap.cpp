@@ -6,7 +6,7 @@
 #include <cstdio>
 
 struct Node {
-    int v;
+    int v; Node* next = nullptr;
     explicit Node(int x) : v(x) {}
 };
 static Node* GH;
@@ -142,11 +142,24 @@ long already_h(int n) {                                    // NO: has one
     return a->v;
 }
 
+struct HList {
+    Node* head = nullptr;
+    void push(int i) { Node* a = topstack::heap_new<Node>(i); a->next = head; head = a; }
+    int sum() { int t = 0; for (Node* a = head; a; a = a->next) t += a->v; return t; }
+};
+static void push_ref(HList& l, int i) { l.push(i); }
+long list_h(int n) {                                       // YES: the list and its nodes stay here
+    HList l;
+    for (int i = 0; i < n; i++) { l.push(i); }             // NO: the list keeps each node
+    for (int i = 0; i < n; i++) { push_ref(l, i); }        // NO: the same, through a parameter
+    return l.sum();
+}
+
 int main() {
     long s = 0;
     for (int i = 1; i < 50; i++) {
         s += temp_obj(i) + use_build(i) + use_keep_h(i) + both(i) + loop_h(i) + loop_keep(i);
-        s += del_use(i) + call_esc(i) + already_h(i);
+        s += list_h(i) + del_use(i) + call_esc(i) + already_h(i);
         s += call_esc_scoped(i) + use_esc_ret(i) + call_esc_two(i) + call_esc_loop(i) + call_nested_h(i);
         Node* k = nullptr;
         s += keep_esc(i, &k) + (k ? k->v : 0);

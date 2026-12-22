@@ -1,3 +1,4 @@
+// V68 (n225 before): a recursive insert that stores what it returns into the node.
 #include <cstdio>
 #include <topstack/heap_pool.hpp>
 #include <topstack/stack.hpp>

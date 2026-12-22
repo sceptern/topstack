@@ -35,6 +35,10 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
   `GrowBuf<T>`, and `push_back` becomes a checked `push`. `int a[] = {...}` gets its length
   written out and `sizeof(a)/sizeof(a[0])` becomes that number. `for (int i...; i <
   b.size();)` reads the size into a local first.
+- V68: a pointer field that is tested and then read again is read once, into a pointer
+  (`while (p->next) p = p->next;`, `if (!p->left) {...; return;} p = p->left;`); a method's result
+  used in `s += q.pop();` goes into a local first. With the proof about pointers (verifier/README.md),
+  lists, queues and trees whose methods or recursive functions make their nodes certify as they are.
 - `using namespace std;` is removed and the names it brought in get `std::`.
 - `main(int argc, char** argv)` that ignores its arguments loses them; a value helper called
   once from main, such as a list builder, is copied into the root; a `for` that walks pointers
@@ -96,8 +100,55 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
   number points at an identical statement in another; a line splice inside a comment is
   removed. New tests `c5_strings.cpp` and `c6_maps.cpp`.
 
-Not converted: strings built with `+`, `substr`, `find`, `to_string` or streams, strings
-returned by value, maps that are iterated, maps of strings or structs, and vectors of vectors.
+- (V67) **Arrays and vectors** (`array_rewrites.py`). In two steps, each plain to read: first the
+  file's arrays become `std::vector`, then vectors become `topstack::GrowBuf`.
+  - `new T[n]` (also `T[n]()`, `T[n]{...}`), `malloc`/`calloc` and `std::unique_ptr<T[]>`, with
+    every variable, `T*` or `T a[]` parameter, class field and function result the array flows
+    through. `delete[]` and `free` go, or become `a.clear()` where the array is used again.
+  - `T** m` made row by row, `std::vector<std::vector<T>>` with rows of one length and `T m[R][C]`
+    become one buffer with `m_rows` and `m_cols` beside it; `m[i][j]` is `m[(i) * m_cols + (j)]`,
+    and `j` is checked against `m_cols` too.
+  - `std::array`, file-scope arrays, `std::vector` with a size, a fill value or a list, as a local,
+    parameter, class field or global, with `[]`, `at`, `front`, `back`, `push_back`, `pop_back`,
+    `resize`, `assign`, `clear`, copies, and `std::sort` (also with `std::greater`; now a heap
+    sort), `reverse`, `fill`, `iota`, `accumulate`, `find`, `is_sorted`, `*max_element`,
+    `*min_element` and `memset`.
+  - Vectors and `new[]` arrays of plain structs (number fields only) and of `std::pair`s of numbers
+    (the pair becomes such a struct): whole elements are copied, stored and swapped field by field,
+    a range `for` counts an index, and `std::sort` of pairs sorts by both fields.
+  - A constructor cannot report a failed allocation, so what it fills moves to
+    `bool topstack_init(...)`, called right after each object is declared.
+- (V67) **No checks are added.** The verifier's bounds prover (`Bounds.v`) works out most indexes and
+  divisions by itself. For the rest the program stays uncertified, and the report gives each line and
+  the test that would settle it, for you to write (or the bug to fix):
 
-Every rewrite keeps the program's behaviour, except that a failed `push` or an added null
-check stops where the original would run out of memory or crash. Check the diff before keeping it.
+      not certified: nothing was added to the program for these lines. Each needs a test of yours, or a fix:
+        line 18 in fill: not proved: cannot show that `i` is below `a.size()` here; test it first: `if (i >= 0 && i < a.size())`
+
+  When the cause is a value from outside (a parameter of the outermost function, or `std::cin`), it
+  says so and names one test on it that settles every line at once:
+  `if (n < 1 || n > 1000000) return;`. Pick the limits your program needs.
+- (V67) **More of ordinary C++**: the file's own macros and `#if` parts are expanded; function and
+  class templates over arrays are written out per use; members defined outside their class move
+  in; any `for` the checked code has no form for becomes a `while`; assignments and `++` inside
+  expressions, static locals, `const int&` parameters, narrowing conversions and calls that must
+  stand alone are written out; a function with a result that allocates or prints becomes
+  `bool f(..., R& topstack_ret)`.
+- (V67) A pass whose result does not compile is undone, and named in the report. Parsing is
+  cached and skips the headers' nodes: a file takes about 20 s where it took minutes.
+  `TOPSTACK_MIG_DEBUG=1` prints why a container was left as written.
+- (V67) Fixed: `m.find(k) != m.end()` was converted to its opposite under C++20 (which compiles it
+  as `!(a == b)`); a failed push in a printing method returned `true`; `i != 0` on a number was
+  rewritten as a pointer test; `main(argc, argv)` programs without `new` missed an include;
+  a name brought in by `using namespace std` that is overloaded crashed the tool.
+
+Not converted: arrays of `std::complex` or of structs with methods, constructors or fields that are
+not numbers, and `std::sort` with a comparison of the program's own (other than `std::greater`); vectors whose rows differ in
+length; pointer arithmetic on arrays (`a + k` handed on); `std::list`, `std::set` and iterators kept
+in variables; strings built with `+`, `substr`, `find`, `to_string` or streams, strings returned by
+value; maps that are iterated or hold strings or structs; virtual functions.
+
+Every rewrite keeps the program's behaviour, except that a failed `push` or an added null test
+stops where the original would run out of memory or crash. The tool still adds null tests for
+pointers and, in loops over a container of pointers, a size test; it adds none for arrays and
+divisions. Check the diff before keeping it.

@@ -1,4 +1,4 @@
-// V59: a helper that returns an Escape calls another function, so it is not placed in its caller
+// V68 (n234 before): a helper that returns an Escape and calls another function.
 #include <topstack/heap_pool.hpp>
 #include <topstack/stack.hpp>
 struct Node { int v = 0; Node* left = nullptr; Node* right = nullptr; };

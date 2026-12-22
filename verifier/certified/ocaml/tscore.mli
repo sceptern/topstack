@@ -41,6 +41,8 @@ module Nat :
   val div : int -> int -> int
 
   val modulo : int -> int -> int
+
+  val iter : int -> ('a1 -> 'a1) -> 'a1 -> 'a1
  end
 
 module Pos :
@@ -182,6 +184,8 @@ val rev : 'a1 list -> 'a1 list
 
 val concat : 'a1 list list -> 'a1 list
 
+val list_eq_dec : ('a1 -> 'a1 -> bool) -> 'a1 list -> 'a1 list -> bool
+
 val map : ('a1 -> 'a2) -> 'a1 list -> 'a2 list
 
 val flat_map : ('a1 -> 'a2 list) -> 'a1 list -> 'a2 list
@@ -197,6 +201,8 @@ val forallb : ('a1 -> bool) -> 'a1 list -> bool
 val filter : ('a1 -> bool) -> 'a1 list -> 'a1 list
 
 val find : ('a1 -> bool) -> 'a1 list -> 'a1 option
+
+val partition : ('a1 -> bool) -> 'a1 list -> 'a1 list * 'a1 list
 
 val combine : 'a1 list -> 'a2 list -> ('a1 * 'a2) list
 
@@ -623,10 +629,21 @@ type param =
 | PPool of ety * string
 | PView of string
 | PMap of ety * ety * string
+| PSlots of ety * string
 
 type fpinit =
 | FPName of string
 | FPCond of sx * string * string
+
+type sop =
+| SoResize
+| SoTrunc
+| SoClear
+| SoEmplace
+| SoErase
+| SoMark
+| SoSet
+| SoSetF of string
 
 type item =
 | IScope of string
@@ -712,6 +729,8 @@ type item =
 | IMapGet of int * ety * string * string * sx * sx
 | IMapHas of int * string * string * sx
 | IMapDel of int * string * sx
+| ISlots of ety * string
+| ISlotOp of int * sop * string * sx list
 
 type lw =
 | W32
@@ -728,6 +747,7 @@ type fdecl =
 | FArrF of ety * ety * string
 | FFn of fkind * ety list * string * string
 | FBase of string
+| FSlots of ety * string
 | FArr of ety * string * int * sx list
 
 type fn = { fn_name : string; fn_kind : fkind; fn_params : param list;
@@ -1156,6 +1176,10 @@ val alloc_elem :
   sdecl list -> (string * nk) list -> string list -> ety -> pvar list ->
   string -> sx list -> stmt list
 
+val wide_ty : ety -> bool
+
+val size_cap : sdecl list -> string list -> ety -> string -> stmt list
+
 val pids : sdecl list -> string list -> ety -> string -> pvar list
 
 val fresh_ids : sdecl list -> string list -> ety -> pvar list
@@ -1211,7 +1235,11 @@ val pool_ty : env -> string -> ety option
 
 val is_region : env -> string -> bool
 
+val is_direct : env -> bool
+
 val ptr_tag : env -> string -> ((bool * bool) * ety) option
+
+val is_rg : string -> bool
 
 val is_lit : env -> string -> bool
 
@@ -1272,6 +1300,12 @@ val nptr_ok : bool -> string list -> string list -> item -> bool
 val writes : string -> item -> bool
 
 val has_dot : string -> bool
+
+val any_div_name : string
+
+val any_div : fn list -> bool
+
+val with_any_div : file -> file
 
 val ty : sdecl list -> fn list -> env -> sx -> ety option
 
@@ -1760,6 +1794,81 @@ val take_ready : string list -> sdecl list -> (sdecl * sdecl list) option
 
 val order_structs : int -> sdecl list -> sdecl list
 
+val sl_v : string -> string
+
+val sl_m : string -> string
+
+val sl_c : string -> string
+
+val sl_t : int -> string -> string
+
+val sl_flds : sdecl list -> ety -> ((string * ety) * sx) list option
+
+val sl_leaves : int -> sdecl list -> string -> (string * ety) list
+
+val sl_obj : sdecl list -> string -> string -> (string * ety) list
+
+val sl_decls : sdecl list -> item -> (string * ety) list
+
+val sl_pdecls : sdecl list -> param list -> (string * ety) list
+
+val sl_args : param list -> arg list -> arg list
+
+val sl_callee : sdecl list -> fn list -> callee -> param list
+
+val sl_ctor_ps : sdecl list -> string -> param list
+
+val sl_is : (string * ety) list -> string -> bool
+
+val sl_fld :
+  sdecl list -> (string * ety) list -> string -> string -> (ety * sx) option
+
+val sl_all : sx list -> sx -> sx
+
+val sl_full : string -> sx -> sx
+
+val sl_empty : string -> sx -> sx
+
+val sl_atom : sx -> bool
+
+val sl_ix : bool -> int -> sx -> item list * sx
+
+val sl_sx :
+  sdecl list -> (string * ety) list -> bool -> bool -> sx -> (item list * sx
+  list) * sx
+
+val sl_val : sdecl list -> (string * ety) list -> sx -> item list * sx
+
+val sl_cond :
+  sdecl list -> (string * ety) list -> bool -> sx -> item list * sx
+
+val sl_vals :
+  sdecl list -> (string * ety) list -> sx list -> item list * sx list
+
+val sl_put :
+  string -> sx -> ((string * ety) * sx) list -> sx list -> item list
+
+val sl_add : string -> aop -> item
+
+val sl_op :
+  sdecl list -> (string * ety) list -> int -> sop -> string -> sx list ->
+  item list option
+
+val sl_arg : sdecl list -> (string * ety) list -> arg -> item list * arg
+
+val sl_item :
+  sdecl list -> fn list -> (string * ety) list -> item -> item list option
+
+val sl_fn :
+  sdecl list -> fn list -> gdecl list -> string option -> fn -> fn option
+
+val sl_struct : sdecl list -> fn list -> gdecl list -> sdecl -> sdecl option
+
+val sl_any : sdecl list -> fn list -> bool
+
+val sl_file :
+  gdecl list -> sdecl list -> fn list -> (sdecl list * fn list) option
+
 val desugar_file0 : file -> file option
 
 val hn_any : item -> bool
@@ -1938,6 +2047,40 @@ val hm_uniq : string list -> (ety * ety) list -> sdecl list
 
 val hm_file : file -> file option
 
+val rg_n : string -> ety -> string
+
+val rg_types : item -> ety list
+
+val dedup_ety : ety list -> ety list
+
+val rg_key : callee -> string
+
+val rg_up : string list -> int -> int -> item list -> bool
+
+val hn_other : item -> bool
+
+val rg_bufs : ety list -> string -> item list
+
+val rg_names : ety list -> string -> arg list
+
+val rg_blk :
+  ety list -> string list -> int -> string list -> item list -> item list
+  option
+
+val rg_fn : ety list -> string list -> string -> fn -> fn option
+
+val rg_struct : ety list -> string list -> sdecl -> sdecl option
+
+val rg_file0 : file -> file option
+
+val rg_file : file -> file option
+
+val rq_item : bool -> string list -> item -> item list
+
+val rq_fn : fn list -> fn list option -> fn -> fn
+
+val rq_file : file -> file
+
 val desugar_file : file -> file option
 
 val nodup_nat : int list -> bool
@@ -1953,6 +2096,8 @@ val sites_ok : file -> bool
 val names_closed : file -> fn -> bool
 
 val check_file : file -> bool
+
+val check_file_div : file -> bool
 
 val owner_kind : env -> string -> kind option
 
@@ -2145,6 +2290,487 @@ val uses_rec : file -> bool
 
 val uses_wrap : file -> bool
 
+type atom =
+| AV of int
+| AL of int
+| AT of int
+| AP of atom * atom
+
+val atom_eqb : atom -> atom -> bool
+
+val atom_ltb : atom -> atom -> bool
+
+type terms = (atom * Zbig.t) list
+
+type lexp = Zbig.t * terms
+
+val addt : terms -> terms -> terms
+
+val scalet : Zbig.t -> terms -> terms
+
+val addl : lexp -> lexp -> lexp
+
+val scalel : Zbig.t -> lexp -> lexp
+
+val subl : lexp -> lexp -> lexp
+
+val constl : Zbig.t -> lexp
+
+val atl : atom -> lexp
+
+type con = bool * lexp
+
+type facts = con list
+
+val ge : lexp -> lexp -> con
+
+val lt : lexp -> lexp -> con
+
+val eqc : lexp -> lexp -> con
+
+val gcdz : int -> Zbig.t -> Zbig.t -> Zbig.t
+
+val gcdt : terms -> Zbig.t
+
+val fdiv : Zbig.t -> Zbig.t -> Zbig.t
+
+val sgn : Zbig.t -> Zbig.t
+
+val divt : Zbig.t -> terms -> terms
+
+val tighten : con -> con
+
+val terms_eqb : terms -> terms -> bool
+
+val trivial_con : con -> bool
+
+val ins : con -> facts -> facts
+
+val opp_terms : terms -> terms -> bool
+
+val opp0 : con -> con -> bool
+
+val orient : lexp -> con
+
+val add0 : con -> facts -> facts
+
+val coef : atom -> terms -> Zbig.t
+
+val cc : atom -> con -> Zbig.t
+
+val by_eq : atom -> con -> con -> con
+
+val by_pair : atom -> con -> con -> con
+
+val cap : int
+
+val pick_eq : atom -> facts -> con option
+
+val elim : atom -> facts -> facts
+
+val false_con : con -> bool
+
+val mentions0 : atom -> con -> bool
+
+val cost : atom -> facts -> Zbig.t
+
+val choose : facts -> atom option
+
+val refute : int -> facts -> bool
+
+val relevant : int -> atom list -> facts -> facts -> facts
+
+val rounds : int
+
+val ent1 : facts -> lexp -> bool
+
+val ent : facts -> con -> bool
+
+val mkp : atom -> atom -> atom
+
+val pmul : lexp -> lexp -> lexp
+
+val is_p : atom -> bool
+
+val flat : lexp -> bool
+
+val occurs : atom -> atom -> bool
+
+val psub1 : atom -> lexp -> con -> con
+
+val pick_def : atom -> facts -> con option
+
+val psub : atom -> facts -> facts
+
+val touches : atom -> con -> bool
+
+val touching : atom -> facts -> atom list
+
+val elimx : atom -> facts -> facts
+
+val drops : atom list -> facts -> facts
+
+val temp_in : atom -> bool
+
+val has_temp : con -> bool
+
+val clean : int -> facts -> facts
+
+val rena : atom -> atom -> atom -> atom
+
+val rent : atom -> atom -> terms -> terms
+
+val renl : atom -> atom -> lexp -> lexp
+
+val assign : atom -> facts -> int -> lexp -> facts
+
+type r3 = (lexp * facts) * int
+
+val fresh : facts -> int -> (lexp -> facts) -> r3
+
+val within : Zbig.t -> Zbig.t -> lexp -> facts
+
+val cval0 : facts -> atom -> Zbig.t option
+
+val asc : facts -> lexp -> Zbig.t option
+
+val known : facts -> lexp -> lexp
+
+val nonneg : facts -> lexp -> bool
+
+val uniq : atom list -> atom list
+
+val timesc : con -> atom -> con
+
+val about : atom -> bool -> facts -> facts
+
+val scaled : facts -> atom -> atom -> facts
+
+val renamed : facts -> facts
+
+val enrich : facts -> lexp -> lexp -> facts
+
+val canon : facts -> lexp -> lexp
+
+val small : lexp -> bool
+
+val mulop : facts -> int -> lexp -> lexp -> r3
+
+val arop : aop -> facts -> int -> lexp -> lexp -> r3
+
+val wrapop : Zbig.t -> Zbig.t -> r3 -> r3
+
+val quotop : bool -> facts -> int -> lexp -> lexp -> r3
+
+val shiftop : bool -> facts -> int -> lexp -> lexp -> r3
+
+val bitsop : bop -> facts -> int -> lexp -> lexp -> r3
+
+type fail = { f_kind : int; f_own : int; f_line : Zbig.t }
+
+type evr = { r_f : fail list; r_v : r3; r_c : (bool -> facts list) }
+
+val prune : facts list -> facts list
+
+val num : fail list -> r3 -> evr
+
+val boo : fail list -> facts -> int -> (bool -> facts list) -> evr
+
+val own_ok : Zbig.t -> oname list -> oname -> fail list
+
+val idx_ok : Zbig.t -> oname list -> oname -> r3 -> fail list
+
+val past : fail list -> oname -> lexp -> facts -> facts
+
+val div_ok : Zbig.t -> facts -> lexp -> lexp -> fail list
+
+val fits_f : lexp -> facts -> facts
+
+val ev : bool -> Zbig.t -> oname list -> facts -> int -> expr -> evr
+
+val keepc : facts -> con -> con list
+
+val splitc : con -> con list
+
+val atoms_of : facts -> atom list
+
+val others : atom -> atom list -> atom list
+
+val views : facts -> atom list -> facts
+
+val join : facts -> facts -> facts
+
+val slim_go : facts -> facts -> facts
+
+val slim : facts -> facts
+
+val sig0 : int list -> facts -> (atom * Zbig.t) list
+
+val ins_g : int list -> facts -> facts list -> facts list
+
+val few : int
+
+val max_states : int
+
+val ins_s : facts -> facts list -> facts list
+
+val norm : int list -> facts list -> facts list
+
+val covers : facts list -> facts list -> bool
+
+val memn : int -> int list -> bool
+
+val mods : stmt -> var list
+
+val opens : stmt -> oname list
+
+val quiet0 : oname list -> stmt -> bool
+
+val eatoms : expr -> atom list
+
+val batoms : stmt -> atom list
+
+val omods : stmt -> oname list
+
+val solve : facts -> atom list -> atom -> (atom * lexp) option
+
+val solves : facts -> atom list -> atom list -> (atom * lexp) list
+
+val pairs : 'a1 list -> ('a1 * 'a1) list
+
+val step_of : (atom * lexp) list -> (atom * lexp) -> Zbig.t option
+
+val seeds : facts -> facts list -> atom list -> atom list -> facts
+
+val weaken : facts -> facts -> facts
+
+val meet : int list -> facts -> facts -> facts list -> facts list
+
+val tidy : facts -> facts
+
+type anr = { a_fs : fail list; a_outs : facts list; a_recs : facts list;
+             a_ln : Zbig.t }
+
+val lp :
+  int list -> (facts list -> facts list * anr) -> (facts list -> facts ->
+  facts) -> facts list -> int -> facts list -> anr
+
+val invariant :
+  int list -> (facts list -> facts list * anr) -> (facts list -> facts ->
+  facts) -> facts list -> anr
+
+type hint =
+| HN
+| HS of atom list * hint * hint
+
+val h1 : hint -> hint
+
+val h2 : hint -> hint
+
+val hd0 : hint -> atom list
+
+val mark : Zbig.t
+
+type ctx = ((var list * var) * stmt) * oname list
+
+val call_drop : oname list -> var list -> var list -> var -> stmt -> atom list
+
+val reopens : oname list -> stmt -> bool
+
+val evs :
+  bool -> Zbig.t -> oname list -> facts -> int -> expr list -> ((fail
+  list * lexp list) * facts) * int
+
+val binds : facts -> int -> var list -> lexp list -> facts
+
+val enter :
+  bool -> Zbig.t -> oname list -> (var * expr) list -> facts -> fail
+  list * facts
+
+val lens : atom list -> atom list
+
+val notflag : int list -> atom -> bool
+
+val an :
+  int list -> bool -> ctx option -> oname list -> Zbig.t -> facts list ->
+  hint -> stmt -> anr
+
+val bounds_run : bool -> int list -> hint -> stmt -> fail list
+
+val bounds_check : bool -> int list -> hint -> stmt -> bool
+
+type vset = int list
+
+val vunion : vset -> vset -> vset
+
+val vdiff : vset -> vset -> vset
+
+val evars : expr -> vset
+
+val vall : vset list -> vset
+
+val dead : vset -> vset -> atom list
+
+val hgen : vset -> vset -> stmt -> (vset * vset) * hint
+
+val hints : stmt -> hint
+
+val flagvars : stmt -> vset * vset
+
+val flags_of : stmt -> int list
+
+val bounds_fails : stmt -> fail list
+
+val bounds_ok : stmt -> bool
+
+val bounds_fails_pt : stmt -> fail list
+
+val bounds_ok_pt : stmt -> bool
+
+type hints0 = { ks : (int -> int option list);
+                tp : (pvar -> (int * int) option); tv : (var -> int option);
+                ot : (oname -> int option) }
+
+type atm =
+| AP0 of pvar
+| AX of var
+
+val atm_eqb : atm -> atm -> bool
+
+type know = { lb : (atm * int) list; cs : (var * Zbig.t) list;
+              pv : (var * int) list }
+
+val top : know
+
+val getl : know -> atm -> int option
+
+val fresh0 : know -> int
+
+val dropa : atm -> know -> know
+
+val putl : atm -> int -> know -> know
+
+val ensure : atm -> know -> int * know
+
+val relabel : int -> int -> know -> know
+
+val learn : atm -> bool -> know -> know list
+
+val nn : know -> pvar -> bool
+
+val getc : know -> var -> Zbig.t option
+
+val getv : know -> var -> int option
+
+val putls : pvar list -> int -> know -> know
+
+val memo : oname list -> oname -> bool
+
+val sz : hints0 -> int -> int
+
+val kind_at : hints0 -> int -> int -> int option
+
+val lit_ok0 : expr -> bool
+
+val cev : know -> expr -> Zbig.t option
+
+val asm : know -> expr -> bool -> know list
+
+val safe : hints0 -> oname list -> know -> expr -> bool
+
+val leaf_ix : hints0 -> int -> expr -> int option
+
+val ptyp : hints0 -> know -> expr -> int option
+
+val isptr : hints0 -> oname list -> know -> int -> expr -> bool
+
+val fits_kind : hints0 -> oname list -> know -> int option -> expr -> bool
+
+val setlab : atm -> atm option -> know -> know
+
+val assign0 : hints0 -> var -> expr -> know -> know
+
+val group :
+  hints0 -> oname list -> know -> oname -> int -> bool -> int option list ->
+  int -> stmt -> (pvar list * stmt) option
+
+val loads : hints0 -> expr -> int -> stmt -> pvar list option
+
+val nulls : stmt -> pvar list option
+
+val mems : pvar list -> pvar -> bool
+
+val same_set : pvar list -> pvar list -> bool
+
+val after_load : pvar list -> expr -> know -> know
+
+val ncode : (int * int) list -> (int * int) -> int
+
+val join0 : know -> know -> know
+
+val covered : know -> know -> bool
+
+val covers0 : know list -> know list -> bool
+
+val same_cs : know -> know -> bool
+
+val ins0 : know -> know list -> know list
+
+val norm0 : know list -> know list
+
+val pmods : stmt -> pvar list
+
+val vmods : stmt -> var list
+
+type ctx0 = ((var list * var) * stmt) * oname list
+
+val is_skip : stmt -> bool
+
+val typed_ok : hints0 -> know -> var -> expr -> oname list -> bool
+
+val args_ok0 : hints0 -> oname list -> (var * expr) list -> know -> bool
+
+val after_call : var list -> (var * expr) list -> var -> stmt -> know -> know
+
+val res_typed : hints0 -> var -> var -> bool
+
+val each : know list -> (know -> know list option) -> know list option
+
+val chk1 : bool -> know list -> know list option
+
+val loop :
+  int -> (know list -> know list option) -> know list -> know list option
+
+val an0 :
+  hints0 -> int -> ctx0 option -> bool -> oname list -> know list -> stmt ->
+  know list option
+
+val size0 : stmt -> int
+
+val arena_check : hints0 -> stmt -> bool
+
+val sets : stmt -> (var * expr) list
+
+val rec_dsts : var -> stmt -> (var * expr) list
+
+val etyp : hints0 -> expr -> int option
+
+val grow_tv :
+  hints0 -> (var * expr) list -> (var * int) list -> (var * int) list
+
+val with_tv : hints0 -> (var * int) list -> hints0
+
+val trim_tv :
+  hints0 -> (var * expr) list -> (var * int) list -> (var * int) list
+
+val infer_tv : hints0 -> stmt -> hints0
+
+val node_owners : hints0 -> stmt -> oname list
+
+val infer_ot : hints0 -> stmt -> hints0
+
+val arena_ok : hints0 -> stmt -> bool
+
 val active : oname option -> int -> bool
 
 val guard_view : expr -> (oname * var) option
@@ -2170,5 +2796,13 @@ val branch_index : stmt -> stmt -> int option -> int option -> int option
 val flow_check : oname option -> var option -> stmt -> var option option
 
 val direct_check : oname option -> stmt -> bool
+
+val ty_code0 : sdecl list -> ety -> int
+
+val ty_leaves : sdecl list -> int -> int option list
+
+val arena_hints : file -> fn -> hints0
+
+val arena_root : file -> fn -> bool
 
 val direct_root_check : file -> fn -> bool

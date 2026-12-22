@@ -123,11 +123,50 @@
  "c123_hash_map.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
+ "c124_bounds_prover.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c125_own_push_size_empty.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c126_slot_array.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c127_slot_array_nested.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c12_division.cpp": {
   "problem": "-fwrapv",
   "result": "NOT_CERTIFIED"
  },
  "c12_division.cpp -fwrapv": {
+  "result": "CERTIFIED"
+ },
+ "c130_scope_tree_insert_erase.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c131_scope_queue_class.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c132_heap_new_beside_links.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c133_recursive_insert_no_helper.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c134_recursion_pointer_from_call.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c135_escape_helper_calls.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c136_scopeless_helper_chain.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c137_dangling_link_never_followed.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c138_null_test_without_return.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
  "c13_string_literal.cpp -fwrapv": {
@@ -422,16 +461,20 @@
   "result": "CERTIFIED"
  },
  "n01_unguarded_index.cpp": {
+  "detail": "cannot show that `i` is between 0 and `b.size()` - 1",
+  "line": 7,
   "result": "NOT_CERTIFIED",
-  "root": "GOOSE_REJECT"
+  "root": "NOT_PROVED"
  },
  "n02_dangling_after_truncate.cpp": {
   "result": "NOT_CERTIFIED",
   "root": "GOOSE_REJECT"
  },
  "n03_escape_scope.cpp": {
+  "detail": "`p` is not null here",
+  "line": 13,
   "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
+  "root": "NOT_PROVED"
  },
  "n04_paren_index.cpp": {
   "note": "V9: b[(i)] means b[i] (normalizer E1)",
@@ -458,8 +501,10 @@
   "root": "CHECK_FAIL"
  },
  "n09_negative_index.cpp": {
+  "detail": "cannot show that `i` is not negative",
+  "line": 8,
   "result": "NOT_CERTIFIED",
-  "root": "GOOSE_REJECT"
+  "root": "NOT_PROVED"
  },
  "n100_text_quote.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "no quote or backslash",
@@ -540,10 +585,10 @@
   "result": "CERTIFIED"
  },
  "n115_global_buffer_unguarded.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "nothing shows 1 < history.len",
+  "detail": "cannot show that `1` is below `history.size()`",
   "line": 9,
   "result": "NOT_CERTIFIED",
-  "root": "GOOSE_REJECT"
+  "root": "NOT_PROVED"
  },
  "n116_global_object_with_constructor.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "may only do scalar work on the object",
@@ -602,16 +647,16 @@
   "result": "NOT_CERTIFIED"
  },
  "n125_fixed_array_index.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "out of range",
-  "line": 7,
-  "result": "NOT_CERTIFIED",
-  "root": "GOOSE_REJECT"
- },
- "n126_conditional_unguarded.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "out of range",
+  "detail": "cannot show that `n` is below `8`",
   "line": 9,
   "result": "NOT_CERTIFIED",
-  "root": "GOOSE_REJECT"
+  "root": "NOT_PROVED"
+ },
+ "n126_conditional_unguarded.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `i` is below `b.size()`",
+  "line": 9,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
  },
  "n127_conditional_after_and.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "problem": "a conditional (?:) on the right of && or ||",
@@ -714,11 +759,6 @@
   "result": "NOT_CERTIFIED",
   "root": "CHECK_FAIL"
  },
- "n143_heap_new_with_links.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "topstack::heap_new is allowed only directly under an open topstack::Scope",
-  "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
- },
  "n144_heap_new_not_innermost.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "which does not outlive the destination",
   "line": 10,
@@ -732,14 +772,14 @@
   "root": "CHECK_FAIL"
  },
  "n146_recursion_scope_open.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "must live in a block (if, for or while) that makes no recursive call",
-  "line": 11,
+  "detail": "`walk` calls itself while",
+  "line": 13,
   "result": "NOT_CERTIFIED",
   "root": "CHECK_FAIL"
  },
  "n147_recursion_pointer_across_call.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "must live in a block (if, for or while) that makes no recursive call",
-  "line": 10,
+  "detail": "`walk` calls itself while",
+  "line": 11,
   "result": "NOT_CERTIFIED",
   "root": "CHECK_FAIL"
  },
@@ -820,8 +860,10 @@
   "root": "CHECK_FAIL"
  },
  "n15_while_unguarded.cpp": {
+  "detail": "cannot show that `i` is below `b.size()`",
+  "line": 9,
   "result": "NOT_CERTIFIED",
-  "root": "GOOSE_REJECT"
+  "root": "NOT_PROVED"
  },
  "n160_heap_new_lambda_outer_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "topstack::heap_new is allowed only directly under an open topstack::Scope",
@@ -882,10 +924,10 @@
   "result": "NOT_CERTIFIED"
  },
  "n170_array_field_out_of_range.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "the index may be out of range",
-  "line": 11,
+  "detail": "cannot show that `i` is below `9`",
+  "line": 13,
   "result": "NOT_CERTIFIED",
-  "root": "GOOSE_REJECT"
+  "root": "NOT_PROVED"
  },
  "n171_array_field_bad_init.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "a fixed array field is",
@@ -1020,8 +1062,10 @@
   "result": "NOT_CERTIFIED"
  },
  "n198_string_view_past_end.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "problem": "nothing shows 3 < word.len",
-  "result": "NOT_CERTIFIED"
+  "detail": "cannot show that `3` is below `word.size()`",
+  "line": 9,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
  },
  "n199_string_view_of_growbuf.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "problem": "a view of a GrowBuf or of other memory is outside the subset",
@@ -1032,8 +1076,10 @@
   "result": "NOT_CERTIFIED"
  },
  "n200_string_view_unchecked_index.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "problem": "nothing shows i >= 0",
-  "result": "NOT_CERTIFIED"
+  "detail": "cannot show that `i` is between 0 and `s.size()` - 1",
+  "line": 7,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
  },
  "n201_string_view_captured_by_reference.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "problem": "captures the std::string_view word by copy, not by reference",
@@ -1148,24 +1194,21 @@
   "root": "UNSUPPORTED"
  },
  "n222_heap_pointer_field_dangling_copy.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "ends before the function does",
   "result": "NOT_CERTIFIED",
-  "root": "GOOSE_REJECT"
+  "root": "NOT_PROVED"
  },
  "n223_heap_pointer_field_unchecked_owner.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "`q->next` is not a pointer field of a pointer known to be non-null here",
+  "detail": "`q` is not null here",
   "line": 18,
   "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
+  "root": "NOT_PROVED"
  },
  "n224_heap_pointer_field_arg_unchecked.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "`q->next` can be passed only when `q` is known to be non-null here",
+  "detail": "`q` is not null here",
   "line": 22,
   "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
- },
- "n225_recursive_insert_links_nodes.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "result": "NOT_CERTIFIED",
-  "root": "GOOSE_REJECT"
+  "root": "NOT_PROVED"
  },
  "n226_recursive_pointer_param_reassigned.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "its pointer parameters (n) are read only",
@@ -1180,10 +1223,9 @@
   "root": "CHECK_FAIL"
  },
  "n228_null_test_without_return.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "`n` may be null here",
-  "line": 9,
+  "detail": "may be null",
   "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
+  "root": "NOT_PROVED"
  },
  "n229_writing_recursion_in_expression.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "can stay in an expression only when the functions of its recursion take values and pointers only",
@@ -1192,20 +1234,16 @@
   "root": "CHECK_FAIL"
  },
  "n22_callee_clears.cpp": {
+  "detail": "cannot show that `i` is below `b.size()`",
+  "line": 15,
   "result": "NOT_CERTIFIED",
-  "root": "GOOSE_REJECT"
+  "root": "NOT_PROVED"
  },
  "n230_recursive_insert_returns_root.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "a call's result stored straight into a pointer field",
   "line": 14,
   "result": "NOT_CERTIFIED",
   "root": "UNSUPPORTED"
- },
- "n231_recursion_pointer_from_other_call.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "a call of `deepest_left`'s recursion",
-  "line": 20,
-  "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
  },
  "n232_helper_escape_into_shorter_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "rooted at Scope b",
@@ -1219,12 +1257,6 @@
   "result": "NOT_CERTIFIED",
   "root": "GOOSE_REJECT"
  },
- "n234_helper_escape_calls_function.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "call no other function",
-  "line": 8,
-  "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
- },
  "n235_helper_node_into_inner_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "does not outlive the destination",
   "line": 23,
@@ -1237,15 +1269,9 @@
   "result": "NOT_CERTIFIED",
   "root": "GOOSE_REJECT"
  },
- "n237_scopeless_helper_from_scopeless.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "is not a certified function or method here",
-  "line": 22,
-  "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
- },
  "n238_method_heap_new_no_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "is not a certified function or method here",
-  "line": 20,
+  "detail": "topstack::heap_new is allowed only directly under an open topstack::Scope",
+  "line": 11,
   "result": "NOT_CERTIFIED",
   "root": "CHECK_FAIL"
  },
@@ -1256,8 +1282,9 @@
   "root": "CHECK_FAIL"
  },
  "n23_callee_rebinds_field.cpp": {
+  "detail": "cannot follow the pointers",
   "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
+  "root": "NOT_PROVED"
  },
  "n240_method_repoints_into_inner_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "does not outlive the destination",
@@ -1301,27 +1328,154 @@
   "result": "NOT_CERTIFIED",
   "root": "UNSUPPORTED"
  },
+ "n247_one_past_end.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`i` is below `a.size()`",
+  "line": 13,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n248_down_past_zero.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`i` is not negative",
+  "line": 13,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n249_shrunk_inside_loop.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`i` is below `a.size()`",
+  "line": 13,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
  "n24_recursion.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "passes the caller's own references and buffers on, in order",
   "line": 10,
   "result": "NOT_CERTIFIED",
   "root": "CHECK_FAIL"
  },
+ "n250_changed_after_test.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`i` is below `a.size()`",
+  "line": 14,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n251_wrapped_index.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`k` is not negative",
+  "line": 12,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n252_no_input_limit.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`i` is below `a.size()`",
+  "line": 12,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n253_divisor_may_be_zero.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`d` is not 0 or -1",
+  "line": 13,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n254_divisor_minus_one.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`d` is not 0 or -1",
+  "line": 12,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n255_wrong_row.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`r * n + n` is below `g.size()`",
+  "line": 18,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n256_value_as_index.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`s` is between 0 and `a.size()` - 1",
+  "line": 14,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n258_queue_outlives_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "does not outlive the destination",
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
+ "n259_node_of_own_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "dies with this function",
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
  "n25_nullable_deref.cpp": {
-  "detail": "may be null here",
+  "detail": "`p` is not null here",
   "line": 7,
   "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
+  "root": "NOT_PROVED"
+ },
+ "n260_link_inner_node.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "ends before the function does",
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n262_loop_scope_chain.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "does not outlive the destination",
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
+ "n264_maybe_null.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`a` is not null here",
+  "line": 16,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n265_escape_into_inner_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "does not outlive the destination",
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
+ "n267_slot_resize_unchecked.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a resize can fail",
+  "line": 7,
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
+ },
+ "n268_slot_for_each.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`for_each` here",
+  "line": 11,
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
+ },
+ "n269_slot_value_as_index.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`k` is between 0 and",
+  "line": 14,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
  },
  "n26_topstack_name.cpp": {
   "problem": "library function",
   "result": "NOT_CERTIFIED"
  },
+ "n270_slot_item_reference.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a reference to a SlotArray's item",
+  "line": 10,
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
+ },
+ "n271_slot_lambda_capture.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a lambda captures s",
+  "line": 9,
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
+ },
+ "n272_slot_marks.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`marks` here",
+  "line": 10,
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
+ },
  "n27_unchecked_division.cpp -fwrapv": {
-  "detail": "division by a variable",
+  "detail": "cannot show that `b` is not 0 or -1",
   "line": 7,
   "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
+  "root": "NOT_PROVED"
  },
  "n28_divide_by_minus_one.cpp -fwrapv": {
   "result": "NOT_CERTIFIED",
@@ -1336,8 +1490,10 @@
   "root": "CHECK_FAIL"
  },
  "n31_literal_unchecked_index.cpp -fwrapv": {
+  "detail": "cannot show that `i` is between 0 and 3",
+  "line": 8,
   "result": "NOT_CERTIFIED",
-  "root": "GOOSE_REJECT"
+  "root": "NOT_PROVED"
  },
  "n32_sizeof_comparison.cpp -fwrapv": {
   "result": "NOT_CERTIFIED",
@@ -1366,8 +1522,8 @@
   "root": "GOOSE_REJECT"
  },
  "n38_method_repoints_field.cpp -fwrapv": {
-  "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
+  "problem": "must be in an unnamed namespace",
+  "result": "NOT_CERTIFIED"
  },
  "n39_recursive_method.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "must return the same kind of value",
@@ -1385,8 +1541,10 @@
   "root": "CHECK_FAIL"
  },
  "n42_negative_remainder.cpp -fwrapv": {
+  "detail": "cannot show that `i` is not negative",
+  "line": 13,
   "result": "NOT_CERTIFIED",
-  "root": "GOOSE_REJECT"
+  "root": "NOT_PROVED"
  },
  "n43_island_address.cpp -fwrapv": {
   "detail": "std::sscanf",
@@ -1510,10 +1668,10 @@
   "root": "CHECK_FAIL"
  },
  "n71_size_t_index.cpp -fwrapv": {
-  "detail": "may be out of range",
+  "detail": "cannot show that `k` is below `b.size()`",
   "line": 14,
   "result": "NOT_CERTIFIED",
-  "root": "GOOSE_REJECT"
+  "root": "NOT_PROVED"
  },
  "n72_bool_arith.cpp -fwrapv": {
   "result": "NOT_CERTIFIED",
@@ -1524,8 +1682,10 @@
   "result": "NOT_CERTIFIED"
  },
  "n74_constant_fold.cpp -fwrapv": {
+  "detail": "cannot show that `5` is below `b.size()`",
+  "line": 14,
   "result": "NOT_CERTIFIED",
-  "root": "GOOSE_REJECT"
+  "root": "NOT_PROVED"
  },
  "n75_int_to_unsigned_arg.cpp -fwrapv": {
   "result": "NOT_CERTIFIED",
@@ -1649,10 +1809,10 @@
   "root": "CHECK_FAIL"
  },
  "n96_pool_free_null.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "may be null here",
+  "detail": "`p` is not null here",
   "line": 13,
   "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
+  "root": "NOT_PROVED"
  },
  "n97_handler_push.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "a for_each handler cannot fail",

@@ -1,4 +1,4 @@
-// V63: a Scope-less helper is replaced only where its caller has a Scope open
+// V68 (n237 before): a helper that makes nodes for its caller's caller.
 #include <topstack/heap_pool.hpp>
 #include <topstack/stack.hpp>
 #include <cstdio>

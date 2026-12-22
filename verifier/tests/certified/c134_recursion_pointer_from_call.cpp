@@ -1,9 +1,7 @@
+// V68 (n231 before): a recursive function's pointer set from another function's result.
 #include <topstack/heap_pool.hpp>
 #include <topstack/stack.hpp>
 
-// V57: a pointer local that a recursive call can follow is set only from null, another
-// pointer, a pointer field or a call of the same recursion. Here it comes from a
-// different function's result, so it is refused.
 struct Node {
     int v = 0;
     Node* left = nullptr;

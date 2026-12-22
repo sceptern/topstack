@@ -956,7 +956,9 @@ private:
                 }
                 for (auto& [i, ks] : S.outs) {
                     Keys mapped;
-                    for (auto& k : ks) for (auto& m : map_key(k, G, C, object)) mapped.insert(m);
+                    // what the callee allocated and stored there was allocated in this iteration
+                    for (auto& k : ks) for (auto& m : map_key(k, G, C, object))
+                        mapped.insert(m.is_stack() && in_region && !in_scoped ? fresh_key(m.plain()) : m);
                     if (mapped.empty()) continue;
                     const Expr* a = arg_for(G, C, object, i);
                     if (!a) { leak(mapped, C, "stored through an argument"); continue; }

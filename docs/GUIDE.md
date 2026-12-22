@@ -679,7 +679,7 @@ python3 tools/topstack-migration/topstack_heap_convert.py src.cpp -o out.cpp \
 
 - The swap alone keeps what the program does: outside any Scope a heap_new object lives
   until heap_delete. `new T` becomes `heap_new<T>()`, which zeroes the object.
-- It leaves alone, and lists, `new T[n]` and `delete[]`, placement new, `new auto`, news
+- Without `--auto-certify` it leaves alone, and lists, `new T[n]` and `delete[]`, placement new, `new auto`, news
   written by a macro, a new handed to a smart pointer or a class with its own destructor,
   and a delete of memory from any of those.
 - Every heap_delete whose pointer, or a copy of it (a variable, a struct it was stored
@@ -697,6 +697,11 @@ python3 tools/topstack-migration/topstack_heap_convert.py src.cpp -o out.cpp \
   copied or passed on first, or made in an outer block) when a Scope opened earlier in
   the same function frees the object anyway and nothing uses it after the delete, then
   checks again. Memory then comes back at the Scope's brace, not at the delete.
+- `--auto-certify` rewrites the rest of the program toward the certified subset. It also turns
+  arrays (`new T[n]`, `malloc`, `T a[n]` handed to a function, `T**` tables, `std::array`,
+  `std::vector`, also as class fields and function results) into `GrowBuf`s. It adds no bounds
+  checks: an index the verifier cannot show to be in range is reported with its line and the
+  test to write there. See `tools/topstack-migration/README.md` for the list.
 - `--hoist-print-args` copies printf arguments that aren't plain locals into locals,
   since the certified subset prints only those.
 

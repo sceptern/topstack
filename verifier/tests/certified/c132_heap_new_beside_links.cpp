@@ -1,3 +1,4 @@
+// V68 (n143 before): heap_new in a file whose struct has links.
 #include <topstack/grow_buf.hpp>
 #include <topstack/heap_pool.hpp>
 #include <topstack/ref.hpp>

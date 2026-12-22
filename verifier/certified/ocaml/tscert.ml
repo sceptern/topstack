@@ -134,7 +134,15 @@ let text codes = String.concat "" (List.map (fun c -> String.make 1 (Char.chr (i
 (* (@ LINE item): the source line of a statement, kept for explanations only *)
 let lines : (item * int) list ref = ref []
 
-let rec item = function
+(* [fails]: before each statement, an assignment that carries its source line. Only the bounds
+   prover's messages read it (Bounds.v, [mark]); the certified program never has it. *)
+let marking = ref false
+let mark_line l = ISet ("$line", XNumT (TyI64, Zbig.add (Zbig.of_string "7000000000000") (Zbig.of_int l)))
+
+let rec items b = List.concat_map (function
+  | List [Atom "@"; Atom l; it] when !marking && l <> "0" -> [mark_line (int_of_string l); item it]
+  | x -> [item x]) b
+and item = function
   | List [Atom "@"; Atom l; it] -> let v = item it in lines := (v, int_of_string l) :: !lines; v
   | List [Atom "scope"; Atom o] -> IScope o
   | List [Atom "scratch"; Atom o] -> IScratch o
@@ -163,6 +171,13 @@ let rec item = function
   | List [Atom "mapget"; Atom n; t; Atom x; Atom o; k; d] -> IMapGet (int_of_string n, ety t, x, o, expr k, expr d)
   | List [Atom "maphas"; Atom n; Atom x; Atom o; k] -> IMapHas (int_of_string n, x, o, expr k)
   | List [Atom "mapdel"; Atom n; Atom o; k] -> IMapDel (int_of_string n, o, expr k)
+  | List [Atom "slots"; t; Atom o] -> ISlots (ety t, o)                                              (* V68 *)
+  | List (Atom "slotop" :: Atom n :: op :: Atom o :: es) ->
+      let op = (match op with
+        | Atom "resize" -> SoResize | Atom "trunc" -> SoTrunc | Atom "clear" -> SoClear | Atom "emplace" -> SoEmplace
+        | Atom "erase" -> SoErase | Atom "mark" -> SoMark | Atom "set" -> SoSet
+        | List [Atom "setf"; Atom f] -> SoSetF f | _ -> failwith "bad SlotArray operation") in
+      ISlotOp (int_of_string n, op, o, List.map expr es)
   | List (Atom "poolidx" :: t :: Atom x :: Atom o :: es) -> IPoolIdx (ety t, x, o, List.map expr es)
   | List [Atom "safe"; t; Atom s; Atom o; i] -> ISafe (ety t, s, o, expr i)
   | List [Atom "sstore"; Atom s; e] -> ISafeStore (s, expr e)
@@ -174,12 +189,12 @@ let rec item = function
   | List (Atom "recpush" :: Atom o :: List ks :: Atom k :: es) -> IRecPush (o, List.map atom ks, k, List.map expr es)
   | List [Atom "foreach"; Atom site; Atom o; List ks; List hs; d] ->
       IForEach (int_of_string site, o, List.map atom ks,
-                List.map (function List [Atom k; Atom r; List b] -> ((k, if r = "@" then "" else r), List.map item b) | _ -> failwith "bad handler") hs,
-                (match d with List [Atom "dflt"; List b] -> Some (List.map item b) | _ -> None))
+                List.map (function List [Atom k; Atom r; List b] -> ((k, if r = "@" then "" else r), items b) | _ -> failwith "bad handler") hs,
+                (match d with List [Atom "dflt"; List b] -> Some (items b) | _ -> None))
   | List [Atom "readat"; Atom site; Atom o; Atom at; List ks; List hs; d] ->             (* V26 *)
       IRecReadAt (int_of_string site, o, at, List.map atom ks,
-                List.map (function List [Atom k; Atom r; List b] -> ((k, if r = "@" then "" else r), List.map item b) | _ -> failwith "bad handler") hs,
-                (match d with List [Atom "dflt"; List b] -> Some (List.map item b) | _ -> None))
+                List.map (function List [Atom k; Atom r; List b] -> ((k, if r = "@" then "" else r), items b) | _ -> failwith "bad handler") hs,
+                (match d with List [Atom "dflt"; List b] -> Some (items b) | _ -> None))
   | List [Atom "ptraddr"; Atom p; Atom o; i] -> IPtrAddr (TyInt, p, o, expr i)
   | List [Atom "ptraddr"; t; Atom p; Atom o; i] -> IPtrAddr (ety t, p, o, expr i)
   | List [Atom "ptrcopy"; Atom p; Atom q] -> IPtrCopy (TyInt, p, q)
@@ -192,9 +207,9 @@ let rec item = function
   | List [Atom "write"; Atom o; i; e] -> IWrite (o, expr i, expr e)
   | List [Atom "trunc"; Atom o; e] -> ITrunc (o, expr e)
   | List [Atom "clear"; Atom o] -> IClear o
-  | List [Atom "if"; c; List t; List f] -> IIf (expr c, List.map item t, List.map item f)
-  | List [Atom "for"; Atom k; n; Atom post; List b] -> IFor (k, expr n, post = "post", List.map item b)
-  | List [Atom "while"; c; List b] -> IWhile (expr c, List.map item b)
+  | List [Atom "if"; c; List t; List f] -> IIf (expr c, items t, items f)
+  | List [Atom "for"; Atom k; n; Atom post; List b] -> IFor (k, expr n, post = "post", items b)
+  | List [Atom "while"; c; List b] -> IWhile (expr c, items b)
   | List [Atom "arrowset"; Atom p; Atom f; e] -> IArrowSet (p, f, expr e)
   | List [Atom "writef"; Atom o; i; Atom f; e] -> IWriteF (o, expr i, f, expr e)
   | List [Atom "ptrfield"; t; Atom q; Atom p; Atom f] -> IPtrField (ety t, q, p, f)
@@ -221,20 +236,20 @@ let rec item = function
   | List [Atom "island"; Atom k; List (Atom "decls" :: ds); List (Atom "outs" :: os)] ->
       IIsland (int_of_string k, List.map atom ds, List.map atom os)
   (* V21 *)
-  | List [Atom "range"; t; Atom m; Atom x; Atom o; List b] -> IRange (ety t, m = "cref", x, o, List.map item b)
+  | List [Atom "range"; t; Atom m; Atom x; Atom o; List b] -> IRange (ety t, m = "cref", x, o, items b)
   | List [Atom "move"; t; Atom d; Atom src] -> IMove (ety t, d, src)
   | List [Atom "alias"; Atom c; t; Atom x; Atom y] -> IAlias (c = "const", ety t, x, y)
   | List [Atom "lam"; Atom f; Atom dflt; List (Atom "caps" :: caps); List (Atom "params" :: ps); k; List b] ->
       ILam (f, int_of_string dflt,
             List.map (function List [p; Atom e] -> (param p, e = "explicit") | _ -> failwith "bad capture") caps,
-            List.map param ps, fkind k, List.map item b)
+            List.map param ps, fkind k, items b)
   | List (Atom "clos" :: Atom x :: Atom g :: es) -> IClos (x, g, List.map expr es)
   | List [Atom "fnptr"; Atom c; Atom f; k; List (Atom "pts" :: pts); List (Atom "cands" :: cs); i] ->
       IFnPtr (c = "const", f, fkind k, List.map ety pts, List.map atom cs, fpinit i)
   | List [Atom "fnset"; Atom f; i] -> IFnSet (f, fpinit i)
   | List [Atom "recedit"; Atom site; Atom o; List ks; List hs] ->
       IRecEdit (int_of_string site, o, List.map atom ks,
-                List.map (function List [Atom k; Atom r; List b] -> ((k, if r = "@" then "" else r), List.map item b) | _ -> failwith "bad handler") hs)
+                List.map (function List [Atom k; Atom r; List b] -> ((k, if r = "@" then "" else r), items b) | _ -> failwith "bad handler") hs)
   | List [Atom "recmark"; Atom o; Atom m; List ks] -> IRecMark (o, m, List.map atom ks)
   | List [Atom "rectrunc"; Atom o; Atom m; List ks] -> IRecTrunc (o, m, List.map atom ks)
   | List [Atom "recclear"; Atom o; List ks] -> IRecClear (o, List.map atom ks)
@@ -253,6 +268,7 @@ and param = function
   | List [Atom "pool"; t; Atom x] -> PPool (ety t, x)
   | List [Atom "view"; Atom x] -> PView x                                   (* V43 *)
   | List [Atom "map"; k; v; Atom x] -> PMap (ety k, ety v, x)                (* V65 *)
+  | List [Atom "slots"; t; Atom x] -> PSlots (ety t, x)                      (* V68 *)
   | List [Atom "struct"; Atom s; Atom x] -> PStruct (s, x)
   | List [Atom "objv"; Atom s; Atom x] -> PObjV (s, x)
   | List [Atom "fnp"; rk; List (Atom "pts" :: ts); Atom x] -> PFn (fkind rk, List.map ety ts, x)   (* V23 *)
@@ -270,6 +286,7 @@ let fdecl = function
   | List [Atom "scalar"; t; Atom f; e] -> FScalar (ety t, f, expr e)
   | List [Atom "ptr"; t; Atom f] -> FPtr (ety t, f)
   | List [Atom "buf"; t; Atom f] -> FBuf (ety t, f)
+  | List [Atom "slots"; t; Atom f] -> FSlots (ety t, f)                      (* V68 *)
   | List [Atom "text"; t; Atom f] -> FText (ety t, f)
   | List [Atom "arrf"; t; lt; Atom f] -> FArrF (ety t, ety lt, f)
   | List (Atom "arrfield" :: t :: Atom f :: Atom n :: es) -> FArr (ety t, f, int_of_string n, List.map expr es)   (* V34 *)
@@ -285,8 +302,11 @@ let fdecl = function
 
 let fn_ = function
   | List (Atom "fn" :: Atom name :: kind :: List (Atom "params" :: ps) :: List body :: rest) ->
-      let ret = match rest with [] -> ANull | [List [Atom "ret"; a]] -> arg a | _ -> failwith "bad return" in
-      { fn_name = name; fn_kind = fkind kind; fn_params = List.map param ps; fn_body = List.map item body; fn_ret = ret }
+      let rl, ret = match rest with
+        | [] -> [], ANull
+        | [List [Atom "ret"; List [Atom "@"; Atom l; a]]] -> (if !marking && l <> "0" then [mark_line (int_of_string l)] else []), arg a
+        | [List [Atom "ret"; a]] -> [], arg a | _ -> failwith "bad return" in
+      { fn_name = name; fn_kind = fkind kind; fn_params = List.map param ps; fn_body = items body @ rl; fn_ret = ret }
   | _ -> failwith "bad function"
 
 let sdecl = function
@@ -294,7 +314,7 @@ let sdecl = function
       let d = ref { sd_name = s; sd_fields = List.map fdecl fields; sd_ctor = None; sd_dtor = None; sd_methods = [] } in
       List.iter (function
         | List [Atom "ctor"; f] -> d := { !d with sd_ctor = Some (fn_ f) }
-        | List [Atom "dtor"; List b] -> d := { !d with sd_dtor = Some (List.map item b) }
+        | List [Atom "dtor"; List b] -> d := { !d with sd_dtor = Some (items b) }
         | List (Atom "methods" :: ms) -> d := { !d with sd_methods = List.map fn_ ms }
         | _ -> failwith "bad struct part") parts;
       !d
@@ -338,7 +358,7 @@ let file = function
       { fl_structs = [];
         fl_fns = [ { fn_name = name; fn_kind = FRoot;
                      fn_params = List.map (fun p -> PVal (TyInt, atom p)) params;
-                     fn_body = List.map item body; fn_ret = ANull } ];
+                     fn_body = items body; fn_ret = ANull } ];
         fl_tmpls = []; fl_globals = []; fl_stmpls = [] }
   | _ -> failwith "bad file"
 
@@ -367,29 +387,49 @@ let () =
   | _ :: "elab" :: prog :: rname :: [] ->
       (* untrusted: the elaborated statement of a root, roughly (debugging) *)
       let f0 = file (parse (read_file prog)) in
-      let f = match desugar_file f0 with Some f' -> f' | None -> failwith "desugar failed" in
+      let f = match desugar_file f0, lazy (desugar_file (with_any_div f0)) with
+        | Some f', _ when check_file f0 -> f' | _, lazy (Some f') -> f' | Some f', _ -> f' | _ -> failwith "desugar failed" in
       let rt = List.find (fun h -> h.fn_name = rname) f.fl_fns in
       let ns = names f rt in
       let nm v = try List.nth ns v with _ -> "?" ^ string_of_int v in
+      let op = function AAdd -> "+" | ASub -> "-" | AMul -> "*" in
       let rec ex = function
         | EConst z -> Zbig.to_string z | EVar x -> nm x
-        | EAdd (a, b) -> "(" ^ ex a ^ "+" ^ ex b ^ ")" | ELt (a, b) -> "(" ^ ex a ^ "<" ^ ex b ^ ")"
-        | ENot a -> "!" ^ ex a | EAnd (a, b) -> "(" ^ ex a ^ "&&" ^ ex b ^ ")"
-        | EWrap (_, a, b) -> "(" ^ ex a ^ " w " ^ ex b ^ ")" | EMod (_, _, a) -> "mod(" ^ ex a ^ ")"
-        | EBin (_, a, b) -> "(" ^ ex a ^ " b " ^ ex b ^ ")"
-        | _ -> "e" in
+        | EAdd (a, b) -> "(" ^ ex a ^ " + " ^ ex b ^ ")" | ELt (a, b) -> "(" ^ ex a ^ " < " ^ ex b ^ ")"
+        | ENot a -> "!" ^ ex a | EAnd (a, b) -> "(" ^ ex a ^ " && " ^ ex b ^ ")"
+        | ELen o -> "len(" ^ nm o ^ ")" | EIndex (o, i) -> nm o ^ "[" ^ ex i ^ "]"
+        | EDeref p -> "*" ^ nm p | ENotNull p -> nm p ^ "!=null" | EPtrVal p -> "id(" ^ nm p ^ ")"
+        | EWrap (o, a, b) -> "wrap32(" ^ ex a ^ " " ^ op o ^ " " ^ ex b ^ ")"
+        | EArith (o, a, b) -> "checked(" ^ ex a ^ " " ^ op o ^ " " ^ ex b ^ ")"
+        | EFits (o, a, b) -> "fits32(" ^ ex a ^ " " ^ op o ^ " " ^ ex b ^ ")"
+        | EMod (lo, m, a) -> "mod[" ^ Zbig.to_string lo ^ "," ^ Zbig.to_string m ^ "](" ^ ex a ^ ")"
+        | EBin (o, a, b) -> "(" ^ ex a ^ " " ^ op o ^ ". " ^ ex b ^ ")"
+        | ELin (k, m, a) -> "(" ^ Zbig.to_string k ^ "*" ^ ex a ^ " + " ^ Zbig.to_string m ^ ")"
+        | EQuot (r, a, b) -> "(" ^ ex a ^ (if r then " % " else " / ") ^ ex b ^ ")"
+        | EBits (_, a, b) -> "bits(" ^ ex a ^ ", " ^ ex b ^ ")" | EShift (l, _, a, b) -> "(" ^ ex a ^ (if l then " << " else " >> ") ^ ex b ^ ")"
+        | EFl (_, a, b) -> "fl(" ^ ex a ^ ", " ^ ex b ^ ")" | EIdx (o, p) -> "idx(" ^ nm o ^ ", " ^ nm p ^ ")" in
       let rec st ind s = let p = String.make ind ' ' in match s with
         | SSkip -> ()
         | SSeq (a, b) -> st ind a; st ind b
-        | SIf (c, a, b) -> Printf.printf "%sif %s\n" p (ex c); st (ind + 2) a; Printf.printf "%selse\n" p; st (ind + 2) b
+        | SIf (c, a, b) -> Printf.printf "%sif %s\n" p (ex c); st (ind + 2) a; if b <> SSkip then (Printf.printf "%selse\n" p; st (ind + 2) b)
         | SWhile (c, b) -> Printf.printf "%swhile %s\n" p (ex c); st (ind + 2) b
         | SAssign (x, e) -> Printf.printf "%s%s := %s\n" p (nm x) (ex e)
+        | SInput x -> Printf.printf "%sinput %s\n" p (nm x)
+        | SInputOr (x, b) -> Printf.printf "%sinput %s or\n" p (nm x); st (ind + 2) b
         | SCallF (fr, args, res, dst, b) ->
             Printf.printf "%scallf frame=[%s] args=[%s] res=%s dst=%s\n" p (String.concat "," (List.map nm fr))
               (String.concat "; " (List.map (fun (x, e) -> nm x ^ "=" ^ ex e) args)) (nm res) (nm dst); st (ind + 4) b
         | SRecur (args, dst) -> Printf.printf "%srecur args=[%s] dst=%s\n" p (String.concat "; " (List.map (fun (x, e) -> nm x ^ "=" ^ ex e) args)) (nm dst)
-        | SOwner (o, _, _, b) -> Printf.printf "%sowner %s\n" p (nm o); st (ind + 2) b
-        | _ -> Printf.printf "%s<stmt>\n" p in
+        | SOwner (o, k, ps, b) -> Printf.printf "%sowner %s %s phys%d\n" p (nm o) (match k with KRegion -> "region" | KBuffer -> "buffer") ps; st (ind + 2) b
+        | SAlloc (q, o, e) -> Printf.printf "%s%s := push %s %s\n" p (nm q) (nm o) (ex e)
+        | SAddr (q, o, e) -> Printf.printf "%s%s := &%s[%s]\n" p (nm q) (nm o) (ex e)
+        | SWriteIdx (o, i, e) -> Printf.printf "%s%s[%s] = %s\n" p (nm o) (ex i) (ex e)
+        | STruncate (o, e) -> Printf.printf "%struncate %s %s\n" p (nm o) (ex e)
+        | SStop -> Printf.printf "%sstop\n" p | SIsland _ -> Printf.printf "%sisland\n" p
+        | SCopy (a, b) -> Printf.printf "%s%s := ptr %s\n" p (nm a) (nm b) | SNull a -> Printf.printf "%s%s := null\n" p (nm a)
+        | SStore (a, e) -> Printf.printf "%s*%s = %s\n" p (nm a) (ex e)
+        | SPtrLoad (a, e, _) -> Printf.printf "%s%s := cell %s\n" p (nm a) (ex e)
+        | SLinkStore (a, b) -> Printf.printf "%s*%s = link %s\n" p (nm a) (nm b) in
       st 0 (elab_root f rt)
   | _ :: "dsdebug" :: prog :: [] ->
       (* untrusted: which step of the V21 rewriting fails *)
@@ -412,11 +452,15 @@ let () =
       List.iter (fun t -> write_file (Filename.concat outdir ("stmpl_" ^ t.stm_decl.sd_name ^ ".cpp")) (print_cpp_stmpl f0.fl_structs t)) f0.fl_stmpls;
       List.iter (fun g -> write_file (Filename.concat outdir ("global_" ^ g.gl_name ^ ".cpp")) (print_cpp_global g)) f0.fl_globals;
       let ds = desugar_file f0 in
-      let f = match ds with Some f' -> f' | None -> f0 in
+      let strict = check_file f0 in
+      let dds0 = if strict then ds else desugar_file (with_any_div f0) in
+      let f = match ds, dds0 with Some f', _ | None, Some f' -> f' | None, None -> f0 in
       write_file (Filename.concat outdir "mirror.goose") (print_goose f);
-      let ok = check_file f0 in
-      print_endline (if ok then "CHECK_OK" else "CHECK_FAIL");
-      if ds = None then begin
+      (* V67: a divisor the static rule does not cover: then only the direct proof counts *)
+      let ok = strict || check_file_div f0 in
+      print_endline (if strict then "CHECK_OK" else if ok then "CHECK_DIRECT" else "CHECK_FAIL");
+      let dds = dds0 in
+      if not ok && dds = None then begin
         (* untrusted: which function's rewriting fails *)
         let ss = f0.fl_structs in
         let insts = List.concat_map (fun tm -> List.filter_map (fun a -> Option.map fst (instantiate f0.fl_fns tm a)) tm.tm_insts) f0.fl_tmpls in
@@ -444,7 +488,17 @@ copied, passed on, compared or returned" in
                             && List.exists (function FStruct (s, _) -> s = p | _ -> false) st.stm_decl.sd_fields)
               st.stm_params args) st.stm_insts) f0.fl_stmpls in
         let v39why = "a struct template's field `T f;` (no initializer) is filled with a number type: it would be left unset. Fill T with a struct, or write the field as `T f{};` (zero for a number)" in
+        let slot_ty = List.find_map (fun st -> List.find_map (function
+            | FSlots (t, _) when sl_flds f0.fl_structs t = None -> Some t | _ -> None) st.sd_fields) f0.fl_structs in
+        let rec slot_it b = List.find_map (function
+            | ISlots (t, _) when sl_flds f0.fl_structs t = None -> Some t
+            | IIf (_, t, f) -> (match slot_it t with None -> slot_it f | x -> x)
+            | IFor (_, _, _, b) | IWhile (_, b) -> slot_it b | _ -> None) b in
+        let slot_bad = match slot_ty with Some t -> Some t | None -> List.find_map (fun h -> slot_it h.fn_body) f0.fl_fns in
         let why = if ft_file f0 = None then v36why
+                  else if slot_bad <> None then
+                    "SlotArray<" ^ (match slot_bad with Some (TyStruct s) -> s | _ -> "T") ^ ">: its items must be numbers, bools or chars, \
+or a struct whose fields are all of those, each with a literal initial value, and that has no constructor or destructor"
                   else if v39bad then v39why
                   else if has_sub (read_file prog) "(ptrre " then v38why else "a form could not be rewritten: a conditional (?:) on the right of && or ||, or in a loop's \
 condition (compute it into a variable first); a range for whose body grows, shrinks, moves or passes on its buffer; \
@@ -629,20 +683,136 @@ not named by a make_index result; or a RecordBuf both marked and edited" in
          | Some f' -> List.iter (fun h -> if List.mem "$alias" (List.concat_map item_names h.fn_body) then
                Printf.printf "DIAG\t%s\t0\ta call passes a lambda that reads a variable it captured by reference (without writing it), and also passes that variable by reference: the lambda would see a stale value, so pass the variable by value or let the lambda write it\n" h.fn_name) f'.fl_fns
          | None -> ());
-        if ds <> None then
-          List.iter (fun (owner, l, m) -> Printf.printf "DIAG\t%s\t%d\t%s\n" owner l m) (Explain.explain f)
+        if dds <> None then
+          (* with the marker: divisors, null pointers and lifetimes are the direct provers' business, not a reason for this refusal *)
+          let f = match dds with Some f' -> f' | None -> f in
+          List.iter (fun (owner, l, m) -> if owner <> any_div_name then Printf.printf "DIAG\t%s\t%d\t%s\n" owner l m) (Explain.explain f)
       end;
       (* V23: roots whose rewritten program also passes the reflected check need no Goose
          assumption (certified_sound_direct) *)
-      (match ds with
+      (match dds with
        | Some f' when ok -> List.iter (fun h -> if h.fn_kind = FRoot then
-           Printf.printf "DIRECT\t%s\t%d\n" h.fn_name (if direct_root_check f' h then 1 else 0)) f'.fl_fns
+           Printf.printf "DIRECT\t%s\t%d\n" h.fn_name (if direct_check None (elab_root f' h) then 1 else 0)) f'.fl_fns
        | _ -> ());
       if uses_wrap f then print_endline "USES_WRAP"
       ;if uses_rec f then print_endline "USES_REC"
+  | _ :: "direct" :: prog :: [] ->
+      (* the reflected checks of a file the checker accepted: the bounds prover too (V67) *)
+      let f0 = file (parse (read_file prog)) in
+      let roots f = match desugar_file f with
+        | Some f' -> List.filter_map (fun h -> if h.fn_kind = FRoot then Some (h.fn_name, direct_root_check f' h) else None) f'.fl_fns
+        | None -> [] in
+      (* V68: as [check_file] sees it, and else as [check_file_div] does (certified_sound_direct
+         and certified_sound_div; each root's proof is about its file's own rewriting) *)
+      let r1 = if check_file f0 then roots f0 else [] in
+      let r = if r1 <> [] && List.for_all snd r1 then r1
+              else if check_file_div f0 then (match roots (with_any_div f0) with
+                | r2 when List.for_all snd r2 -> r2 | r2 -> if r1 = [] then r2 else r1)
+              else r1 in
+      List.iter (fun (n, ok) -> Printf.printf "DIRECT\t%s\t%d\n%!" n (if ok then 1 else 0)) r
+  | _ :: "fails" :: prog :: [] ->
+      (* untrusted: what the bounds prover could not show, with source lines *)
+      marking := true;
+      let f0 = file (parse (read_file prog)) in
+      (match desugar_file (if check_file f0 then f0 else with_any_div f0) with
+       | Some f' ->
+         (* V68: the lines the pointer check cannot follow: every line is cut (the program stops
+            there), then they are put back one by one, in order; one that makes the check fail is
+            reported, and stays cut *)
+         List.iter (fun h -> if h.fn_kind = FRoot && not (arena_root f' h) then begin
+             let p = elab_root f' h and hs = arena_hints f' h in
+             let mk = Zbig.of_string "7000000000000" in
+             let line z = int_of_string (Zbig.to_string (Zbig.sub z mk)) in
+             let is_mark z = Zbig.compare z mk >= 0 in
+             let rec lns s = match s with
+               | SAssign (_, EConst z) when is_mark z -> [line z]
+               | SSeq (a, b) | SIf (_, a, b) -> lns a @ lns b
+               | SWhile (_, b) | SOwner (_, _, _, b) | SInputOr (_, b) | SCallF (_, _, _, _, b) -> lns b
+               | _ -> [] in
+             let rec cut ls s = match s with
+               | SSeq (SAssign (_, EConst z), _) when is_mark z && List.mem (line z) ls -> SStop
+               | SSeq (a, b) -> SSeq (cut ls a, cut ls b)
+               | SIf (c, a, b) -> SIf (c, cut ls a, cut ls b)
+               | SWhile (c, b) -> SWhile (c, cut ls b)
+               | SOwner (o, k, q, b) -> SOwner (o, k, q, cut ls b)
+               | SInputOr (x, b) -> SInputOr (x, cut ls b)
+               | SCallF (fr, args, r, d, b) -> SCallF (fr, args, r, d, cut ls b)
+               | s -> s in
+             let hs = infer_ot (infer_tv hs p) p in
+             let rec dx e = match e with
+               | EDeref _ -> true | EIndex (_, a) | ENot a | ELin (_, _, a) | EMod (_, _, a) -> dx a
+               | EAdd (a, b) | ELt (a, b) | EAnd (a, b) | EWrap (_, a, b) | EQuot (_, a, b) -> dx a || dx b
+               | _ -> false in
+             (* the lines that follow a pointer *)
+             let here = ref 0 and der = ref [] in
+             let add b = if b then der := !here :: !der in
+             let rec scan s = match s with
+               | SAssign (_, EConst z) when is_mark z -> here := line z
+               | SSeq (a, b) -> scan a; scan b
+               | SIf (c, a, b) -> add (dx c); scan a; scan b
+               | SWhile (c, b) -> add (dx c); scan b
+               | SOwner (_, _, _, b) | SInputOr (_, b) -> scan b
+               | SCallF (_, ar, _, _, b) -> add (List.exists (fun (_, e) -> dx e) ar); scan b
+               | SRecur (ar, _) -> add (List.exists (fun (_, e) -> dx e) ar)
+               | SAssign (_, e) | SAlloc (_, _, e) | SWriteIdx (_, _, e) | SPtrLoad (_, e, _) -> add (dx e)
+               | SStore _ | SLinkStore _ -> add true
+               | _ -> () in
+             scan p;
+             let ok ls = arena_check hs (cut ls p) in
+             (* in the order the program reaches them: a call before the lines of the function called *)
+             let all = List.rev (List.fold_left (fun a l -> if List.mem l a then a else l :: a) [] (lns p)) in
+             (* the lines that follow no pointer first *)
+             let all = let d, o = List.partition (fun l -> List.mem l !der) all in o @ d in
+             if ok all then ignore (List.fold_left (fun cuts l ->
+                 let c = List.filter ((<>) l) cuts in
+                 if ok c then c else (Printf.printf "PTR\t%s\t%d\n%!" h.fn_name l; cuts)) all all)
+           end) f'.fl_fns;
+         (* V68: where the pointer check covers the root, only the indexes and divisions are left *)
+         let open_of h p = List.sort_uniq compare ((if arena_root f' h then bounds_fails_pt else bounds_fails) p) in
+         let roots = List.filter (fun h -> h.fn_kind = FRoot) f'.fl_fns in
+         let all = List.map (fun h ->
+           let ns = Array.of_list (names f' h) in
+           let p = elab_root f' h in
+           let o = open_of h p in
+           List.iter (fun x -> Printf.printf "OPEN\t%s\t%s\t%d\t%s\n%!" h.fn_name (Zbig.to_string x.f_line) x.f_kind
+               (if x.f_own < Array.length ns then ns.(x.f_own) else "")) o;
+           (h, ns, p, o)) roots in
+         (* would a range test on the values that come from outside settle them? Each such value is
+            read by SInput and then brought into its type; try the test right after that. *)
+         List.iter (fun (h, ns, p, o) ->
+           let name x = if x < Array.length ns then ns.(x) else "" in
+           let rec ins s = match s with
+             | SSeq (SInput x, r) when (let n = name x in n <> "" && not (String.contains n '$')) -> x :: ins r
+             | SSeq (a, b) | SIf (_, a, b) -> ins a @ ins b
+             | SInputOr (x, b) -> (if name x <> "" && not (String.contains (name x) '$') then [x] else []) @ ins b
+             | SInput x -> let n = name x in if n <> "" && not (String.contains n '$') then [x] else []
+             | SWhile (_, b) | SOwner (_, _, _, b) | SCallF (_, _, _, _, b) -> ins b
+             | _ -> [] in
+           let xs = List.sort_uniq compare (ins p) in
+           if o <> [] && xs <> [] then begin
+             let z = Zbig.of_int in
+             let rec guard xs lo hi s = let g = guard xs lo hi in match s with
+               | SAssign (x, EMod (_, _, EVar y)) when x = y && List.mem x xs ->
+                 SSeq (s, SIf (EAnd (ENot (ELt (EVar x, EConst (z lo))), ENot (ELt (EConst (z hi), EVar x))), SSkip, SStop))
+               | SSeq (a, b) -> SSeq (g a, g b) | SIf (c, a, b) -> SIf (c, g a, g b)
+               | SWhile (c, b) -> SWhile (c, g b) | SOwner (o, k, q, b) -> SOwner (o, k, q, g b)
+               | SInputOr (x, b) -> SInputOr (x, g b) | s -> s in
+             let count xs lo hi = List.length (open_of h (guard xs lo hi p)) in
+             let n0 = List.length o in
+             let best = List.fold_left (fun (b, r) (lo, hi) -> if b = 0 then (b, r) else
+               let n = count xs lo hi in if n < b then (n, Some (lo, hi)) else (b, r)) (n0, None)
+               [(0, 1000000); (1, 1000000); (2, 1000000); (1, 10000)] in
+             match best with
+             | n, Some (lo, hi) ->
+               let keep = List.fold_left (fun keep x -> let k = List.filter ((<>) x) keep in
+                 if k <> [] && count k lo hi = n then k else keep) xs xs in
+               Printf.printf "HINT\t%s\t%d\t%d\t%d\t%d\t%s\n%!" h.fn_name lo hi n0 n (String.concat " " (List.map name keep))
+             | _ -> () end) all
+       | None -> ())
   | _ :: "run" :: prog :: rname :: fuel :: inputs ->
       let f0 = file (parse (read_file prog)) in
-      let f = match desugar_file f0 with Some f' -> f' | None -> failwith "desugar failed" in
+      let f = match desugar_file f0, lazy (desugar_file (with_any_div f0)) with
+        | Some f', _ when check_file f0 -> f' | _, lazy (Some f') -> f' | Some f', _ -> f' | _ -> failwith "desugar failed" in
       let rt = List.find (fun h -> h.fn_name = rname) f.fl_fns in
       let inp = List.map zz inputs and fuel = int_of_string fuel in
       let s = elab_root f rt and ns = names f rt in

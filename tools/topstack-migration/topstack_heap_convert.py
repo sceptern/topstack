@@ -31,14 +31,20 @@ anyway, and the check is run again. Each removal is reported: memory then comes 
 the Scope's brace rather than at the delete.
 """
 from __future__ import annotations
-import argparse, re, shutil, subprocess, sys, tempfile
+import argparse, functools, gc, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 from clang import cindex as cl
 
 K = cl.CursorKind
+# C++20 nodes libclang 18 reports and its Python bindings have no names for: without one, looking at
+# such a node's kind raises
+for _id, _name in ((152, "CXX_ADDRSPACE_CAST_EXPR"), (153, "CONCEPT_SPECIALIZATION_EXPR"), (154, "REQUIRES_EXPR"), (155, "CXX_PAREN_LIST_INIT_EXPR")):
+    try: K.from_id(_id)
+    except ValueError: setattr(K, _name, K(_id))
 HEADERS = ["#include <topstack/heap_pool.hpp>", "#include <topstack/stack.hpp>"]
 
 
+@functools.lru_cache(None)
 def system_includes(cxx="c++"):
     try:
         p = subprocess.run([cxx, "-E", "-x", "c++", "-", "-v"], input="", text=True, capture_output=True, check=True)
@@ -48,15 +54,33 @@ def system_includes(cxx="c++"):
     return [x for l in b.splitlines() if l.strip() for x in ("-isystem", l.strip())]
 
 
+_PARSED = {}
+
+
 def parse(path: Path, flags):
-    tu = cl.Index.create().parse(str(path), args=list(flags) + system_includes())
-    errs = [d for d in tu.diagnostics if d.severity >= cl.Diagnostic.Error]
-    return tu, errs
+    """Parses a file; a file parsed before with the same text and flags gives the same tree (most
+    passes change nothing, so the next pass would parse the same text again)."""
+    args = list(flags) + system_includes()
+    key = (str(path), Path(path).read_bytes(), tuple(args))
+    if key not in _PARSED:
+        tu = cl.Index.create().parse(str(path), args=args, options=cl.TranslationUnit.PARSE_PRECOMPILED_PREAMBLE)
+        errs = [d for d in tu.diagnostics if d.severity >= cl.Diagnostic.Error]
+        while len(_PARSED) >= 2: _PARSED.pop(next(iter(_PARSED)))
+        gc.collect()          # a dropped tree is held by cycles, and can be 100 MB
+        _PARSED[key] = tu, errs
+    return _PARSED[key]
+
+
+def children(c):
+    """A cursor's children; at the top of the file, only those written in the file itself (the
+    headers it includes hold tens of thousands of nodes no pass looks at)."""
+    if c.kind != K.TRANSLATION_UNIT: return c.get_children()
+    return [x for x in c.get_children() if x.location.file is not None and x.location.file.name == c.spelling]
 
 
 def walk(c, parent=None):
     yield c, parent
-    for x in c.get_children():
+    for x in children(c):
         yield from walk(x, c)
 
 
@@ -349,10 +373,14 @@ def run_verify(args, path, vflags):
     out = p.stdout + p.stderr
     problems = []
     for l in out.splitlines():
-        m = re.match(r"\s*problem: line (\d+): ([^:]+): ([A-Z_]+): (.*)", l)
+        m = re.match(r"\s*problem: line (\d+): ((?:[^:]|::)+): ([A-Z_]+): (.*)", l)
         if m: problems.append((int(m.group(1)), m.group(2), m.group(3), m.group(4))); continue
         m = re.match(r"\s*problem: \S+ line (\d+): (.*)", l)          # a problem of the file, not one function
         if m: problems.append((int(m.group(1)), "(file)", "FILE", m.group(2)))
+    # a function named only in the report's own lines (`Heap::extract line 72: GOOSE_REJECT - ...`)
+    seen = {(n, f) for n, f, _, _ in problems}
+    for m in re.finditer(r"^\s+(\S+) line (\d+): ([A-Z_]+) - (.*)$", out, re.M):
+        if (int(m.group(2)), m.group(1)) not in seen: problems.append((int(m.group(2)), m.group(1), m.group(3), m.group(4)))
     if not problems and re.search(r": NOT_CERTIFIED\s*$", out, re.M):
         problems.append((0, "(file)", "FILE", "the verifier did not certify the file"))
     certified = [l.strip() for l in out.splitlines() if re.match(r"\s+\S.* line \d+: CERTIFIED$", l)]
@@ -799,6 +827,47 @@ def root_scope_call(tu, path, line):
                  and c.extent.start.line == line and in_main(c, path)), None)
 
 
+def next_null_test(path: Path, flags):
+    """Tests the next pointer that is followed with no test of it around it or before it in its
+    blocks. Returns (line, name) of the test it added, or None."""
+    tu, _ = parse(path, flags)
+    me = path.resolve()
+    todo = []
+
+    def names(cond):
+        t = "".join(t.spelling for t in cond.get_tokens())
+        return {x for m in re.finditer(r"(?<![\w.>])(\w+)[!=]=(?:nullptr|NULL)|(?:nullptr|NULL)[!=]=(\w+)|(?:^|&&|\|\||[(!])(\w+)(?=$|&&|\|\||\))", t)
+                for x in m.groups() if x}
+
+    def leaves(st):
+        ks = list(st.get_children()) if st.kind == K.COMPOUND_STMT else [st]
+        return bool(ks) and ks[-1].kind in (K.RETURN_STMT, K.BREAK_STMT, K.CONTINUE_STMT)
+
+    def visit(c, ok):
+        if c.kind == K.COMPOUND_STMT:
+            ok = set(ok)
+            for st in c.get_children():
+                visit(st, ok)
+                ks = list(st.get_children())
+                if st.kind == K.IF_STMT and len(ks) == 2 and leaves(ks[1]): ok |= names(ks[0])
+                if st.kind == K.DECL_STMT and ks and "heap_new" in [t.spelling for t in st.get_tokens()]: ok.add(ks[0].spelling)
+            return
+        if c.kind in (K.IF_STMT, K.WHILE_STMT):
+            ks = list(c.get_children())
+            visit(ks[0], ok | names(ks[0]) if "&&" in [t.spelling for t in ks[0].get_tokens()] else ok)
+            for k in ks[1:]: visit(k, ok | names(ks[0]))
+            return
+        if c.kind == K.MEMBER_REF_EXPR:
+            m = re.match(r"(\w+)->", "".join(t.spelling for t in c.get_tokens()))
+            if m and m[1] != "this" and m[1] not in ok: todo.append((c.extent.start.line, m[1]))
+        for k in c.get_children(): visit(k, ok)
+
+    for f, _ in walk(tu.cursor):
+        if f.kind in (K.FUNCTION_DECL, K.CXX_METHOD) and f.is_definition() and f.extent.start.file is not None \
+                and Path(f.extent.start.file.name).resolve() == me: visit(f, set())
+    return next(((l, x) for l, x in dict.fromkeys(todo) if add_null_guard(path, flags, l, x)), None)
+
+
 def maybe_null_use(path: Path, flags, fname):
     """(line, var) of the first `var->` in function fname, where var is a pointer that may be null
     there as Goose sees it: no enclosing `if (var != nullptr)` / `while (var != nullptr)`, no
@@ -806,6 +875,7 @@ def maybe_null_use(path: Path, flags, fname):
     is only ever set from heap_new or an Escape."""
     tu, _ = parse(path, flags)
     me = path.resolve()
+    fname = fname.split("::")[-1]
     fn = next((c for c, _ in walk(tu.cursor) if c.kind in (K.FUNCTION_DECL, K.CXX_METHOD) and c.is_definition()
                and c.spelling == fname and c.extent.start.file is not None
                and Path(c.extent.start.file.name).resolve() == me), None)
@@ -955,6 +1025,7 @@ def drop_delete(path: Path, flags, line, root_ok=False):
 
 
 def main():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     argv = sys.argv[1:]
     flags = []
     if "--" in argv:
@@ -986,9 +1057,21 @@ def main():
         return 2
     text = sw.result()
     out.write_text(text)
+    if sw.targets:
+        from certify_rewrites import compiles
+        if not compiles(out, flags):
+            # e.g. a new in a template whose arguments heap_new cannot forward
+            out.write_bytes(sw.src)
+            if not compiles(out, flags): out.write_text(text)          # nor does the original
+            else:
+                print(f"{out}: the program with heap_new does not compile, so its new and delete are left as written")
+                sw.counts = {"new": 0, "delete": 0}; sw.unsure = []
     print(f"{out}: {sw.counts['new']} new -> heap_new, {sw.counts['delete']} delete -> heap_delete")
-    for line, why in sorted(sw.skipped): print(f"  left as written, line {line}: {why}")
-    if sw.unsure:
+    # --auto-certify turns many new[] arrays into GrowBufs later on: those are reported once it has run
+    arrays = [(l, w) for l, w in sw.skipped if "HeapPool has no arrays" in w] if a.auto_certify else []
+    for line, why in sorted(sw.skipped):
+        if (line, why) not in arrays: print(f"  left as written, line {line}: {why}")
+    if sw.unsure and not a.auto_certify:
         print(f"  check by hand: the new on line(s) {', '.join(map(str, sw.unsure))} was left as written and its "
               "result goes somewhere this tool can't follow; a converted heap_delete of it would abort")
     if a.hoist_print_args:
@@ -999,6 +1082,12 @@ def main():
         import certify_rewrites
         done = certify_rewrites.apply_all(out, flags)
         if done: print("  rewrote toward the certified subset: " + ", ".join(f"{n} {k}" for n, k in done))
+        if arrays:
+            code = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', "", out.read_text(errors="replace"), flags=re.S)
+            left = re.search(r"\bnew\b[^;({]*\[|\bdelete\s*\[", code)
+            if not left: print(f"  {len(arrays)} new[] and delete[] became GrowBufs")
+            else:
+                for line, why in sorted(arrays): print(f"  left as written, or in part, line {line}: {why}")
 
     def scopes():
         if a.scopes:
@@ -1103,6 +1192,17 @@ def main():
                             print(f"  checked {fld} for null at line {at}: the checker can't see that it is set there")
                             dropped += 1
                             continue
+                # V68, the proof about pointers: it names the line and the pointers followed there;
+                # when those are tested already, an earlier one in the same loop is the one to test
+                if kind == "NOT_PROVED" and re.match(r"cannot (?:show that .*not null here|show that every pointer|follow the pointers)", msg):
+                    names = [x for x in re.findall(r"`([\w.]+)`", msg.split(";")[0])]
+                    hit = next(((line, x) for x in names if add_null_guard(out, flags, line, x)), None)
+                    hit = hit or next_null_test(out, flags)
+                    if hit:
+                        print(f"  checked {hit[1]} for null at line {hit[0]}: the checker can't see that it is set there")
+                        dropped += 1
+                        break
+                    continue
                 # Goose's own refusal names no variable: guard the first pointer Goose sees as optional
                 if kind == "GOOSE_REJECT" and "optional value must be narrowed" in msg:
                     hit = maybe_null_use(out, flags, fn)
@@ -1129,11 +1229,17 @@ def main():
             scopes()
             uaf = find_uaf(out, flags)
             continue
-        for c in certified: print("  verifier:", c)
+        opened = []
+        if not any(kind == "NOT_PROVED" for _, _, kind, _ in problems):
+            for c in certified: print("  verifier:", c)
         for line, fn, kind, msg in problems:
             hint = None if any(u[0] == line for u in uaf) else next((h for p, h, _ in HINTS if re.search(p, msg)), None)
+            if kind == "NOT_PROVED": opened.append((line, fn, msg)); continue
             print(f"  verifier refused line {line} in {fn} ({kind}): {msg}")
             if hint: print(f"    what it means: {hint}")
+        if opened:
+            print("  not certified: nothing was added to the program for these lines. Each needs a test of yours, or a fix:")
+            for line, fn, msg in opened: print(f"    line {line} in {fn}: not proved: {msg}")
         return 0 if not problems and not uaf else 1
     return 1
 
