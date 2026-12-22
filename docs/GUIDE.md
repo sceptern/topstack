@@ -43,6 +43,7 @@ The pieces of topstack in detail, how to use them, and how they work. The
 | `topstack/records.hpp` | `RecordBuf<Kinds...>`, `Text`, `Array`: records of different sizes |
 | `topstack/slot_pool.hpp` | `SlotPool<T>`: objects freed one at a time |
 | `topstack/slot_array.hpp` | `SlotArray<T>`: slots at positions you choose, each empty or full |
+| `topstack/str.hpp` | `Str`: a string whose characters never move |
 | `topstack/hash_map.hpp` | `HashMap<K, V>`: a hash map looked up by index |
 | `topstack/heap_pool.hpp` | `heap_new`, `heap_delete`, `Escape<T>`: heap objects in a pool per type, freed by Scopes |
 | `topstack/safe_ptr.hpp` | `Tracked<T>`, `SafePtr<T>`: pointers that know when their object is gone |
@@ -519,6 +520,39 @@ slots.for_each([](std::size_t i, Connection& c) { /* full slots only */ });
 - **Each slot has a mark byte**: 0 when empty, 1 to 255 when full. A container can keep a
   small tag of its own there (`set_mark`) and scan `marks()` without touching the slots.
 - The slots and the marks each grow on a stack of their own from a `StackSet`.
+
+### `Str`: a string whose characters never move
+
+`<topstack/str.hpp>`. A string that can grow without moving, so pointers to its characters
+stay good until it is freed or cut shorter:
+
+```cpp
+topstack::Scope s;
+topstack::Str a = "user:";        // freed when s closes
+topstack::Str b = "other";
+a += "12345";                     // b may be in the way: then a goes on in another piece
+topstack::Str k = topstack::Str::keep("for later");   // no Scope owns it: k.free() ends it
+```
+
+A `Str` is 8 bytes. Copying it gives another name for the same string; `copy()` makes a new
+one. Using a string that was freed, or whose `Scope` has closed, stops the program. `s[i]` is
+not checked against `size()`. Certified code can't use `Str` yet.
+
+A string that grew may be in several pieces. How to use it fast:
+
+| To | Use |
+|---|---|
+| go through every character | `for (char c : s)` |
+| use `s[i]` in a loop, string in one piece | `std::string_view v = s.view();` then `v[i]` |
+| the same, maybe in several pieces | `auto r = s.reader();` then `r[i]`, or `s.flat().view()` |
+| keep a string in one piece | `s.reserve(n)` while it is empty |
+| join strings many times | one string: `clear()`, then `+=` |
+| sort many strings | sort their views |
+| look up by string | `HashMap<Str, V>` |
+| name a part of a text that stays | a `std::string_view`, no `Str` |
+
+`view()` of a string in several pieces stops the program. Short strings made and dropped at
+once are slower than `std::string`'s, which keeps them inside itself.
 
 ### `SlotPool<T>`: objects freed one at a time
 

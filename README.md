@@ -127,6 +127,7 @@ buf.push(Node{1, l, r});         // stops (debug): the temporary is on the nativ
 | `SlotPool<T>` | objects freed one at a time, slots reused |
 | `SlotArray<T>` | slots at positions you choose, each empty or full |
 | `HashMap<K, V>` | a hash map: integer, plain-struct and `string_view` keys, looked up by index |
+| `Str` | a string that grows without moving, so pointers into it stay good |
 | `HeapPool`: `heap_new`, `heap_delete`, `Escape<T>` | heap objects, in a pool per type; inside a `Scope` they're freed at its closing brace |
 | `Tracked<T>`, `SafePtr<T>` | pointers that stop the program if used after their object is gone |
 | `StackResource` | the standard `std::pmr` containers on a stack |
