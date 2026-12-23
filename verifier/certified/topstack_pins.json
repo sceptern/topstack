@@ -17,7 +17,8 @@
   "topstack/slot_array.hpp": "e8e3cba9bf21ec140a7bbccc0c65b5b3957ab4bc74735023efb5715bfe71f053",
   "topstack/slot_pool.hpp": "f436158f07f1ba87b0e8212173fb58114cf6b989cc5feb67f04a3c66be2bd3a0",
   "topstack/stack.hpp": "9dbd25d66507bc03076b572b82dc9d7becd4842b4b751c1ad2e9f3bb5d91e87e",
-  "topstack/stack_set.hpp": "d8768d4dc288131e6da2e91a90c55a2f6718715117d2c8ea5235078e93a02655"
+  "topstack/stack_set.hpp": "d8768d4dc288131e6da2e91a90c55a2f6718715117d2c8ea5235078e93a02655",
+  "topstack/str.hpp": "22bf11bbcfde8fbfbb38876e2662a237ebdbf2f61293ffa02b6ac9869de37854"
  },
  "notes": "SHA-256 of the TopStack headers the verifier was validated against (this checkout's include/). certify.py refuses other headers. After changing a header, rerun the long tests in topstack_proofs (differential tests and mutants), then update these digests."
 }

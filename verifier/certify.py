@@ -435,6 +435,10 @@ def typedef_rules(tu) -> list[str]:
             if q is not None and q.kind == K.NAMESPACE and q.spelling == "std": return True
         return p is not None and p.kind == K.TRANSLATION_UNIT
     for c in tu_index(tu)["typedefs"]:              # V47: declarations named like the standard types
+        if (c.location.file is not None and header_kind(c.location.file.name)[1] in PINS and not scope_ok(c)
+                and c.kind in (K.TYPEDEF_DECL, K.TYPE_ALIAS_DECL, K.USING_DECLARATION)
+                and (c.kind == K.USING_DECLARATION or c.underlying_typedef_type.get_canonical().spelling == astcmp.STD_TYPEDEFS[c.spelling])):
+            continue        # V69: a pinned TopStack header's own name for the same type, inside its namespace
         if not in_system(c):
             problems.append(f"line {c.location.line}: {c.spelling} is a standard integer type name; declare nothing with it")
         elif c.kind in (K.TYPEDEF_DECL, K.TYPE_ALIAS_DECL) and scope_ok(c):
@@ -442,6 +446,21 @@ def typedef_rules(tu) -> list[str]:
             if got != astcmp.STD_TYPEDEFS[c.spelling]:
                 problems.append(f"{c.spelling} is {got} here, not {astcmp.STD_TYPEDEFS[c.spelling]} (not an LP64 target?)")
     return problems
+
+def str_node(c) -> bool:
+    """V69 (TRUSTED): a use of TopStack that is only about topstack::Str (and names nothing else of it)."""
+    names = set(re.findall(r"topstack::(\w+)", c.type.get_canonical().spelling))
+    r = c.referenced
+    return names <= {"Str"} and (r is None or r.kind == K.NAMESPACE or r.location.file is None
+                                 or header_kind(r.location.file.name)[1] in ("topstack/str.hpp", "project", "system"))
+
+def string_main(f, include) -> bool:
+    """V69 (TRUSTED): `main` when all it uses of TopStack is Str: then it is ordinary code, which makes
+    strings, gives them to roots and reads them. A string is checked at each use, and certified code
+    takes any length and contents a string of the caller may have (st_file in Surface.v), also after
+    an island. Any other function that uses TopStack is certified code."""
+    return f.kind == K.FUNCTION_DECL and f.spelling == "main" \
+        and all(str_node(x) or not topstack_node(x, include) for x in f.walk_preorder())
 
 def glue_rules(path: Path, tu, include, cert_extents, helpers, objects, project_headers) -> list[str]:
     """Ordinary code in the file (everything outside the certified declarations) stays
@@ -457,6 +476,8 @@ def glue_rules(path: Path, tu, include, cert_extents, helpers, objects, project_
         ordinary_files = {str(path), *map(str, project_headers)}
     location_paths = {}
     problems = []
+    mains = [(f.extent.start.offset, f.extent.end.offset) for f in tu_index(tu)["fns"]
+             if in_file(f, path) and f.is_definition() and string_main(f, include)]
     # V46 (TRUSTED): in a project header, a function declaration without a body or default
     # arguments may name TopStack types. It has no code; ordinary code cannot call it
     # (calling it takes a TopStack value, and ordinary code has none); certified code can
@@ -482,6 +503,7 @@ def glue_rules(path: Path, tu, include, cert_extents, helpers, objects, project_
                                      for a, b in header_decls.get(file, ())):
             continue
         if topstack_node(c, include):
+            if file == str(path) and str_node(c) and any(a <= c.extent.start.offset < b for a, b in mains): continue      # V69
             problems.append(f"{file} line {c.location.line}: TopStack is used outside the certified code")
             break
         if c.kind in (K.CALL_EXPR, K.DECL_REF_EXPR, K.MEMBER_REF_EXPR) and c.referenced is not None \
@@ -561,6 +583,13 @@ def deep(c):
     c = strip(c)
     while c.kind in (K.UNEXPOSED_EXPR, K.CALL_EXPR) and len(kids(c)) == 1 and c.spelling in ("", c.type.spelling):
         c = strip(kids(c)[0])
+    return c
+
+def sdeep(c):
+    """V69: strip() through the copies and conversions that make a Str of a Str."""
+    c = strip(c)
+    while c.kind == K.CALL_EXPR and c.spelling == "Str" and len(list(c.get_arguments())) == 1:
+        c = strip(list(c.get_arguments())[0])
     return c
 
 def index_parts(call):
@@ -670,7 +699,7 @@ def struct_of(c) -> str:
 # V21: the C++ spelling of a scalar atom, as Coq's cty prints it (template instance names)
 CTY = {"int": "int", "char": "char", "u32": "unsigned", "i64": "long long", "u64": "unsigned long long",
        "bool": "bool", "f32": "float", "f64": "double", "i8": "signed char", "u8": "unsigned char",
-       "i16": "short", "u16": "unsigned short"}
+       "i16": "short", "u16": "unsigned short", "str": "topstack::Str"}
 
 def is_lambda_type(t) -> bool:
     return t.get_canonical().spelling.startswith("(lambda at ")
@@ -690,7 +719,30 @@ def link_ty(t: str):
 SCAL = {"int": "int", "char": "char", "unsignedint": "u32", "long": "i64", "longlong": "i64",
         "unsignedlong": "u64", "unsignedlonglong": "u64", "bool": "bool",
         "float": "f32", "double": "f64",                    # V13
-        "short": "i16", "unsignedshort": "u16", "signedchar": "i8", "unsignedchar": "u8"}   # V15
+        "short": "i16", "unsignedshort": "u16", "signedchar": "i8", "unsignedchar": "u8",   # V15
+        "topstack::Str": "str"}                             # V69: a handle, a scalar of its own
+
+STR = "topstack::Str"
+STR_FORMS = ("a Str is used through `=`, `+=` with a string or a char, `+`, `==` and the other comparisons, `s[i]`, `s.size()`, "
+             "`s.empty()`, `s.copy()`, `s.substr(i, n)`, `s.find(x, i)`, `s.append_int(n);`, `s.clear();`, `s.truncate(n);`, "
+             "`s.pop_back();`, `s.reserve(n);`, `s.free();`, `s.alive()`, `topstack::Str::keep(s)` and `s.write(stdout);`")
+
+def str_ref(c):
+    """V69: the function of str.hpp a call names, or None."""
+    r = c.referenced if c.kind == K.CALL_EXPR else None
+    if r is None or r.location.file is None or not r.location.file.name.endswith("topstack/str.hpp"): return None
+    return r.spelling
+
+def str_codes(c) -> list:
+    """V69: the bytes of an ordinary string literal, as written (adjacent literals joined)."""
+    import ast
+    out = b""
+    for t in ts(c):
+        if not re.fullmatch(r'"(?:[^"\\]|\\.)*"', t, re.S): raise NotCertifiable(f"string literal {t[:40]}")
+        body = re.sub(r"\\(.)", lambda m: {"?": "?", "e": "\\x1b", "E": "\\x1b"}.get(m[1], m[0]), t[1:-1], flags=re.S)
+        out += ast.literal_eval('b"' + "".join(ch if ord(ch) < 128 else "".join(f"\\x{b:02x}" for b in ch.encode()) for ch in body) + '"')
+    if 0 in out: raise NotCertifiable("a string literal with a zero byte (C++ ends the text there)")
+    return list(out)
 
 def elem(s: str) -> str:
     if s in SCAL: return SCAL[s]
@@ -876,6 +928,7 @@ class Parser:
     def expr(self, c):
         if DFLT and isinstance(c, cl.Cursor) and c in DFLT: c = DFLT[c]           # V25: a default argument
         c = strip(c); k = c.kind; ks = kids(c)
+        if (sf := self.str_form(c)) is not None: return sf                                # V69
         if (eo := esc_obj(c, star=True)) is not None: return f"(deref {self.name(eo)})"   # V49: *e
         if k == K.INTEGER_LITERAL:
             return self.num(c, "")
@@ -929,7 +982,9 @@ class Parser:
             return f"(var {v})" if kd == "name" else self.strlit(c)
         if k == K.CHARACTER_LITERAL:
             lit = ts(c)[0]
-            if not re.fullmatch(r"'[^'\\]'", lit): raise NotCertifiable(f"character literal {lit}")
+            esc = {"0": 0, "a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, "'": 39, "\\": 92, '"': 34}   # V69
+            if (m := re.fullmatch(r"'\\([0abtnvfr'\\\"])'", lit)): return f"(chr {esc[m[1]]})"
+            if not re.fullmatch(r"'[^'\\]'", lit) or ord(lit[1]) > 126: raise NotCertifiable(f"character literal {lit}")
             return f"(chr {ord(lit[1])})"
         if k == K.UNARY_OPERATOR:
             op = ts(c)[0]
@@ -1015,6 +1070,70 @@ class Parser:
             raise NotCertifiable("a template's body calls something that depends on its type parameters "
                                  "(a member of a T-typed value, or an overloaded function): outside the subset")
         raise NotCertifiable(f"expression {k.name}")
+
+    def str_form(self, c):
+        """V69: an expression whose value is a Str, or that asks one something; None for anything else."""
+        def call(op, *a):
+            s = self.site; self.site += 1
+            return f"(xcall {s} {op} {' '.join(a)})"
+        k = c.kind
+        if k == K.STRING_LITERAL:
+            return call("$slit", *(f"(num {b})" for b in str_codes(c)))
+        if k == K.UNARY_OPERATOR and kids(c) and str_ref(e := strip(kids(c)[0])) == "operator==" and ts(c)[:1] != ["!"]:
+            a = list(e.get_arguments())
+            return call("$sne", self.expr(a[0]), self.expr(a[1]))
+        if k != K.CALL_EXPR: return None
+        if c.spelling == "basic_string_view" and len(list(c.get_arguments())) == 1 \
+                and strip(list(c.get_arguments())[0]).kind == K.STRING_LITERAL and plain_ty(ctype(c.type)) == SV:
+            return self.expr(list(c.get_arguments())[0])
+        if c.spelling in ("operator<", "operator>", "operator<=", "operator>=") and kids(c) \
+                and str_ref(e := strip(kids(c)[0])) == "operator<=>":
+            a = list(e.get_arguments())
+            return call({"<": "$slt", ">": "$sgt", "<=": "$sle", ">=": "$sge"}[c.spelling[8:]], self.expr(a[0]), self.expr(a[1]))
+        f = str_ref(c)
+        if f is None: return None
+        a = [x for x in c.get_arguments()]
+        if f == "Str":
+            if not a: return "(numt str 0)"
+            if len(a) == 1: return self.expr(a[0])
+        if f == "operator+": return call("$scat", self.expr(a[0]), self.expr(a[1]))
+        if f == "operator==": return call("$seq", self.expr(a[0]), self.expr(a[1]))
+        if f == "keep" and len(a) == 1: return call("$skeep", self.expr(a[0]))
+        if f in ("size", "operator[]"): return None                     # as a GrowBuf's
+        if f in ("empty", "alive", "copy", "substr", "find") and kids(c):
+            m = strip(kids(c)[0])
+            given = [x for x in a if ts(x)]                              # (not the defaults)
+            if m.kind == K.MEMBER_REF_EXPR and kids(m):
+                return call({"empty": "$sempty", "alive": "$salive", "copy": "$scopy", "substr": "$ssub", "find": "$sfind"}[f],
+                            self.expr(kids(m)[0]), *(self.expr(x) for x in given))
+        raise NotCertifiable(f"{STR_FORMS} (`{f}` here)")
+
+    def str_item(self, c):
+        """V69: a statement on a Str: x = e;  x += e;  x.append_int(e);  x.clear(); ..."""
+        f = str_ref(c)
+        if f is None: return None
+        a = list(c.get_arguments())
+        if f == "operator=" and len(a) == 2:
+            lhs, rhs = strip(a[0]), a[1]
+            if self.is_call(sdeep(rhs)):
+                if self.chain(lhs)[0] != "name": raise NotCertifiable("a call's result stored straight into a field: put it in a variable first")
+                return self.call(sdeep(rhs), f"(set {self.name(lhs)})")
+            _, write = self.lvalue(lhs)
+            return write(self.expr(rhs))
+        if f == "operator+=" and len(a) == 2:
+            return f"(strop += {self.str_var(a[0])} {self.expr(a[1])})"
+        if kids(c) and strip(kids(c)[0]).kind == K.MEMBER_REF_EXPR and kids(strip(kids(c)[0])):
+            x = kids(strip(kids(c)[0]))[0]
+            if f in ("append_int", "reserve", "truncate") and len(a) == 1: return f"(strop {f} {self.str_var(x)} {self.expr(a[0])})"
+            if f in ("clear", "free", "pop_back"): return f"(strop {f} {self.str_var(x)})"
+            if f == "write" and len(a) == 1 and deep(a[0]).spelling == "stdout": return f"(strop write {self.str_var(x)})"
+        raise NotCertifiable(f"{STR_FORMS} (`{f}` here)")
+
+    def str_var(self, x):
+        x = strip(x)
+        if x.kind not in (K.DECL_REF_EXPR, K.MEMBER_REF_EXPR) or self.chain(x)[0] != "name":
+            raise NotCertifiable("a Str is changed through a variable: `topstack::Str s = p->f;` names the same string, then `s += ...;`")
+        return self.name(x)
 
     def flt(self, c, sign):
         """A float literal (V13): its digits as written, and float (a suffix f) or double."""
@@ -1905,7 +2024,8 @@ class Parser:
                 if not init:                                        # V25: T x; assigned before any read
                     self.names.add(n)
                     return [f"(var {st} {n} (var $uninit))"], 0
-                if self.is_call(init[-1]): out.append(self.call(init[-1], f"(var {st} {n})"))
+                if self.is_call(sdeep(init[-1]) if st == "str" else init[-1]):
+                    out.append(self.call(sdeep(init[-1]) if st == "str" else init[-1], f"(var {st} {n})"))
                 else: out.append(f"(var {st} {n} {self.cond(init[-1]) if st == 'bool' else self.expr(init[-1])})")
             elif ty.endswith("*"):
                 extra = self.ptr_decl(elem(ty[:-1]), n, init, i, stmts, out)
@@ -2029,6 +2149,7 @@ class Parser:
             ks = kids(c)
             return [f"(while {self.cond(ks[0])} ({' '.join(self.block(body_of(ks[-1])))}))"], 0
         cc = strip(c)
+        if (si := self.str_item(cc)) is not None: return [si], 0                                       # V69
         oc = deep(c)
         if oc.kind == K.CALL_EXPR and oc.spelling == "operator=" and oc.referenced is not None \
                 and oc.referenced.kind == K.CXX_METHOD and struct_of(oc.referenced.semantic_parent) in self.structs:
@@ -2171,6 +2292,7 @@ class Parser:
             if x.kind in (K.RETURN_STMT,): return False
             if x.kind == K.DECL_REF_EXPR and x.spelling in self.names and x.referenced is not None \
                     and x.referenced.kind in (K.VAR_DECL, K.PARM_DECL) and (plain_ty(ctype(x.type)) not in SCAL
+                                                                         or plain_ty(ctype(x.type)) == STR              # V69
                                                                          or plain_ty(ctype(x.type)).rstrip("&") in DEP_ARGS):
                 return False
             if x.kind == K.MEMBER_REF_EXPR and self.this is not None and (not kids(x) or strip(kids(x)[0]).kind == K.CXX_THIS_EXPR):
@@ -2265,6 +2387,7 @@ def param_sexp(p) -> str:
     if t in SCAL: return f"(val {SCAL[t]} {n})"
     if (sg := fnptr_sig(t)) is not None:                                    # V23
         return f"(fnp {sg[0]} (pts {' '.join(sg[1])}) {n})"
+    if t == "const" + STR + "&": raise NotCertifiable("a Str is passed by value (8 bytes, the same string), or as `topstack::Str&` to be set")     # V69
     if t.endswith("&") and t[:-1] in SCAL: return f"(ref {SCAL[t[:-1]]} {n})"
     if t == SV: return f"(view {n})"                                         # V43
     if t in (SV + "&", "const" + SV + "&"): raise NotCertifiable("a std::string_view is passed by value, not by reference")
@@ -2678,6 +2801,7 @@ def global_sexp(g, written: bool) -> str:
             raise NotCertifiable(f"global {g.spelling}: a GrowBuf or object global has no initializer")
         if m: return f"(global 4 mut {elem(m[1])} {g.spelling} (num 0))"
         return f"(global 5 mut {t} {g.spelling} (num 0))"
+    if t == STR: raise NotCertifiable(f"global {g.spelling}: a Str is a local, a parameter or a field")      # V69
     if t not in SCAL: raise NotCertifiable(f"global {g.spelling} of a scalar type")
     init = [x for x in kids(g) if x.kind not in (K.TYPE_REF, K.NAMESPACE_REF)]
     if len(init) != 1: raise NotCertifiable(f"global {g.spelling} has one initializer")
@@ -2754,6 +2878,10 @@ def struct_sexp(sd, ctx) -> str:
                 fields.append(f"(scalar {t} {f.spelling} (var $vinit))")
             elif t in SCAL and t in TPARAMS.values() and not init:                  # V39: T f; holds a struct T
                 fields.append(f"(struct {t} {f.spelling})")
+            elif t == STR:                                                          # V69
+                if any(str_ref(x) != "Str" or list(x.get_arguments()) for x in init if x.kind == K.CALL_EXPR) or "=" in ts(f) or "{" in ts(f):
+                    raise NotCertifiable("a Str field has no initializer (it starts empty)")
+                fields.append(f"(scalar str {f.spelling} (numt str 0))"); fdl.append("(numt str 0)"); continue
             elif t in SCAL:
                 if not init: raise NotCertifiable("a scalar field needs an initializer")
                 fields.append(f"(scalar {SCAL[t]} {f.spelling} {Parser({}, 'void').expr(init[-1])})")
@@ -2826,6 +2954,7 @@ def certified_sets(fns, structs, include, *, require_named=False, island_spans=(
     """The certified functions: those that use TopStack, and the file functions they (or
     the certified structs' methods) call. The certified structs: those that use
     TopStack, and the file structs certified code names."""
+    fns = [f for f in fns if not string_main(f, include)]                 # V69
     by_usr = {f.get_usr(): f for f in fns}
     sts = {s.spelling: s for s in structs}
     tref = record_name

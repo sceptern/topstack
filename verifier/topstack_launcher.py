@@ -134,7 +134,7 @@ def certified_invocation(args):
             raise ValueError(f"compile flag {flag!r} is not allowed on the certified path")
     return Path(src), options
 
-def restricted_copy(src, include, cxx, flags):
+def restricted_copy(src, include, cxx, flags, loops=False):
     """V32: the copy with `__restrict` added, its search flag and its count, or None."""
     import tempfile
     from auto_restrict import rewrite
@@ -142,7 +142,7 @@ def restricted_copy(src, include, cxx, flags):
     from clangutil import system_includes
     norm = normalize_flags(flags)
     user = [f for f in norm if f.startswith(("-D", "-U", "-I", "-iquote", "-isystem", "-std="))]
-    text, marked = rewrite(src, ["-std=c++20", *user, "-I" + str(include), *system_includes(cxx)])
+    text, marked = rewrite(src, ["-std=c++20", *user, "-I" + str(include), *system_includes(cxx)], loops=loops)
     if text is None:
         return None
     out = next((f[2:] for f in norm if f.startswith("-o") and len(f) > 2), None)
@@ -249,9 +249,10 @@ def certified_gate(src, include, cxx, goose, flags, *, audit):
         return certify_cached(path, include, goose, cxx, flags, cache=cache, native=native, summaries=sdir,
                               summary_out=sdir / summary_name(src) if sdir else None)
     rep, compiled, extra, copy, made = None, src, [], None, None
-    if os.environ.get("TOPSTACK_AUTO_RESTRICT", "1") != "0":
+    # V69: first with loops over local byte buffers in functions of their own, then without
+    for loops in ((True, False) if os.environ.get("TOPSTACK_AUTO_RESTRICT", "1") != "0" else ()):
         try:
-            made = restricted_copy(src, include, cxx, flags)
+            made = restricted_copy(src, include, cxx, flags, loops)
         except (OSError, ValueError, UnicodeError) as exc:
             print(f"topstack: {src.name}: __restrict not added ({exc})", file=sys.stderr)
             made = None
@@ -265,6 +266,7 @@ def certified_gate(src, include, cxx, goose, flags, *, audit):
                 rep = dict(rep_copy, file=str(src), auto_restrict=marked)
                 compiled = copy
                 extra = [quote, f"-ffile-prefix-map={copy.parent}={src.parent}"]
+                break
             else:
                 copy = None
     if rep is None:

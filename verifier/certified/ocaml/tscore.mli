@@ -260,6 +260,8 @@ module Z :
 
   val div_eucl : Zbig.t -> Zbig.t -> Zbig.t * Zbig.t
 
+  val div : Zbig.t -> Zbig.t -> Zbig.t
+
   val modulo : Zbig.t -> Zbig.t -> Zbig.t
 
   val quotrem : Zbig.t -> Zbig.t -> Zbig.t * Zbig.t
@@ -536,6 +538,7 @@ type ety =
 | TyU8
 | TyI16
 | TyU16
+| TyStr
 
 type sbop =
 | SAnd
@@ -731,6 +734,7 @@ type item =
 | IMapDel of int * string * sx
 | ISlots of ety * string
 | ISlotOp of int * sop * string * sx list
+| IStr of string * string * sx list
 
 type lw =
 | W32
@@ -1243,6 +1247,8 @@ val is_rg : string -> bool
 
 val is_lit : env -> string -> bool
 
+val is_st : string -> bool
+
 val slots_ty : env -> string -> ety option
 
 val ptrf_ok : sdecl list -> env -> ety -> string -> string -> bool
@@ -1250,6 +1256,10 @@ val ptrf_ok : sdecl list -> env -> ety -> string -> string -> bool
 val char_ok : Zbig.t -> bool
 
 val str_ok : string -> bool
+
+val char_esc : Zbig.t -> string option
+
+val chr_ok : Zbig.t -> bool
 
 val numeric : ety option -> bool
 
@@ -1397,6 +1407,8 @@ val nl : string
 val quote : string
 
 val char_lit : Zbig.t -> string
+
+val str_chr : Zbig.t -> string
 
 val split_on : char -> string -> string list
 
@@ -1867,6 +1879,93 @@ val sl_struct : sdecl list -> fn list -> gdecl list -> sdecl -> sdecl option
 val sl_any : sdecl list -> fn list -> bool
 
 val sl_file :
+  gdecl list -> sdecl list -> fn list -> (sdecl list * fn list) option
+
+val sn : string -> string
+
+val st_max : sx
+
+val st_uses : sx -> string list
+
+val st_arg_uses : arg -> string list
+
+val st_iuses : item -> string list
+
+val is_str : ety -> bool
+
+val st_par : param -> bool
+
+val st_kind : fkind -> bool
+
+val st_any : item -> bool
+
+val st_fd : fdecl -> bool
+
+val st_fn_any : fn -> bool
+
+val sd_fns0 : sdecl -> fn list
+
+val st_keys : sdecl list -> fn list -> (string * fn) list
+
+val st_ckey : callee -> string
+
+val st_in : sdecl list -> fn list -> string list -> string -> bool
+
+val st_esc : fn list -> bool
+
+val st_builtin : string -> bool
+
+val st_xmut : sdecl list -> fn list -> string list -> sx -> bool
+
+val st_amut : sdecl list -> fn list -> string list -> arg -> bool
+
+val st_ctor : sdecl list -> fn list -> string list -> string -> bool
+
+val st_mut : sdecl list -> fn list -> string list -> item -> bool
+
+val st_fmut : sdecl list -> fn list -> string list -> fn -> bool
+
+val st_isc : string list -> string -> bool
+
+val st_rng : string -> sx -> sx
+
+type stp =
+| PQ of string
+| PC of sx
+
+val st_under : sx -> stp list -> stp list
+
+val st_sx : string list -> string -> sx -> stp list * sx
+
+val st_fault : item list
+
+val st_zero : item list
+
+val st_decl : stp list -> item list
+
+val st_read : stp list -> item list
+
+val st_len : string -> item list
+
+val st_new : string -> sx -> item list
+
+val st_grow : string -> string list -> item list
+
+val st_bad : sx -> bool
+
+val st_with : string list -> string -> string list -> string list
+
+val st_ok : sdecl list -> fn list -> string list -> sx list -> bool
+
+val st_item :
+  sdecl list -> fn list -> string list -> string list -> item list -> string
+  list -> string -> item -> (item list * string list) option
+
+val st_fn : sdecl list -> fn list -> string list -> fn -> fn option
+
+val st_struct : sdecl list -> fn list -> string list -> sdecl -> sdecl option
+
+val st_file :
   gdecl list -> sdecl list -> fn list -> (sdecl list * fn list) option
 
 val desugar_file0 : file -> file option

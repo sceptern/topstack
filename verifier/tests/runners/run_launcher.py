@@ -170,6 +170,35 @@ void kernel(int n) {
               output="off.o", extra_env={"TOPSTACK_AUTO_RESTRICT": "0"})
         if (work / "off.o.restrict").exists():
             raise AssertionError("auto __restrict off: a copy was written")
+        # V69: a loop over a function's own byte buffers is compiled as a function of its own.
+        write("bytes.cpp", """#include <cstdio>
+#include <topstack/grow_buf.hpp>
+#include <topstack/stack.hpp>
+void blend(int n, int rounds) {
+    if (n < 1 || n > 1000000) return;
+    topstack::GrowBuf<unsigned char> a;
+    topstack::GrowBuf<unsigned char> b;
+    topstack::GrowBuf<unsigned char> c;
+    for (int i = 0; i < n; i++) {
+        if (!a.push(static_cast<unsigned char>(i * 7))) return;
+        if (!b.push(static_cast<unsigned char>(i * 3))) return;
+        if (!c.push(static_cast<unsigned char>(0))) return;
+    }
+    for (int r = 0; r < rounds; r++) {
+        // mix the two
+        for (int i = 0; i < n; i++) { c[i] = static_cast<unsigned char>((a[i] + b[i] + r) / 2); }
+    }
+    int sum = 0;
+    for (int i = 0; i < n; i++) { sum += c[i]; }
+    std::printf("%d\\n", sum);
+}
+int main() { blend(1000, 3); }
+""")
+        check("auto __restrict on a loop over local byte buffers",
+              launcher + flags + ["-fwrapv", "-c", "bytes.cpp", "-o", "bytes.o"], output="bytes.o")
+        copy = (work / "bytes.o.restrict" / "bytes.cpp").read_text()
+        if copy.count("__restrict") < 3:
+            raise AssertionError(f"auto __restrict: no loop was moved\n{copy}")
         write("twice.cpp", c71.replace("add_bytes(a, b);", "add_bytes(a, a);"))
         check("auto __restrict keeps the original's refusal",
               launcher + flags + ["-fwrapv", "-c", "twice.cpp", "-o", "twice.o"],

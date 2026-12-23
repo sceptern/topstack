@@ -142,11 +142,19 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
   rewritten as a pointer test; `main(argc, argv)` programs without `new` missed an include;
   a name brought in by `using namespace std` that is overloaded crashed the tool.
 
+- (V69) **`std::string` becomes `topstack::Str`** (`string_rewrites.py`) where it is used as more
+  than a buffer of chars: locals, parameters, results, fields, vectors of strings; `+`, `+=`,
+  `substr`, `find`, comparisons, `to_string` of an int, printing. A `Str` is a name for its
+  characters, so a copy that either side later changes becomes `.copy()`. It is all or nothing for
+  a file: one use it does not know (`c_str()`, `stoi`, iterators, streams, a map with string
+  keys, a global string) leaves every string as it was, and `TOPSTACK_MIG_DEBUG=1` prints which.
+- (V69) Fixed: a `return` inside a lambda was rewritten as if it left the function around it, which
+  changed what the program did.
+
 Not converted: arrays of `std::complex` or of structs with methods, constructors or fields that are
 not numbers, and `std::sort` with a comparison of the program's own (other than `std::greater`); vectors whose rows differ in
 length; pointer arithmetic on arrays (`a + k` handed on); `std::list`, `std::set` and iterators kept
-in variables; strings built with `+`, `substr`, `find`, `to_string` or streams, strings returned by
-value; maps that are iterated or hold strings or structs; virtual functions.
+in variables; strings used through iterators, streams, `c_str()` or `stoi`; maps that are iterated or hold strings or structs; virtual functions.
 
 Every rewrite keeps the program's behaviour, except that a failed `push` or an added null test
 stops where the original would run out of memory or crash. The tool still adds null tests for

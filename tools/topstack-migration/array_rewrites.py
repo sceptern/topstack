@@ -29,7 +29,7 @@ from clang import cindex as cl
 
 import certify_rewrites as cr
 from certify_rewrites import (K, ROOT, _apply, _body, _indent_at, _kids, _mine, _parse, _scalar, _semi_end, _strip,
-                              _txt, _walk)
+                              _in_lambda, _txt, _walk)
 
 FUNC = (K.FUNCTION_DECL, K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR)
 LOOPS = (K.FOR_STMT, K.WHILE_STMT, K.DO_STMT, K.CXX_FOR_RANGE_STMT)
@@ -489,6 +489,7 @@ def casts(path, flags):
     u = Unit(path, flags)
     if u.errs: return 0
     edits, seen, bools = [], set(), []
+    has_str = b"topstack::Str" in u.src
     def put(e, to):
         s = _strip(e)
         while s.kind == K.UNEXPOSED_EXPR and _kids(s): s = _strip(_kids(s)[0])
@@ -498,13 +499,16 @@ def casts(path, flags):
         if s.kind == K.UNARY_OPERATOR and re.fullmatch(r"-\s*\d+", u.text(s)) and _RANK.get(to, (0,))[0]: return
         lo, hi = e.extent.start.offset, e.extent.end.offset
         if (lo, hi) in seen or not u.src[lo:hi] or u.src[hi - 1:hi] == b";": return
-        if to == "char": return                             # the subset has no cast to char
+        if to == "char" and not has_str: return             # V69: a cast to char needs the direct proof
         seen.add((lo, hi))
         if to == "bool":
             x = u.src[lo:hi].decode()
             if x.strip() in ("0", "1"): bools.append((lo, hi, "true" if x.strip() == "1" else "false")); return
             edits.append((lo, lo, "(")); edits.append((hi, hi, ") != 0")); return
         long = {"unsigned long": "std::size_t"}.get(to, to)
+        # V69: `n = v.size() - 1;` in int: the same number, and an empty v gives -1 without wrapping
+        if to == "int" and (m := re.fullmatch(r"([\w.>\[\]-]+\.size\(\)) *([-+]) *(\d+)", u.src[lo:hi].decode())):
+            edits.append((lo, hi, f"(static_cast<int>({m[1]}) {m[2]} {m[3]})")); return
         edits.append((lo, lo, f"static_cast<{long}>(")); edits.append((hi, hi, ")"))
     for c, p in _walk(u.tu.cursor):
         if not _mine(c, path): continue
@@ -514,7 +518,7 @@ def casts(path, flags):
             i = [k for k in ks if k.kind not in (K.TYPE_REF, K.NAMESPACE_REF, K.TEMPLATE_REF)]
             if i and i[-1].kind != K.INIT_LIST_EXPR: put(i[-1], _plain(c.type))
         elif c.kind == K.BINARY_OPERATOR and u.op(c) == "=" and _scalar(ks[0].type): put(ks[1], _plain(ks[0].type))
-        elif c.kind == K.RETURN_STMT and ks and _scalar(u.fn(c).result_type): put(ks[0], _plain(u.fn(c).result_type))
+        elif (c.kind == K.RETURN_STMT and not _in_lambda(c)) and ks and _scalar(u.fn(c).result_type): put(ks[0], _plain(u.fn(c).result_type))
         elif c.kind == K.CALL_EXPR and c.referenced is not None and c.referenced.canonical.hash in u.defs and c.referenced.kind in FUNC:
             for a, q in zip(c.get_arguments(), c.referenced.get_arguments()):
                 if _scalar(q.type): put(a, _plain(q.type))
@@ -911,7 +915,7 @@ def arrays_to_vectors(path, flags):
             g.edit(k, p.extent.start.offset, p.extent.end.offset, ("" if u.op(p) == "==" else "!") + f"{nm}.empty()"); continue
         if p.kind == K.UNARY_OPERATOR and u.text(p).startswith("!"):
             g.edit(k, c.extent.start.offset, c.extent.end.offset, f"(!{nm}.empty())"); continue
-        if p.kind == K.RETURN_STMT:
+        if (p.kind == K.RETURN_STMT and not _in_lambda(p)):
             f = u.fn(p)
             if f is not None and ("r", f.canonical.hash) in rets and c.kind == K.DECL_REF_EXPR and c.referenced.kind == K.VAR_DECL and k not in fixed:
                 join(k, ("r", f.canonical.hash)); continue
@@ -927,7 +931,7 @@ def arrays_to_vectors(path, flags):
     # a function's results: each return gives a tracked local, and every call's result has a place
     for k, f in rets.items():
         for x, _ in _walk(_body(f)):
-            if x.kind == K.RETURN_STMT:
+            if (x.kind == K.RETURN_STMT and not _in_lambda(x)):
                 r = _strip(_kids(x)[0]) if _kids(x) else None
                 rk = key(ref(r)) if r is not None else None
                 if rk not in keys or rk[0] != "v":
@@ -1213,7 +1217,7 @@ def returned_vectors(path, flags):
     edits = []
     for f in u.fns:
         if not _vec_of(f.result_type) or f.result_type.kind == TK.LVALUEREFERENCE: continue
-        back = {y.referenced.hash for x, _ in _walk(_body(f)) if x.kind == K.RETURN_STMT for y, _ in _walk(x)
+        back = {y.referenced.hash for x, _ in _walk(_body(f)) if (x.kind == K.RETURN_STMT and not _in_lambda(x)) for y, _ in _walk(x)
                 if y.kind == K.DECL_REF_EXPR and y.referenced is not None and _vec_of(y.type)}
         for v, p in _walk(_body(f)):
             if v.kind != K.VAR_DECL or v.hash not in back or p.kind != K.DECL_STMT or len(_kids(p)) != 1: continue
@@ -1245,7 +1249,7 @@ def returns_param(path, flags):
         if f.kind != K.FUNCTION_DECL or t.kind != TK.POINTER or f.spelling == "main": continue
         e = t.get_pointee().get_canonical()
         if not (_scalar(e) or e.kind == TK.POINTER and _scalar(e.get_pointee())): continue
-        rs = [x for x, _ in _walk(_body(f)) if x.kind == K.RETURN_STMT]
+        rs = [x for x, _ in _walk(_body(f)) if (x.kind == K.RETURN_STMT and not _in_lambda(x))]
         keys = {key(ref(_kids(r)[0])) if _kids(r) else None for r in rs}
         if len(keys) != 1 or None in keys: continue
         k = keys.pop()
@@ -1413,7 +1417,7 @@ def flat_matrices(path, flags):
             z = u.up(p); g.edit(k, z.extent.start.offset, z.extent.end.offset, f"{nm}_rows"); continue
         if p.kind == K.CXX_DELETE_EXPR and u.is_stmt(p) or p.kind == K.CALL_EXPR and p.spelling == "free" and _callee(u, p) is None and u.is_stmt(p):
             g.edit(k, *_whole(u, p), "" if c.referenced.kind == K.VAR_DECL and _last_use(u, u.fn(p), c) else f"{nm}.clear();"); continue
-        if p.kind == K.RETURN_STMT:
+        if (p.kind == K.RETURN_STMT and not _in_lambda(p)):
             f = u.fn(p)
             if f is not None and ("r", f.canonical.hash) in rets and c.referenced.kind == K.VAR_DECL:
                 join(k, ("r", f.canonical.hash)); ind = _indent_at(src, p.extent.start.offset)
@@ -1432,7 +1436,7 @@ def flat_matrices(path, flags):
                 g.edit(k, e - 1, e - 1, (", " if list(c.get_arguments()) else "") + "int& topstack_rows, int& topstack_cols")
             if c.kind == K.CALL_EXPR and _mine(c, path) and c.referenced is not None and c.referenced.canonical.hash == f.canonical.hash and nid(c) not in gone: g.drop(k)
         for x, _ in _walk(_body(f)):
-            if x.kind == K.RETURN_STMT and (not _kids(x) or key(ref(_kids(x)[0])) not in keys): g.drop(k)
+            if (x.kind == K.RETURN_STMT and not _in_lambda(x)) and (not _kids(x) or key(ref(_kids(x)[0])) not in keys): g.drop(k)
     ch = g.chosen()
     edits = [e for r in ch for e in g.edits.get(r, [])]
     if not edits or overlaps(edits): return 0
@@ -1607,7 +1611,7 @@ def _plain_struct(t):
     d = d.get_definition() or d
     fs = []
     for k in _kids(d):
-        if k.kind == K.FIELD_DECL and _scalar(k.type) and not k.type.is_const_qualified(): fs.append((k.spelling, _plain(k.type)))
+        if k.kind == K.FIELD_DECL and _el(k.type) and not k.type.is_const_qualified(): fs.append((k.spelling, _plain(k.type)))
         elif k.kind not in (K.CXX_ACCESS_SPEC_DECL,): return None
     if not fs or d.location.file.name != d.translation_unit.spelling: return None
     return fs
@@ -1805,6 +1809,14 @@ def vec_assigns(path, flags):
 _PRINTS = re.compile(r"\b(printf|puts|putchar|cout|cerr|cin|scanf|abort|exit)\b")
 
 
+def _is_ts_str(t): return re.sub(r"^const ", "", t.get_canonical().spelling) == "topstack::Str"
+
+
+def _el(t):
+    """What a GrowBuf's element or its field may be: a number, or (V69) a topstack::Str."""
+    return _scalar(t) or _is_ts_str(t)
+
+
 def _vec_of(t):
     """The element type of a std::vector of numbers (through a reference), else None."""
     t = t.get_pointee() if t.kind == TK.LVALUEREFERENCE else t
@@ -1812,7 +1824,7 @@ def _vec_of(t):
     s = re.sub(r"^const ", "", c.spelling)
     if not s.startswith("std::vector<") or c.get_num_template_arguments() < 1: return None
     e = c.get_template_argument_type(0).get_canonical()
-    return e.spelling if _scalar(e) else None
+    return e.spelling if _el(e) else None
 
 
 def _needs_bool(u, f):
@@ -1837,7 +1849,7 @@ def value_to_bool(path, flags):
     for f in u.fns:
         if f.kind not in (K.FUNCTION_DECL, K.CXX_METHOD) or f.spelling in ("main", ROOT) or f.spelling.startswith("operator"): continue
         if not _scalar(f.result_type) or f.result_type.kind == TK.LVALUEREFERENCE or f.is_virtual_method() if f.kind == K.CXX_METHOD else not _scalar(f.result_type): continue
-        rs = [x for x, _ in _walk(_body(f)) if x.kind == K.RETURN_STMT]
+        rs = [x for x, _ in _walk(_body(f)) if (x.kind == K.RETURN_STMT and not _in_lambda(x))]
         if f.result_type.get_canonical().kind == TK.BOOL and rs and all(u.text(r).split()[1:] == ["true"] for r in rs): continue
         cand[f.canonical.hash] = f
     calls = {}
@@ -1895,7 +1907,7 @@ def value_to_bool(path, flags):
     for h in need:
         f = cand[h]
         for x, _ in _walk(_body(f)):
-            if x.kind == K.RETURN_STMT and _kids(x):
+            if (x.kind == K.RETURN_STMT and not _in_lambda(x)) and _kids(x):
                 e = _kids(x)[0]
                 own = u.parent[nid(x)].kind == K.COMPOUND_STMT
                 edits.append((x.extent.start.offset, e.extent.start.offset, "topstack_ret = " if own else "{ topstack_ret = "))
@@ -2538,7 +2550,7 @@ def _success_helper(u, f):
     """A bool function whose result says whether it finished, not an answer: it can fail to allocate
     (or prints), and returns only true and false."""
     if f.result_type.get_canonical().kind != TK.BOOL: return False
-    rs = [x for x, _ in _walk(_body(f)) if x.kind == K.RETURN_STMT]
+    rs = [x for x, _ in _walk(_body(f)) if (x.kind == K.RETURN_STMT and not _in_lambda(x))]
     if not rs or any(u.text(r).split()[-1:] not in (["true"], ["false"]) for r in rs) or u.text(rs[-1]).split()[-1] != "true": return False
     return bool(cr.ORDINARY.search(u.text(_body(f)))) or all(u.text(r).split()[-1] == "true" for r in rs) or \
         re.search(r"if \(!\w[\w.]*\(.*\)\) return false;", u.text(_body(f))) is not None
@@ -2550,13 +2562,14 @@ def hoist_calls(path, flags):
     done = 0
     while done < 200:
         u = Unit(path, flags)
-        if u.errs or not _uses_array(u) and "GrowBuf" not in u.src.decode(errors="replace"): return done
+        if u.errs or not _uses_array(u) and not re.search(rb"GrowBuf|topstack::Str\b", u.src): return done
         src, edit = u.src, None
         heavy = _heavy(u)
         for f in u.fns:
-            if any("GrowBuf" in a.type.spelling for a in f.get_arguments()): heavy.add(f.canonical.hash)
+            if any(re.search(r"GrowBuf|topstack::Str\b", a.type.get_canonical().spelling) for a in f.get_arguments()) \
+                    or f.result_type.get_canonical().spelling == "topstack::Str": heavy.add(f.canonical.hash)
         for c in _heavy_calls(u, heavy):
-            if not _scalar(c.type) or c.type.kind == TK.LVALUEREFERENCE: continue
+            if not _scalar(c.type) and c.type.get_canonical().spelling != "topstack::Str" or c.type.kind == TK.LVALUEREFERENCE: continue
             p = u.up(c)
             if p is None or p.kind == K.COMPOUND_STMT: continue
             if p.kind == K.VAR_DECL and u.parent.get(nid(p)).kind == K.DECL_STMT: continue
@@ -2648,8 +2661,9 @@ def install(passes):
     passes.insert(at("for_pointer"), ("loops_to_while", loops_to_while))
     passes.insert(at("for_pointer"), ("inner_effects", inner_effects))
     passes.insert(at("write_instances") + 1, ("pairs", pairs))
+    import string_rewrites
     i = at("array_len") + 1
-    passes[i:i] = [("static_locals", static_locals), ("static_globals", static_globals), ("const_refs", const_refs), ("tail_returns", tail_returns), ("std_arrays", std_arrays), ("returns_param", returns_param), ("flat_matrices", flat_matrices),
+    passes[i:i] = [("strs", string_rewrites.strs), ("static_locals", static_locals), ("static_globals", static_globals), ("const_refs", const_refs), ("tail_returns", tail_returns), ("std_arrays", std_arrays), ("returns_param", returns_param), ("flat_matrices", flat_matrices),
                    ("list_ranges", list_ranges), ("global_arrays", global_arrays), ("arrays_to_vectors", arrays_to_vectors), ("struct_uses", struct_uses), ("swaps", swaps)]
     passes.insert(at("vec_returns"), ("vec_assigns", vec_assigns)); passes.insert(at("vec_returns"), ("returned_vectors", returned_vectors))
     i = at("vec_returns") + 1

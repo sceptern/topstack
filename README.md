@@ -664,7 +664,7 @@ and the C++ versions with both GCC and Clang, and Goose's tree benchmarks also w
 
 ## Roadmap
 
-- **Verifier:** certifying more of `HashMap` (struct and string keys), a string type, and more of Goose
+- **Verifier:** certifying more of `HashMap` (struct and string keys), more of `Str` (views, `const Str&`), and more of Goose
   (tagged unions, slices, concurrency).
 - **Compiler tools:** a Clang plugin that checks topstack's rules at compile time, then an
   LLVM pass that passes the stack's top through calls in registers, as Goose does.

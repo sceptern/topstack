@@ -581,13 +581,13 @@ let explain_fn ss fs this h =
    | Some (PPtr (t, x) | PBuf (t, x)) -> err 0 (sp "parameter `%s`: %s cannot live in TopStack memory" x (tn t))
    | _ -> ());
   (match h.fn_kind with
-   | FRoot -> (match List.find_opt (function PVal ((TyInt | TyU32 | TyI64 | TyU64 | TyBool | TyI8 | TyU8 | TyI16 | TyU16), _) -> false | _ -> true) h.fn_params with
-       | Some p -> err 0 (sp "`%s` is a root (called by ordinary code): its parameters must be int, unsigned, long long, unsigned long long or bool values; `%s` is not" where
+   | FRoot -> (match List.find_opt (function PVal ((TyInt | TyU32 | TyI64 | TyU64 | TyBool | TyI8 | TyU8 | TyI16 | TyU16 | TyStr), _) -> false | _ -> true) h.fn_params with
+       | Some p -> err 0 (sp "`%s` is a root (called by ordinary code): its parameters must be int, unsigned, long long, unsigned long long, bool or topstack::Str values; `%s` is not" where
                            (match p with PVal (_, x) | PRef (_, x) | PPtr (_, x) | PBuf (_, x) | PStruct (_, x) | PObjV (_, x) | PFn (_, _, x) | PPool (_, x) -> x | PView x -> x | PMap (_, _, x) | PSlots (_, x) -> x))
        | None -> ())
    | FObj s when not (vplain (sfuel ss) ss s) ->
        err 0 (sp "`%s` returns a %s by value, so %s must copy memberwise: only scalar fields and such structs, and no destructor" where s s)
-   | FVal t when not (is_arith_t t || t = TyBool) -> err 0 (sp "`%s` returns a %s: value functions return numbers" where (tn t))
+   | FVal t when not (is_arith_t t || t = TyBool || t = TyStr) -> err 0 (sp "`%s` returns a %s: value functions return numbers" where (tn t))
    | _ -> ());
   (match first_dup (own_names ss h) with
    | Some x ->

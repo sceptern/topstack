@@ -21,7 +21,11 @@ def check_case(case, *, d, include, goose, sysinc):
         return None
     src = (d / name).resolve()
     user = [f for f in flags if f.startswith(("-D", "-U", "-I", "-std="))]
-    text, marked = rewrite(src, ["-std=c++20", *user, "-I" + str(include), *sysinc])
+    args = ["-std=c++20", *user, "-I" + str(include), *sysinc]
+    text, marked = rewrite(src, args)
+    split, _ = rewrite(src, args, loops=True)      # V69: with byte loops as functions of their own
+    if split is not None:
+        text, marked = split, marked or 1
     if text is None:
         return None
     with tempfile.TemporaryDirectory() as tmp:

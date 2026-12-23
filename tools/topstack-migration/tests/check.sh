@@ -61,7 +61,7 @@ while IFS='|' read -r b want; do
   else bad "$b: report lacks '$want'"; sed 's/^/     /' "$out/$b.full.log"; fi
 done < "$here/expected.txt"
 # 5. --auto-certify: array, vector, std:: and list-idiom rewrites make whole programs certify and print the same.
-for b in c1_arrays c2_vectors c3_list_idioms c4_objects_and_queues c5_strings c6_maps c7_heap_arrays c8_array_classes c10_map_find c11_struct_arrays c12_tree c13_list_class c14_queue_class; do
+for b in c1_arrays c2_vectors c3_list_idioms c4_objects_and_queues c5_strings c6_maps c7_heap_arrays c8_array_classes c10_map_find c11_struct_arrays c12_tree c13_list_class c14_queue_class c16_std_string c17_strings_in_structs; do
   python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
     --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes \
     -- "${flags[@]}" > "$out/$b.auto.log" 2>&1
@@ -71,13 +71,14 @@ for b in c1_arrays c2_vectors c3_list_idioms c4_objects_and_queues c5_strings c6
      [ "$("$out/$b.orig")" = "$("$out/$b.auto")" ]; then ok "$b: certified, prints the same"
   else bad "$b: rc $rc"; sed 's/^/     /' "$out/$b.auto.log"; fi
 done
-# 5b. Rewrites that once changed the output, in a program that is not certified.
-b=c15_same_output
+# 5b. Rewrites that once changed the output, in programs that need not certify.
+for b in c15_same_output c18_lambda_return; do
 python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
   --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes \
   -- "${flags[@]}" > "$out/$b.auto.log" 2>&1
 if "$cxx" "${flags[@]}" "$here/$b.cpp" -o "$out/$b.orig" && "$cxx" "${flags[@]}" "$out/$b.auto.cpp" -o "$out/$b.auto" &&
    [ "$("$out/$b.orig")" = "$("$out/$b.auto")" ]; then ok "$b: prints the same"; else bad "$b: prints something else"; fi
+done
 # 6. A program that writes past its array: nothing is added to it, it is not certified, and the
 #    report names the line of the bad write and the test to write there.
 b=c9_out_of_range

@@ -50,6 +50,7 @@ let ety = function
   | Atom "int" -> TyInt | Atom "char" -> TyChar | Atom "u32" -> TyU32 | Atom "i64" -> TyI64
   | Atom "u64" -> TyU64 | Atom "bool" -> TyBool | Atom "f32" -> TyF32 | Atom "f64" -> TyF64
   | Atom "i8" -> TyI8 | Atom "u8" -> TyU8 | Atom "i16" -> TyI16 | Atom "u16" -> TyU16
+  | Atom "str" -> TyStr                                                                               (* V69 *)
   | Atom s -> TyStruct s | _ -> failwith "bad type"
 let zz = Zbig.of_string
 
@@ -178,6 +179,7 @@ and item = function
         | Atom "erase" -> SoErase | Atom "mark" -> SoMark | Atom "set" -> SoSet
         | List [Atom "setf"; Atom f] -> SoSetF f | _ -> failwith "bad SlotArray operation") in
       ISlotOp (int_of_string n, op, o, List.map expr es)
+  | List (Atom "strop" :: Atom op :: Atom x :: es) -> IStr (op, x, List.map expr es)                  (* V69 *)
   | List (Atom "poolidx" :: t :: Atom x :: Atom o :: es) -> IPoolIdx (ety t, x, o, List.map expr es)
   | List [Atom "safe"; t; Atom s; Atom o; i] -> ISafe (ety t, s, o, expr i)
   | List [Atom "sstore"; Atom s; e] -> ISafeStore (s, expr e)

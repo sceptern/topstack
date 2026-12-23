@@ -536,7 +536,8 @@ topstack::Str k = topstack::Str::keep("for later");   // no Scope owns it: k.fre
 
 A `Str` is 8 bytes. Copying it gives another name for the same string; `copy()` makes a new
 one. Using a string that was freed, or whose `Scope` has closed, stops the program. `s[i]` is
-not checked against `size()`. Certified code can't use `Str` yet.
+not checked against `size()`. Certified code can use `Str`,
+except `view()`, `reader()` and `for (char c : s)`; there every `s[i]` needs `i` proved in range.
 
 A string that grew may be in several pieces. How to use it fast:
 

@@ -1047,6 +1047,10 @@ def main():
     ap.add_argument("--verifier-flags", default="-fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math")
     a = ap.parse_args(argv)
     if not a.output and not a.in_place: ap.error("give -o OUT or --in-place")
+    # V69: the passes need TopStack's headers too: without them each one that uses TopStack was undone
+    inc = a.include or (str(Path(__file__).resolve().parents[2] / "include"))
+    if Path(inc, "topstack").is_dir() and not any(Path(f[2:]).resolve() == Path(inc).resolve() for f in flags if f.startswith("-I")):
+        flags = [*flags, "-I" + str(Path(inc).resolve())]
     src = Path(a.file)
     out = src if a.in_place else Path(a.output)
 

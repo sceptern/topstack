@@ -86,6 +86,7 @@ static int random_ops(unsigned seed, int steps) {
 
 int main() {
     CHECK(Str().empty() && Str() == "" && Str().size() == 0 && text(Str()) == "");
+    { Scope sc; Str a = "x"; a.append("yz").append(std::string_view("w")).append(a); CHECK(a == "xyzwxyzw"); }
     for (unsigned s = 0; s < 40; ++s) random_ops(s, 3000);
     { Scope sc; for (unsigned s = 100; s < 120; ++s) random_ops(s, 3000); }
 

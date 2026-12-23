@@ -55,6 +55,20 @@ def _walk(c, parent=None):
         yield from _walk(x, c)
 
 
+_LAMBDAS: dict = {}
+
+
+def _in_lambda(x) -> bool:
+    """V69: is x inside a lambda of the file? Its `return` is not the enclosing function's."""
+    tu = x.translation_unit
+    f = x.location.file
+    key = (id(tu), f.name if f else "")
+    if key not in _LAMBDAS:
+        _LAMBDAS.clear()
+        _LAMBDAS[key] = (tu, [(c.extent.start.offset, c.extent.end.offset) for c, _ in _walk(tu.cursor) if c.kind == K.LAMBDA_EXPR])
+    return any(a <= x.location.offset < b for a, b in _LAMBDAS[key][1])
+
+
 def _mine(c, path):
     f = c.extent.start.file
     return f is not None and Path(f.name).resolve() == path.resolve()
@@ -180,7 +194,7 @@ def main_root(path, flags):
     m = next((f for f in _fns(tu, path) if f.spelling == "main"), None)
     if m is None or any(k.kind == K.PARM_DECL for k in _kids(m)): return 0
     body = _body(m)
-    rets = [x for x, _ in _walk(body) if x.kind == K.RETURN_STMT]
+    rets = [x for x, _ in _walk(body) if (x.kind == K.RETURN_STMT and not _in_lambda(x))]
     for r in rets:
         v = [t.spelling for t in r.get_tokens()][1:]
         if v and v[-1] == ";": v = v[:-1]
@@ -305,7 +319,7 @@ def inline_once(path, flags):
         ps = [k for k in _kids(h) if k.kind == K.PARM_DECL]
         if not ps or ps[0].spelling != GVAR: continue
         body = _body(h)
-        if any(x.kind == K.RETURN_STMT for x, _ in _walk(body)): continue
+        if any((x.kind == K.RETURN_STMT and not _in_lambda(x)) for x, _ in _walk(body)): continue
         cs = calls.get(h.spelling, [])
         if len(cs) != 1: continue
         caller, call, par = cs[0]
@@ -559,7 +573,7 @@ def bool_helpers(path, flags):
             v = next(t for t in toks if t.spelling == "void")
             edits.append((v.extent.start.offset, v.extent.end.offset, "bool"))
             for x, _ in _walk(body):
-                if x.kind == K.RETURN_STMT and not _kids(x):
+                if (x.kind == K.RETURN_STMT and not _in_lambda(x)) and not _kids(x):
                     e = src.find(b";", x.extent.start.offset) + 1
                     edits.append((x.extent.start.offset, e,
                                   "return false;" if b"topstack:fail" in src[x.extent.start.offset:e] else "return true;"))
@@ -1073,7 +1087,7 @@ def inline_value(path, flags):
         body = _body(h)
         if body is None: continue
         stmts = _kids(body)
-        rets = [x for x, _ in _walk(body) if x.kind == K.RETURN_STMT]
+        rets = [x for x, _ in _walk(body) if (x.kind == K.RETURN_STMT and not _in_lambda(x))]
         if len(rets) != 1 or not stmts or stmts[-1].hash != rets[0].hash or not _kids(rets[0]): continue
         cs = calls.get(h.spelling, [])
         if len(cs) != 1: continue
@@ -2756,7 +2770,7 @@ def main_split(path, flags):
     # the part that goes: returns only `return 0;`
     for st in rest:
         for r, _ in _walk(st):
-            if r.kind == K.RETURN_STMT:
+            if (r.kind == K.RETURN_STMT and not _in_lambda(r)):
                 v = [t.spelling for t in r.get_tokens()][1:]
                 if v and v[-1] == ";": v = v[:-1]
                 if v not in (["0"], ["EXIT_SUCCESS"]): return 0
@@ -2854,7 +2868,7 @@ def ref_ptr_params(path, flags):
         if amp is None: continue
         edits.append((amp.extent.start.offset, amp.extent.end.offset, ""))
         for r, _ in _walk(body):
-            if r.kind == K.RETURN_STMT:
+            if (r.kind == K.RETURN_STMT and not _in_lambda(r)):
                 edits.append((r.extent.start.offset, _semi_end(src, r.extent.end.offset), f"return {q.spelling};"))
         stmts = _kids(body)
         if not stmts or stmts[-1].kind != K.RETURN_STMT:
@@ -3069,7 +3083,7 @@ def early_returns(path, flags):
             then = _kids(st)[1]
             seq = _kids(then) if then.kind == K.COMPOUND_STMT else [then]
             if not seq or seq[-1].kind != K.RETURN_STMT or _kids(seq[-1]): continue
-            if any(x.kind == K.RETURN_STMT for s_ in seq[:-1] for x, _ in _walk(s_)): continue
+            if any((x.kind == K.RETURN_STMT and not _in_lambda(x)) for s_ in seq[:-1] for x, _ in _walk(s_)): continue
             rest = stmts[i + 1:]
             if not rest: continue
             ind = _indent_at(src, st.extent.start.offset)
@@ -3301,7 +3315,7 @@ def loop_returns(path, flags):
         def find(n):
             for k in _kids(n):
                 if k.kind in (K.FOR_STMT, K.WHILE_STMT, K.DO_STMT, K.CXX_FOR_RANGE_STMT, K.SWITCH_STMT, K.LAMBDA_EXPR): continue
-                if k.kind == K.RETURN_STMT and not _kids(k):
+                if (k.kind == K.RETURN_STMT and not _in_lambda(k)) and not _kids(k):
                     edits.append((k.extent.start.offset, _semi_end(src, k.extent.end.offset), "break;"))
                 find(k)
         find(_kids(loop)[-1])
@@ -3365,7 +3379,7 @@ def inline_methods(path, flags):
             h = defs[0]
             if h.result_type.kind != cl.TypeKind.VOID or h.is_static_method(): continue
             body = _body(h)
-            if body is None or any(x.kind == K.RETURN_STMT for x, _ in _walk(body)): continue
+            if body is None or any((x.kind == K.RETURN_STMT and not _in_lambda(x)) for x, _ in _walk(body)): continue
             if any(x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.hash == h.hash for x, _ in _walk(body)): continue
             ps = list(h.get_arguments())
             local = {x.hash for x, _ in _walk(body) if x.kind == K.VAR_DECL} | {q.hash for q in ps}
@@ -3545,7 +3559,7 @@ def bool_methods(path, flags):
             edits.append((v.extent.start.offset, v.extent.end.offset, "bool"))
         body = _body(d)
         for x, _ in _walk(body):
-            if x.kind == K.RETURN_STMT and not _kids(x):
+            if (x.kind == K.RETURN_STMT and not _in_lambda(x)) and not _kids(x):
                 # `return /*topstack:fail*/;` is where an allocation failed (_return_for's marker)
                 e = src.find(b";", x.extent.start.offset) + 1
                 edits.append((x.extent.start.offset, e, "return false;" if b"topstack:fail" in src[x.extent.start.offset:e] else "return true;"))
@@ -3890,7 +3904,7 @@ def vec_returns(path, flags):
         if body is None: del conv[h]; continue
         local = None; ok = True; rets = []
         for x, _ in _walk(body):
-            if x.kind != K.RETURN_STMT: continue
+            if (x.kind != K.RETURN_STMT or _in_lambda(x)): continue
             ks = _kids(x)
             if not ks: ok = False; break
             e = _strip(ks[0])
@@ -4020,7 +4034,7 @@ def single_return(path, flags):
         then = _kids(st[0])[1]
         seq = _kids(then) if then.kind == K.COMPOUND_STMT else [then]
         if len(seq) != 1 or seq[0].kind != K.RETURN_STMT or not _kids(seq[0]): continue
-        if any(x.kind == K.RETURN_STMT for s_ in st[1:-1] for x, _ in _walk(s_)): continue
+        if any((x.kind == K.RETURN_STMT and not _in_lambda(x)) for s_ in st[1:-1] for x, _ in _walk(s_)): continue
         if any(x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.canonical.hash == f.canonical.hash
                for x, _ in _walk(body)): continue
         ind = _indent_at(src, st[0].extent.start.offset)

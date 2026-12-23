@@ -66,7 +66,7 @@ struct Entry {
     const Tail& tail() const { return n == kMany ? end : s->tail; }
 };
 static_assert(sizeof(Entry) == 32);
-constexpr size_t kPieceMax = size_t(1) << 31;
+constexpr size_t kPieceMax = size_t(3) << 29;          // no string grows past this and the room it then has: size() fits an int
 
 TOPSTACK_HEAP_INLINE size_t last_n(const Entry& e) { return e.s->piece[e.s->count - 1].cap - e.tail().left; }
 struct Id { std::uint64_t h; u32 id() const { return u32(h); } u32 version() const { return u32(h >> 32); } };
@@ -455,6 +455,7 @@ public:
         grow_by(e, s);
         return *this;
     }
+    TOPSTACK_HEAP_INLINE Str& append(const char* s) { return append(std::string_view(s)); }
     Str& append(const Str& s) {                    // (also s itself)
         size_t left = s.size();
         for (unsigned i = 0; left; ++i) {
@@ -719,7 +720,7 @@ private:
         const Str r(id, e.version);
         if (TOPSTACK_HEAP_LIKELY(n - 1 < sizeof e.in)) { e.p = e.in; e.cap = sizeof e.in; }
         else if (n) {
-            if (n >= d::kPieceMax) d::stop("a string made with more than 2 GB");
+            if (n >= d::kPieceMax) d::stop("a string of more than 1.5 GB");
             set_first(t, e, n);
         } else { e.p = nullptr; e.cap = 0; }
         e.n = u32_t(n);
@@ -790,11 +791,13 @@ private:
         d::Tail* m = &e.tail();
         if (s->count > 1 && n > m->left) {
             const size_t have = q->cap - m->left;
-            if (extend(t, q->p, q->cap, std::max(have + n, q->cap + q->cap / 4))) m->left = q->cap - have;
+            const size_t want = std::min(std::max(have + n, q->cap + q->cap / 4), d::kPieceMax - std::min(d::kPieceMax, q->start));
+            if (want > q->cap && extend(t, q->p, q->cap, want)) m->left = q->cap - have;
         }
         if (!m->left) {
             q->n = q->cap;
             const size_t len = q->start + q->n;
+            if (len >= d::kPieceMax) d::stop("a string of more than 1.5 GB");
             if (s->count == s->room) {
                 const size_t old = d::spine_bytes(s->room);
                 const u32_t room = s->room * 2 + 1;
@@ -807,7 +810,8 @@ private:
             }
             if (s->count == 1 && e.n == d::kMany && len <= d::class_size(d::class_of(t.usual))) t.usual = std::min(d::kGrow, t.usual + t.usual / 8);
             size_t cap;
-            char* p = room_to_grow(t, e, std::max({n, len, t.usual, std::min(d::kGrow, 4 * q->cap)}), n, len, cap);
+            const size_t want = std::min(std::max({n, len, t.usual, std::min(d::kGrow, 4 * q->cap)}), d::kPieceMax - len);
+            char* p = room_to_grow(t, e, want, std::min(n, want), len, cap);
             q = &s->piece[s->count++];
             *q = {p, 0, cap, len};
             *m = {p, cap};
