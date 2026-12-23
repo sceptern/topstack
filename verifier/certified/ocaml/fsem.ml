@@ -18,8 +18,27 @@ let int_to_float z = Zbig.to_float z
 
 let wrapr lo m z = Zbig.add lo (let r = Zbig.erem (Zbig.sub z lo) m in r)
 
+(* V70: math functions (Surface.v, [math_call]): the constant of f is -(i+1); that times x is f(x),
+   or for a function of two arguments a code for f and x, which times y is f(x, y) *)
+let math1 = [| "sqrt", sqrt; "exp", exp; "log", log; "log2", Float.log2; "log10", log10; "sin", sin; "cos", cos; "tan", tan; "asin", asin;
+  "acos", acos; "atan", atan; "sinh", sinh; "cosh", cosh; "tanh", tanh; "cbrt", Float.cbrt; "floor", floor; "ceil", ceil;
+  "trunc", Float.trunc; "round", Float.round; "fabs", Float.abs; "abs", Float.abs |]
+let math2 = [| "pow", ( ** ); "atan2", Float.atan2; "fmod", Float.rem; "hypot", Float.hypot |]
+let index a n = let r = ref (-1) in Array.iteri (fun i (m, _) -> if m = n then r := i) a; !r
+let math_const t =
+  let n = String.sub t 2 (String.length t - 2) in
+  let i = index math1 n in Zbig.of_int (- (1 + (if i >= 0 then i else 100 + index math2 n)))
+let math_apply f32 k y =
+  let k = Zbig.sub (Zbig.neg k) Zbig.one in
+  let i = Zbig.to_int (Zbig.erem k (Zbig.of_int 1000)) and x = Zbig.div k (Zbig.of_int 1000) in
+  if i < 100 then put f32 ((snd math1.(i)) (get f32 y))
+  else if i < 200 then Zbig.neg (Zbig.add (Zbig.mul y (Zbig.of_int 1000)) (Zbig.of_int (i + 101)))
+  else put f32 ((snd math2.(i - 200)) (get f32 x) (get f32 y))
+
 let fsem (o : fop) (x : Zbig.t) (y : Zbig.t) : Zbig.t =
   match o with
+  | FLit (_, text) when text.[0] = '$' -> math_const text
+  | FMul f32 when Zbig.sign x < 0 -> math_apply f32 x y
   | FLit (f32, text) -> put f32 (float_of_string text)
   | FAdd f32 -> put f32 (get f32 x +. get f32 y)     (* a float sum rounded from the double sum is exact *)
   | FSub f32 -> put f32 (get f32 x -. get f32 y)

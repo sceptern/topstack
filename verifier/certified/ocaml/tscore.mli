@@ -1,4 +1,6 @@
 
+type __ = Obj.t
+
 val negb : bool -> bool
 
 val option_map : ('a1 -> 'a2) -> 'a1 option -> 'a2 option
@@ -934,6 +936,16 @@ val split_at : char -> string -> string * string option
 val unsigned_flit : string -> bool
 
 val flit_ok : string -> bool
+
+val math_name : string -> bool
+
+val math_f32 : string -> bool
+
+val math_two : string -> bool
+
+val math_cxx : string -> string
+
+val math_call : int -> string -> sx list -> sx
 
 val z_of_digits : Zbig.t -> string -> Zbig.t
 
@@ -2229,6 +2241,8 @@ val print_cpp_block :
 
 val fn_tail : fn -> string
 
+val print_fn_in : env -> sdecl list -> string option -> string -> fn -> string
+
 val print_fn_as : sdecl list -> string option -> string -> fn -> string
 
 val print_cpp_fn : file -> fn -> string
@@ -2467,6 +2481,8 @@ val pick_eq : atom -> facts -> con option
 
 val elim : atom -> facts -> facts
 
+val elimk : atom -> facts -> facts
+
 val false_con : con -> bool
 
 val mentions0 : atom -> con -> bool
@@ -2655,18 +2671,25 @@ val lp :
   facts) -> facts list -> int -> facts list -> anr
 
 val invariant :
-  int list -> (facts list -> facts list * anr) -> (facts list -> facts ->
-  facts) -> facts list -> anr
+  int list -> facts list option -> (facts list -> facts list * anr) -> (facts
+  list -> facts -> facts) -> facts list -> anr
 
 type hint =
 | HN
 | HS of atom list * hint * hint
+| HL of facts list option * facts * atom list * hint * hint
 
 val h1 : hint -> hint
 
 val h2 : hint -> hint
 
 val hd0 : hint -> atom list
+
+val hinv : hint -> facts list option
+
+val con_eqb : con -> con -> bool
+
+val slimh : hint -> facts -> facts
 
 val mark : Zbig.t
 
@@ -2675,6 +2698,16 @@ type ctx = ((var list * var) * stmt) * oname list
 val call_drop : oname list -> var list -> var list -> var -> stmt -> atom list
 
 val reopens : oname list -> stmt -> bool
+
+val scoped : oname list -> atom -> bool
+
+val frame : oname list -> stmt -> facts -> facts
+
+val framed :
+  ctx option -> oname list -> hint -> stmt -> facts list -> facts list ->
+  facts list
+
+val later : ctx option -> hint -> hint
 
 val evs :
   bool -> Zbig.t -> oname list -> facts -> int -> expr list -> ((fail
@@ -2848,6 +2881,8 @@ val size0 : stmt -> int
 
 val arena_check : hints0 -> stmt -> bool
 
+val frame0 : __
+
 val sets : stmt -> (var * expr) list
 
 val rec_dsts : var -> stmt -> (var * expr) list
@@ -2905,3 +2940,5 @@ val arena_hints : file -> fn -> hints0
 val arena_root : file -> fn -> bool
 
 val direct_root_check : file -> fn -> bool
+
+val direct_root_given : bool -> int list -> hint -> file -> fn -> bool

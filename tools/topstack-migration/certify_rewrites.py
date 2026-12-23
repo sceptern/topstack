@@ -670,7 +670,8 @@ def field_defaults(path, flags):
             elif t.kind == cl.TypeKind.BOOL: v = "false"
             elif t.kind in (cl.TypeKind.INT, cl.TypeKind.UINT, cl.TypeKind.LONG, cl.TypeKind.ULONG, cl.TypeKind.LONGLONG,
                             cl.TypeKind.ULONGLONG, cl.TypeKind.SHORT, cl.TypeKind.USHORT, cl.TypeKind.CHAR_S,
-                            cl.TypeKind.SCHAR, cl.TypeKind.UCHAR, cl.TypeKind.DOUBLE, cl.TypeKind.FLOAT): v = "0"
+                            cl.TypeKind.SCHAR, cl.TypeKind.UCHAR, cl.TypeKind.DOUBLE, cl.TypeKind.FLOAT):
+                v = {cl.TypeKind.CHAR_S: "'\\0'", cl.TypeKind.DOUBLE: "0.0", cl.TypeKind.FLOAT: "0.0f"}.get(t.kind, "0")
             else: continue
             if [t2.spelling for t2 in f.get_tokens()][-1:] == [":"] or f.is_bitfield(): continue
             edits.append((f.extent.end.offset, f.extent.end.offset, f" = {v}"))
@@ -758,8 +759,8 @@ def doc_comments(path, flags):
     """`/** */`, `/*! */`, `///` and `//!` comments become plain ones: clang attaches doc
     comments to the declarations, and the verifier's subset has no comments."""
     src = path.read_bytes()
-    t = re.sub(rb"/\*[*!](?![*/])", b"/*", src)
-    t = re.sub(rb"//[/!]", b"//", t)
+    t = re.sub(rb"/\*[*!]+(?=[^*!/])", b"/*", src)
+    t = re.sub(rb"//[/!]+", b"//", t)
     if t == src: return 0
     path.write_bytes(t)
     return 1
@@ -1629,6 +1630,8 @@ def apply_all(path: Path, flags):
     was; clang judges that after each pass. If the compiler refuses the final text all the same, the
     passes run again with the compiler judging each one."""
     start = path.read_bytes()
+    import small_rewrites
+    small_rewrites.ORIGINAL = start
     done = _apply_passes(path, flags, lambda: not _parse(path, flags)[1])
     if not compiles(path, flags):
         last = path.read_bytes()
@@ -2765,6 +2768,13 @@ def main_split(path, flags):
         return any(y.kind == K.DECL_REF_EXPR and y.referenced is not None and y.referenced.hash in pset for y, _ in _walk(x))
     last = max((i for i, st in enumerate(stmts) if uses_args(st)), default=-1)
     if last < 0 or last == len(stmts) - 1: return 0
+    while True:                                  # a pointer the first part sets (a message's argv[1]) stays there, with its uses
+        ptrs = {x.hash for st in stmts[:last + 1] for x, _ in _walk(st) if x.kind == K.VAR_DECL and x.type.get_canonical().kind == cl.TypeKind.POINTER}
+        more = max((i for i, st in enumerate(stmts) if i > last and any(
+            y.kind == K.DECL_REF_EXPR and y.referenced is not None and y.referenced.hash in ptrs for y, _ in _walk(st))), default=last)
+        if more == last or more - last > 3: break
+        last = more
+    if last == len(stmts) - 1: return 0
     pre, rest = stmts[:last + 1], stmts[last + 1:]
     if any(uses_args(st) for st in rest): return 0
     # the part that goes: returns only `return 0;`
@@ -2911,7 +2921,7 @@ def init_scalars(path, flags):
             toks = [x.spelling for x in v.get_tokens()]
             if "=" in toks or "{" in toks or "(" in toks: continue
             e = v.extent.end.offset
-            zero = "nullptr" if t.kind == cl.TypeKind.POINTER else ("false" if t.kind == cl.TypeKind.BOOL else "0")
+            zero = {cl.TypeKind.POINTER: "nullptr", cl.TypeKind.BOOL: "false", cl.TypeKind.FLOAT: "0.0f", cl.TypeKind.DOUBLE: "0.0", cl.TypeKind.CHAR_S: "'\\0'"}.get(t.kind, "0")
             edits.append((e, e, f" = {zero}"))
     if edits: _apply(path, src, edits)
     return len(edits)
@@ -3338,6 +3348,14 @@ def ptr_ternary(path, flags):
     src = path.read_bytes(); edits = []
     for blk, stmts in _stmt_lists(tu, path):
         for st in stmts:
+            if st.kind == K.BINARY_OPERATOR and len(_kids(st)) == 2:                      # V70: x = c ? a : b;
+                l, e = _strip(_kids(st)[0]), _strip(_kids(st)[1])
+                if l.kind == K.DECL_REF_EXPR and l.type.get_canonical().kind == cl.TypeKind.POINTER and e.kind == K.CONDITIONAL_OPERATOR \
+                        and [t.spelling for t in st.get_tokens()][len(list(_kids(st)[0].get_tokens()))] == "=":
+                    c, a, b = (_txt(src, z) for z in _kids(e))
+                    edits.append((st.extent.start.offset, _semi_end(src, st.extent.end.offset),
+                                  f"if ({c}) {{ {l.spelling} = {a}; }} else {{ {l.spelling} = {b}; }}"))
+                continue
             if st.kind != K.DECL_STMT or len(_kids(st)) != 1: continue
             v = _kids(st)[0]
             if v.kind != K.VAR_DECL or v.type.get_canonical().kind != cl.TypeKind.POINTER or v.type.is_const_qualified(): continue

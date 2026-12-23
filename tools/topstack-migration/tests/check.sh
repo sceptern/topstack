@@ -10,7 +10,7 @@ tool="$here/../topstack_heap_convert.py"
 scopes=${TOPSTACK_SCOPES:-$root/tools/topstack-scopes/build/topstack-scopes}
 cxx=${CXX:-c++}
 out=${KEEP_OUT:-$(mktemp -d)}; [ -z "${KEEP_OUT:-}" ] && trap 'rm -rf "$out"' EXIT; mkdir -p "$out"
-flags=(-std=c++20 "-I$root/include")
+flags=(-std=c++20 -Wno-register "-I$root/include")
 fail=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fail=1; }
@@ -61,7 +61,7 @@ while IFS='|' read -r b want; do
   else bad "$b: report lacks '$want'"; sed 's/^/     /' "$out/$b.full.log"; fi
 done < "$here/expected.txt"
 # 5. --auto-certify: array, vector, std:: and list-idiom rewrites make whole programs certify and print the same.
-for b in c1_arrays c2_vectors c3_list_idioms c4_objects_and_queues c5_strings c6_maps c7_heap_arrays c8_array_classes c10_map_find c11_struct_arrays c12_tree c13_list_class c14_queue_class c16_std_string c17_strings_in_structs; do
+for b in c1_arrays c2_vectors c3_list_idioms c4_objects_and_queues c5_strings c6_maps c7_heap_arrays c8_array_classes c10_map_find c11_struct_arrays c12_tree c13_list_class c14_queue_class c16_std_string c17_strings_in_structs c19_small_forms c20_c_program c21_out_of_memory; do
   python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
     --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes \
     -- "${flags[@]}" > "$out/$b.auto.log" 2>&1
@@ -71,6 +71,13 @@ for b in c1_arrays c2_vectors c3_list_idioms c4_objects_and_queues c5_strings c6
      [ "$("$out/$b.orig")" = "$("$out/$b.auto")" ]; then ok "$b: certified, prints the same"
   else bad "$b: rc $rc"; sed 's/^/     /' "$out/$b.auto.log"; fi
 done
+# Short of memory, the converted program says so and returns 1 (the limit leaves room for the stack
+# TopStack reserves; where the system has no such limit, or a sanitizer needs more, nothing to test).
+"$out/c21_out_of_memory.auto" 1000 > /dev/null 2>&1 && if (ulimit -v 45000000) 2>/dev/null; then
+  msg=$( (ulimit -v 45000000; "$out/c21_out_of_memory.auto") 2>&1); rc=$?
+  if [ $rc = 1 ] && [ "$msg" = "out of memory" ]; then ok "c21_out_of_memory: says so, returns 1"
+  else bad "c21_out_of_memory: rc $rc, $msg"; fi
+fi
 # 5b. Rewrites that once changed the output, in programs that need not certify.
 for b in c15_same_output c18_lambda_return; do
 python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \

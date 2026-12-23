@@ -738,6 +738,10 @@ def norm_block(children, ctx):
     return out
 
 # ------------------------------------------------------------------ islands
+# V70: what ordinary code may assign; the checker (IIsland in Surface.v) allows all but int only
+# where the direct proof is the one that counts
+ISLAND_WRITES = ("int", "unsigned int", "long", "unsigned long", "float", "double")       # (qtype spells long long as long)
+
 def island(k, run, ctx):
     if k not in ctx.islands:
         raise Mismatch(f"island {k} is not in the canonical text")
@@ -794,7 +798,7 @@ def island(k, run, ctx):
             elif ((p.get("kind") == "BinaryOperator" and p.get("opcode") == "=" and is_lhs)
                   or (p.get("kind") == "CompoundAssignOperator" and is_lhs)
                   or (p.get("kind") == "UnaryOperator" and p.get("opcode") in ("++", "--"))):
-                if not (rd["id"] in out_ids or rd["id"] in own_ids) or ty != "int":
+                if not (rd["id"] in out_ids or rd["id"] in own_ids) or ty not in ISLAND_WRITES:
                     bad(f"writes {rd.get('name')}, which it does not declare as assigned")
             else:
                 bad(f"uses {rd.get('name')} other than as a value or a whole assignment (no address, reference or lambda capture)")

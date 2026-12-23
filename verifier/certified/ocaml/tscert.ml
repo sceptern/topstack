@@ -369,6 +369,28 @@ let write_file f s = let oc = open_out_bin f in output_string oc s; close_out oc
 
 let outcome_name = function Normal _ -> "normal" | OFault -> "fault" | OAbort -> "abort" | OOF -> "fuel"
 
+(* does the pointer check have anything to do? *)
+let rec ptr_expr e = match e with
+  | EDeref _ | EIdx _ -> true
+  | EAdd (a, b) | ELt (a, b) | EAnd (a, b) | EArith (_, a, b) | EWrap (_, a, b) | EQuot (_, a, b) | EFits (_, a, b)
+  | EBin (_, a, b) | EBits (_, a, b) | EShift (_, _, a, b) | EFl (_, a, b) -> ptr_expr a || ptr_expr b
+  | ENot a | ELin (_, _, a) | EMod (_, _, a) | EIndex (_, a) -> ptr_expr a
+  | _ -> false
+let rec follows_pointers s = match s with
+  | SStore _ | SPtrLoad _ | SLinkStore _ -> true
+  | SSeq (a, b) -> follows_pointers a || follows_pointers b
+  | SIf (c, a, b) -> ptr_expr c || follows_pointers a || follows_pointers b
+  | SWhile (c, b) -> ptr_expr c || follows_pointers b
+  | SOwner (_, _, _, b) | SInputOr (_, b) -> follows_pointers b
+  | SCallF (_, args, _, _, b) -> List.exists (fun x -> ptr_expr (snd x)) args || follows_pointers b
+  | SRecur (args, _) -> List.exists (fun x -> ptr_expr (snd x)) args
+  | SAssign (_, e) | SAlloc (_, _, e) | SAddr (_, _, e) | STruncate (_, e) -> ptr_expr e
+  | SWriteIdx (_, a, b) -> ptr_expr a || ptr_expr b
+  | _ -> false
+(* what the verifier waits for a file's direct proof, in seconds of processor time (certify.py) *)
+let budget = match Sys.getenv_opt "TOPSTACK_PROOF_SECONDS" with
+  | Some x -> (try float_of_string x with _ -> 300.) | None -> 300.
+
 let () =
   match Array.to_list Sys.argv with
   | _ :: "debug" :: prog :: [] ->
@@ -701,8 +723,18 @@ not named by a make_index result; or a RecordBuf both marked and edited" in
   | _ :: "direct" :: prog :: [] ->
       (* the reflected checks of a file the checker accepted: the bounds prover too (V67) *)
       let f0 = file (parse (read_file prog)) in
+      (* V71: the loop invariants are found by search.ml (untrusted), and the proved check
+         [direct_root_given] tests them; failing that, the checker searches by itself, as before *)
+      let shown f' h =
+        let p = elab_root f' h in
+        direct_check None p ||
+        (let pt = follows_pointers p && arena_root f' h and fl = flags_of p in
+         let shows way time = match Search.search way pt fl p (Sys.time () +. time) with
+           | Some ([], hint) -> direct_root_given pt fl hint f' h
+           | _ -> false in
+         shows Search.quick (budget *. 0.15) || shows Search.careful (budget *. 0.5) || shows Search.thorough (budget *. 0.15) || direct_root_check f' h) in
       let roots f = match desugar_file f with
-        | Some f' -> List.filter_map (fun h -> if h.fn_kind = FRoot then Some (h.fn_name, direct_root_check f' h) else None) f'.fl_fns
+        | Some f' -> List.filter_map (fun h -> if h.fn_kind = FRoot then Some (h.fn_name, shown f' h) else None) f'.fl_fns
         | None -> [] in
       (* V68: as [check_file] sees it, and else as [check_file_div] does (certified_sound_direct
          and certified_sound_div; each root's proof is about its file's own rewriting) *)
@@ -721,7 +753,7 @@ not named by a make_index result; or a RecordBuf both marked and edited" in
          (* V68: the lines the pointer check cannot follow: every line is cut (the program stops
             there), then they are put back one by one, in order; one that makes the check fail is
             reported, and stays cut *)
-         List.iter (fun h -> if h.fn_kind = FRoot && not (arena_root f' h) then begin
+         List.iter (fun h -> if h.fn_kind = FRoot && follows_pointers (elab_root f' h) && not (arena_root f' h) then begin
              let p = elab_root f' h and hs = arena_hints f' h in
              let mk = Zbig.of_string "7000000000000" in
              let line z = int_of_string (Zbig.to_string (Zbig.sub z mk)) in
@@ -770,7 +802,12 @@ not named by a make_index result; or a RecordBuf both marked and edited" in
                  if ok c then c else (Printf.printf "PTR\t%s\t%d\n%!" h.fn_name l; cuts)) all all)
            end) f'.fl_fns;
          (* V68: where the pointer check covers the root, only the indexes and divisions are left *)
-         let open_of h p = List.sort_uniq compare ((if arena_root f' h then bounds_fails_pt else bounds_fails) p) in
+         (* V71: what the careful search could not show; the checker's own search if that did not end *)
+         let open_of h p =
+           let pt = follows_pointers p && arena_root f' h and fl = flags_of p in
+           match Search.search Search.careful pt fl p (Sys.time () +. budget *. 0.8) with
+           | Some (l, _) -> List.sort_uniq compare l
+           | None -> List.sort_uniq compare ((if pt then bounds_fails_pt else bounds_fails) p) in
          let roots = List.filter (fun h -> h.fn_kind = FRoot) f'.fl_fns in
          let all = List.map (fun h ->
            let ns = Array.of_list (names f' h) in

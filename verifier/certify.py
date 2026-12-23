@@ -493,6 +493,22 @@ def glue_rules(path: Path, tu, include, cert_extents, helpers, objects, project_
                 header_decls.setdefault(str(Path(d.location.file.name).resolve()), []).append(
                     (d.extent.start.offset, d.extent.end.offset))
     if project_headers: scan(tu.cursor)
+    # V70 (TRUSTED): ordinary functions of the file that certified code reaches (from an island) do not
+    # reach certified code again: a root running inside a root could change what the outer one knows
+    defs, reach, todo = {}, set(), []
+    for f in tu_index(tu)["fns"]:
+        if in_file(f, path) and f.is_definition(): defs[f.get_usr()] = f
+    for u, f in defs.items():
+        if inside(f): todo.append(f)
+    while todo:
+        f = todo.pop()
+        for x in f.walk_preorder():
+            r = x.referenced if x.kind in (K.CALL_EXPR, K.DECL_REF_EXPR, K.MEMBER_REF_EXPR) else None
+            if r is None or r.get_usr() not in defs: continue
+            g = defs[r.get_usr()]
+            if inside(g):
+                if not inside(f): problems.append(f"{path} line {x.location.line}: ordinary code that certified code calls ({f.spelling}) reaches certified code again ({g.spelling})")
+            elif r.get_usr() not in reach: reach.add(r.get_usr()); todo.append(g)
     for c, name in tu_index(tu)["own"]:             # V47: ordinary files are not system headers
         if name not in location_paths:
             location_paths[name] = str(Path(name).resolve())
@@ -727,6 +743,17 @@ STR_FORMS = ("a Str is used through `=`, `+=` with a string or a char, `+`, `==`
              "`s.empty()`, `s.copy()`, `s.substr(i, n)`, `s.find(x, i)`, `s.append_int(n);`, `s.clear();`, `s.truncate(n);`, "
              "`s.pop_back();`, `s.reserve(n);`, `s.free();`, `s.alive()`, `topstack::Str::keep(s)` and `s.write(stdout);`")
 
+MATH = {"sqrt", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "cbrt",
+        "floor", "ceil", "trunc", "round", "fabs", "abs", "pow", "atan2", "fmod", "hypot"}
+
+def math_ref(c):
+    """V70: std::sqrt(x) and the like on float or double arguments: "$msqrt" ("$fsqrt" on floats), or None."""
+    r = c.referenced if c.kind == K.CALL_EXPR else None
+    if r is None or r.kind != K.FUNCTION_DECL or r.spelling not in MATH or not r.location.is_in_system_header: return None
+    kd = c.type.get_canonical().kind
+    if kd not in (cl.TypeKind.FLOAT, cl.TypeKind.DOUBLE) or any(p.type.get_canonical().kind != kd for p in r.get_arguments()): return None
+    return ("$f" if kd == cl.TypeKind.FLOAT else "$m") + r.spelling
+
 def str_ref(c):
     """V69: the function of str.hpp a call names, or None."""
     r = c.referenced if c.kind == K.CALL_EXPR else None
@@ -941,6 +968,9 @@ class Parser:
             if t not in SCAL: raise NotCertifiable(f"cast to {t}")
             sub = [x for x in ks if x.kind not in (K.TYPE_REF, K.NAMESPACE_REF, K.TEMPLATE_REF)]
             if len(sub) != 1: raise NotCertifiable("cast form")
+            if t not in ("float", "double") and strip(sub[0]).kind == K.CALL_EXPR and math_ref(strip(sub[0])):
+                # V70: a whole number from the math library: ordinary code may set it (nothing says it fits)
+                raise NotCertifiable("a math function's result turned into a whole number is a statement of ordinary code: `int k = 0; k = static_cast<int>(std::sqrt(x));`")
             return f"(cast {SCAL[t]} {self.expr(sub[0])})"
         if k == K.CONDITIONAL_OPERATOR:                                             # V25: c ? a : b
             t = plain_ty(ctype(c.type))
@@ -1057,6 +1087,9 @@ class Parser:
         if (dt := dep_tcall(c, TPARAMS)):                                                               # V39
             s = self.site; self.site += 1
             return f"(xcall {s} {dep_tname(*dt)} {' '.join(self.expr(a) for a in list(deep(c).get_arguments()))})"
+        if (m := math_ref(c)):                                                                          # V70
+            s = self.site; self.site += 1
+            return f"(xcall {s} {m} {' '.join(self.expr(a) for a in c.get_arguments())})"
         if self.lam_target(c):                                                                          # V21
             s = self.site; self.site += 1
             return f"(xcall {s} {self.lam_target(c)} {' '.join(self.expr(a) for a in list(c.get_arguments())[1:])})"
@@ -2950,6 +2983,23 @@ def struct_sexp(sd, ctx) -> str:
     return f"(struct {sd.spelling} {' '.join(parts)})"
 
 # ---------------------------------------------------------------- pipeline
+def outside_types(f, include) -> bool:
+    """V70: f's result or a parameter is a pointer to something certified code never holds (a FILE, a
+    char, void, a pointer), and f does not use TopStack: it stays ordinary code, which an island may
+    call. (Which functions are certified is this parser's choice; glue_rules holds for the others.)"""
+    def out(t):
+        t = t.get_canonical()
+        if t.kind in (cl.TypeKind.LVALUEREFERENCE, cl.TypeKind.RVALUEREFERENCE): t = t.get_pointee().get_canonical()
+        if t.kind != cl.TypeKind.POINTER: return False
+        p = t.get_pointee().get_canonical()
+        if p.kind == cl.TypeKind.RECORD:
+            at = p.get_declaration().location.file
+            return at is None or at.name.startswith(("/usr/", "/Library/"))
+        return p.kind in (cl.TypeKind.POINTER, cl.TypeKind.VOID, cl.TypeKind.CHAR_S)
+    return f.kind == K.FUNCTION_DECL and any(out(t) for t in [f.result_type, *(a.type for a in f.get_arguments())]) \
+        and not any(topstack_node(x, include) for x in f.walk_preorder())
+
+
 def certified_sets(fns, structs, include, *, require_named=False, island_spans=()):
     """The certified functions: those that use TopStack, and the file functions they (or
     the certified structs' methods) call. The certified structs: those that use
@@ -2986,7 +3036,8 @@ def certified_sets(fns, structs, include, *, require_named=False, island_spans=(
         for o in [by_usr[u] for u in list(cert)] + [sts[n] for n in list(cert_s)]:
             for x in o.walk_preorder():
                 if x.kind in (K.CALL_EXPR, K.DECL_REF_EXPR) and x.referenced is not None and x.referenced.get_usr() in by_usr \
-                        and x.referenced.get_usr() not in cert:          # V21: also a function's address
+                        and x.referenced.get_usr() not in cert \
+                        and not outside_types(by_usr[x.referenced.get_usr()], include):          # V21: also a function's address
                     cert.add(x.referenced.get_usr()); changed = True
                 if x.kind == K.TYPE_REF:
                     if any(begin <= x.location.offset < end for begin, end in island_spans):
@@ -3139,7 +3190,9 @@ def goose_name(x: str) -> str:
     x = re.sub(r"^v_", "", x)
     return x.replace("d__", "$").replace("__", ".")
 
-BOUNDS_TIMEOUT = 60                  # seconds
+# How long the direct proof of a file may take, in seconds. More can only help; it is the time a
+# file that does not certify costs.
+BOUNDS_TIMEOUT = float(os.environ.get("TOPSTACK_PROOF_SECONDS") or 300)
 BOUNDS_MEMORY = 1536 << 20           # bytes
 
 def _bounds_limits():
@@ -3509,7 +3562,7 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
                         used_t[key] = all_tmpls[key]; grew = True
                 elif r.get_num_template_arguments() > 0 and r.spelling in all_tmpls and r.spelling not in used_t:
                     used_t[r.spelling] = all_tmpls[r.spelling]; grew = True
-                elif r.get_usr() in by_usr_fns and by_usr_fns[r.get_usr()] not in cert:
+                elif r.get_usr() in by_usr_fns and by_usr_fns[r.get_usr()] not in cert and not outside_types(by_usr_fns[r.get_usr()], include):
                     cert.append(by_usr_fns[r.get_usr()]); grew = True
     # V46: calls of certified roots of other files. A call in certified code of a function
     # this file only declares is an import when a summary written by certifying the

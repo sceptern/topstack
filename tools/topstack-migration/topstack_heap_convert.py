@@ -771,7 +771,14 @@ def add_null_guard(path: Path, flags, line, var):
         e = src.rindex(b"}", 0, block.extent.end.offset)
         while e > s and src[e - 1:e] in (b" ", b"\t", b"\n"): e -= 1
     stmt = src[s:e].decode()
-    path.write_bytes(src[:s] + f"if ({var} != nullptr) {{ {stmt} }}".encode() + src[e:])
+    # V70: the last statement of a function with a result: what follows the guard returns too
+    fn = next((f for f, _ in walk(tu.cursor) if f.kind in (K.FUNCTION_DECL, K.CXX_METHOD) and any(k == block for k in f.get_children())), None)
+    last = ""
+    if fn is not None and sibs[-1].kind == K.RETURN_STMT and sibs[-1].extent.end.offset <= e:
+        t = fn.result_type.get_canonical().kind
+        last = " return nullptr;" if t == cl.TypeKind.POINTER else " return false;" if t == cl.TypeKind.BOOL else \
+            " return 0;" if t in (cl.TypeKind.INT, cl.TypeKind.LONG, cl.TypeKind.LONGLONG, cl.TypeKind.UINT, cl.TypeKind.ULONG, cl.TypeKind.DOUBLE) else ""
+    path.write_bytes(src[:s] + f"if ({var} != nullptr) {{ {stmt} }}{last}".encode() + src[e:])
     return True
 
 
@@ -1051,6 +1058,7 @@ def main():
     inc = a.include or (str(Path(__file__).resolve().parents[2] / "include"))
     if Path(inc, "topstack").is_dir() and not any(Path(f[2:]).resolve() == Path(inc).resolve() for f in flags if f.startswith("-I")):
         flags = [*flags, "-I" + str(Path(inc).resolve())]
+    flags = [*flags, "-Wno-register"]         # `register`: an error for clang since C++17; old_spellings removes it
     src = Path(a.file)
     out = src if a.in_place else Path(a.output)
 

@@ -211,6 +211,21 @@
  "c150_json_parser.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
+ "c151_math_functions.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c152_input_numbers.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c153_files_and_globals.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c154_math_values.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c155_loops_keep_facts.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c15_spellings.cpp -fwrapv": {
   "result": "CERTIFIED"
  },
@@ -1592,9 +1607,52 @@
  "n297_json_parser_unchecked.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "NOT_CERTIFIED"
  },
+ "n298_input_as_index.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n299_ordinary_reaches_root.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
  "n29_dangling_link.cpp -fwrapv": {
   "result": "NOT_CERTIFIED",
   "root": "GOOSE_REJECT"
+ },
+ "n300_ordinary_writes_global.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n301_ordinary_reaches_root_far.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n302_global_struct_past.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n303_math_as_index.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n304_size_changed_in_loop.cpp -fwrapv -fstack-clash-protection": {
+  "detail": "cannot show that `n - 1` is below",
+  "line": 14,
+  "result": "NOT_CERTIFIED"
+ },
+ "n305_index_changed_in_loop.cpp -fwrapv -fstack-clash-protection": {
+  "detail": "cannot show that `at` is between 0",
+  "line": 15,
+  "result": "NOT_CERTIFIED"
+ },
+ "n306_helper_empties_in_loop.cpp -fwrapv -fstack-clash-protection": {
+  "detail": "cannot show that `i` is below",
+  "line": 15,
+  "result": "NOT_CERTIFIED"
+ },
+ "n307_double_as_index.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `at` is between 0 and `b.size()` - 1",
+  "line": 13,
+  "result": "NOT_CERTIFIED"
+ },
+ "n308_factor_changed_in_loop.cpp -fwrapv -fstack-clash-protection": {
+  "detail": "cannot show that `r * cols + c` is between 0",
+  "line": 14,
+  "result": "NOT_CERTIFIED"
  },
  "n30_dtor_follows_pointer.cpp -fwrapv": {
   "result": "NOT_CERTIFIED",

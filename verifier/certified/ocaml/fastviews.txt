@@ -1,0 +1,8 @@
+let views d xs =
+  (* V71, search only: just the facts that mention [xs]; the bounds of one atom alone only when there are few facts *)
+  if List.length xs > 10 then [] else
+  let al = if List.length d <= 40 then atoms_of d else [] in
+  let s = List.filter (fun c -> List.exists (fun x -> mentions0 x c) xs) d in
+  List.concat_map (fun x -> let dx = drops (others x xs) s in
+    List.concat_map splitc (List.filter (fun c -> mentions0 x c && (fst c || List.length (snd (snd c)) <= 2)) dx
+      @ (if al = [] then [] else drops (others x al) (drops (others x xs) d)))) xs

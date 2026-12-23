@@ -1,0 +1,182 @@
+(* Untrusted (V71, V72): finds the loop invariants that the proved checker (Bounds.v,
+   [direct_root_given]) then checks in one pass. The steps are the checker's own (fastcore.ml is a
+   copy of its code that build.sh makes, with the faster arithmetic of quick.ml), with three
+   differences. A loop is proved from what is known about its own variables only (the checker puts
+   the rest back afterwards, [framed]); what was proved for a loop is used again when the loop is met
+   again, inside another one, with at least as much known; and [slim] tests only new facts.
+   A mistake here can only make a proof fail. *)
+open Tscore
+open Fastcore
+exception Out_of_time
+let deadline = ref infinity
+let fmap = List.concat_map
+
+(* Three ways to go, tried in this order. [eager]: weaken the last invariant even when it
+   does not fit the new entry; it can lose a fact that a fresh start finds. [retry]: a loop with
+   something not shown gets a fresh start. [full]: every fact is tested for being implied
+   by the others after each statement, as the checker does, not only the new ones; slow for large
+   programs. *)
+type way = { eager : bool; retry : bool; full : bool }
+let quick = { eager = true; retry = false; full = false }
+let careful = { eager = false; retry = true; full = false }
+let thorough = { careful with full = true }
+
+type proved = { pre : facts list; res : anr; hint : hint }      (* a loop: from [pre], this comes out *)
+let last : (int list, facts list) Hashtbl.t = Hashtbl.create 97
+let proofs : (int list, proved list) Hashtbl.t = Hashtbl.create 97
+let count = ref 0
+
+(* [run j]: (the states after the body, (the result, the hint)) *)
+let invariant { eager; retry; _ } path flags run seed entry =
+  let widen id ds = List.fold_left (fun id d -> meet flags d (seed [] d) id) id ds in
+  let rec lp n id =
+    incr count;
+    let r = run id in
+    if covers id entry && covers id (fst r) then (Hashtbl.replace last path id; snd r)
+    else if n = 0 then (Hashtbl.remove last path; snd (run [[]]))
+    else lp (n - 1) (widen id (entry @ fst r)) in
+  let groups () = List.fold_right (ins_g flags) entry [] in
+  let cold () = let en = groups () in let r0 = run en in lp 12 (List.map (seed (fst r0)) en) in
+  let again r = if (fst r).a_fs = [] || not retry then r else cold () in
+  match entry, Hashtbl.find_opt last path with
+  | [], _ -> let r = run [] in if covers [] (fst r) then snd r else lp 0 [[]]
+  | _, Some (_ :: _ as j) when covers j entry ->
+    let r = run j in
+    if covers j (fst r) then again (snd r)
+    else if eager then again (lp 12 (widen j (fst r)))
+    else lp 12 (List.map (seed (fst r)) (groups ()))
+  | _, Some (_ :: _ as j) when eager -> again (lp 12 (widen j entry))
+  | _ -> cold ()
+
+(* what was proved before, if it covers this *)
+let reuse way path pre make =
+  let old = Option.value (Hashtbl.find_opt proofs path) ~default:[] in
+  let fits p = covers p.pre pre && (way.eager || covers pre p.pre) in
+  match List.find_opt fits old with
+  | Some p -> (p.res, p.hint)
+  | None ->
+    let (res, hint) = make () in
+    if res.a_fs = [] then
+      Hashtbl.replace proofs path ({ pre; res; hint } :: List.filteri (fun i _ -> i < 7) old);
+    (res, hint)
+
+(* everything an expression, or a statement, reads that a fact can be about *)
+let rec reads e = match e with
+  | EVar x -> [AV x]
+  | ELen o | EIdx (o, _) -> [AL o]
+  | EAdd (a, b) | ELt (a, b) | EAnd (a, b) | EArith (_, a, b) | EWrap (_, a, b) | EQuot (_, a, b) | EFits (_, a, b)
+  | EBin (_, a, b) | EBits (_, a, b) | EShift (_, _, a, b) | EFl (_, a, b) -> reads a @ reads b
+  | ENot a | ELin (_, _, a) | EMod (_, _, a) -> reads a
+  | EIndex (o, i) -> AL o :: reads i
+  | _ -> []
+let rec uses s = match s with
+  | SSeq (a, b) -> uses a @ uses b
+  | SIf (c, a, b) -> reads c @ uses a @ uses b
+  | SWhile (c, b) -> reads c @ uses b
+  | SOwner (_, _, _, b) | SInputOr (_, b) -> uses b
+  | SCallF (_, args, _, _, b) -> fmap (fun x -> reads (snd x)) args @ uses b
+  | SRecur (args, _) -> fmap (fun x -> reads (snd x)) args
+  | SAssign (_, e) | SStore (_, e) | SPtrLoad (_, e, _) -> reads e
+  | SAlloc (_, o, e) | SAddr (_, o, e) | STruncate (o, e) -> AL o :: reads e
+  | SWriteIdx (o, i, e) -> AL o :: reads i @ reads e
+  | _ -> []
+
+(* what the loop [s] has to know: about the variables in it, and those that the ones it changes are compared with *)
+let own_facts ops s extra d =
+  let own = Hashtbl.create 97 in
+  let put a = Hashtbl.replace own a () in
+  List.iter put extra; List.iter put (uses s); List.iter (fun x -> put (AV x)) (mods s);
+  let changed = Hashtbl.create 97 in
+  List.iter (fun x -> Hashtbl.replace changed (AV x) ()) (mods s);
+  if not (quiet0 [] s) then List.iter (fun o -> put (AL o); Hashtbl.replace changed (AL o) ()) ops;
+  let rec inside t a = Hashtbl.mem t a || (match a with AP (b, c) -> inside t b || inside t c | _ -> false) in
+  List.iter (fun (_, (_, ts)) -> if List.exists (fun (a, _) -> inside changed a) ts then List.iter (fun (a, _) -> put a) ts) d;
+  (* a size that is a product, `n * cols`, is of use only with what is known about `n` and `cols` *)
+  let rec factors a = match a with AP (b, c) -> factors b; factors c | a -> put a in
+  let mine = Hashtbl.copy own in
+  List.iter (fun (e, (_, ts)) -> if e && List.exists (fun (a, _) -> inside mine a) ts then
+    List.iter (fun (a, _) -> match a with AP _ -> factors a | _ -> ()) ts) d;
+  let rec keep a = Hashtbl.mem own a || (match a with AP (b, c) -> keep b && keep c | _ -> false) in
+  Quick.project keep d
+
+(* [slim], testing only the constraints that the last call at the same place did not see *)
+let seen : (int list, (con, unit) Hashtbl.t) Hashtbl.t = Hashtbl.create 97
+let full = ref false
+let slim path f = if !full then Fastcore.slim f else if List.length f <= 24 then f else begin
+  let old = match Hashtbl.find_opt seen path with Some t -> t | None -> let t = Hashtbl.create 97 in Hashtbl.replace seen path t; t in
+  let rec go f don = match f with
+    | [] -> don
+    | c :: r ->
+      if not (fst c) && List.compare_length_with (snd (snd c)) 1 > 0 && not (Hashtbl.mem old c)
+         && ent1 (List.rev_append r don) (snd c) then go r don else go r (c :: don) in
+  let (a, b) = List.partition (fun c -> not (flat (snd c))) f in
+  let out = go (a @ b) [] in
+  List.iter (fun c -> Hashtbl.replace old c ()) out; List.rev out end
+
+(* the states, and what the checker is to leave out here: what [slim] found implied, and nothing kept *)
+let leave flags path h ds =
+  let ins = List.map (drops (hd0 h)) ds in
+  let outs = List.map (slim path) ins in
+  let kept = Hashtbl.create 97 in
+  List.iter (List.iter (fun c -> Hashtbl.replace kept c ())) outs;
+  (norm flags outs, List.sort_uniq compare (fmap (List.filter (fun c -> not (Hashtbl.mem kept c))) ins))
+
+let rec an way flags pt cx ops ln ds h path s : anr * hint =
+  if Sys.time () > !deadline then raise Out_of_time;
+  let an' = an way flags pt in
+  let conds ds c = List.map (fun d -> ev pt ln ops d 0 c) ds in
+  let taken t rs = norm flags (fmap (fun r -> r.r_c t) rs) in
+  match s with
+  | SSeq (a, b) ->
+    let (r1, ha) = an' cx ops ln ds (h1 h) (0 :: path) a in
+    let (mid, cut) = leave flags path h r1.a_outs in
+    let (r2, hb) = an' cx ops r1.a_ln mid (h2 h) (1 :: path) b in
+    ({ a_fs = r1.a_fs @ r2.a_fs; a_outs = r2.a_outs; a_recs = r1.a_recs @ r2.a_recs; a_ln = r2.a_ln },
+     HL (None, cut, hd0 h, ha, hb))
+  | SIf (c, a, b) ->
+    let rs = conds ds c in
+    let (r1, ha) = an' cx ops ln (taken true rs) (h1 h) (0 :: path) a in
+    let (r2, hb) = an' cx ops ln (taken false rs) (h2 h) (1 :: path) b in
+    let (outs, cut) = leave flags path h (r1.a_outs @ r2.a_outs) in
+    ({ a_fs = fmap (fun e -> e.r_f) rs @ r1.a_fs @ r2.a_fs; a_outs = outs; a_recs = r1.a_recs @ r2.a_recs; a_ln = ln },
+     HL (None, cut, hd0 h, ha, hb))
+  | SWhile (c, b) ->
+    let run j =
+      let rs = conds (List.map tidy j) c in
+      let (r, hb) = an' cx ops ln (taken true rs) (h1 h) (0 :: path) b in
+      let (back, cut2) = leave flags (1 :: path) (h2 h) r.a_outs in
+      let (outs, cut) = leave flags path (if cx = None then HN else h) (fmap (fun r -> r.r_c false) rs) in
+      (back, ({ a_fs = fmap (fun e -> e.r_f) rs @ r.a_fs; a_outs = outs; a_recs = r.a_recs; a_ln = ln },
+              HL (Some j, cut, hd0 h, hb, HL (None, cut2, hd0 (h2 h), HN, HN)))) in
+    let ms = List.filter (notflag flags) (List.map (fun x -> AV x) (mods b) @ List.map (fun x -> AL x) (omods b))
+    and bs = List.filter (notflag flags) (eatoms c) @ lens (batoms b) in
+    let seed o d = seeds d o ms bs in
+    if cx <> None || ds = [] then invariant way path flags run seed ds else
+    let pre = norm flags (List.map (own_facts ops s (reads c)) ds) in
+    let (r, hint) = reuse way path pre (fun () -> invariant way path flags run seed pre) in
+    ({ r with a_outs = norm flags (framed cx ops hint s ds r.a_outs); a_ln = ln }, hint)
+  | SInputOr (x, b) ->
+    let (r, hb) = an' cx ops ln ds (h1 h) (0 :: path) b in
+    ({ r with a_outs = norm flags (List.map (drops [AV x]) ds @ r.a_outs); a_ln = ln }, HS (hd0 h, hb, h2 h))
+  | SOwner (o, _, _, b) ->
+    let opened d = add0 (eqc (atl (AL o)) (constl Zbig.zero)) (drops [AL o] d) in
+    let (r, hb) = an' cx (o :: ops) ln (List.map opened ds) (h1 h) (0 :: path) b in
+    ({ r with a_fs = (if memn o ops then [{ f_kind = 6; f_own = o; f_line = ln }] else []) @ r.a_fs;
+              a_outs = List.map (drops [AL o]) r.a_outs }, HS (hd0 h, hb, h2 h))
+  | SCallF (fr, args, res, dst, b) ->
+    let es = List.map (enter pt ln ops args) ds in
+    let cx' = Some (((fr, res), b), ops) in
+    let run j = let (r, hb) = an' cx' ops ln (List.map tidy j) (h1 h) (0 :: path) b in
+      (r.a_recs, (r, HL (Some j, [], hd0 h, hb, h2 h))) in
+    let ms = List.map (fun x -> AV (fst x)) args and bs = batoms b in
+    let (r, hint) = invariant way path flags run (fun o d -> seeds d o ms bs) (List.map snd es) in
+    ({ a_fs = fmap fst es @ (if reopens ops b then [{ f_kind = 5; f_own = 0; f_line = ln }] else []) @ r.a_fs;
+       a_outs = List.map (drops (call_drop ops fr (List.map fst args) dst b)) ds; a_recs = []; a_ln = ln }, hint)
+  | _ -> (Fastcore.an flags pt cx ops ln ds h s, h)
+
+(* (what could not be shown, the hint for the checker); [None]: out of time *)
+let search way pt flags p until =
+  full := way.full; Hashtbl.reset last; Hashtbl.reset proofs; Hashtbl.reset seen; count := 0; deadline := until;
+  match an way flags pt None [] Zbig.zero [[]] (hints p) [] p with
+  | (r, hint) -> Some (r.a_fs, hint)
+  | exception Out_of_time -> None

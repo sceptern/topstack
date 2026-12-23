@@ -188,23 +188,37 @@ def overlaps(edits):
 _DIRECTIVE = re.compile(r"^[ \t]*#[ \t]*(define|undef|if|ifdef|ifndef|elif|else|endif)\b", re.M)
 
 
+def _has(line, flags):
+    """This #include finds its header (one inside an #if that is off may not)."""
+    r = subprocess.run(["clang++", "-E", "-w", *flags, "-x", "c++", "-"], input=line.encode() + b"\n", capture_output=True)
+    return r.returncode == 0
+
+
 def own_macros(path, flags):
     """The file's own macros are expanded and its `#if` parts resolved for these flags: the checked
     code has neither. Macros from headers (assert, NULL, INT_MAX) stay as written: the
     preprocessor runs on the file with its #include lines held back."""
     text = path.read_text(errors="surrogateescape")
     if not _DIRECTIVE.search(text): return 0
-    # an #if that asks about a name only a header could define would be answered wrongly here
     own = set(re.findall(r"^[ \t]*#[ \t]*define[ \t]+(\w+)", text, re.M))
-    for m in re.finditer(r"^[ \t]*#[ \t]*(?:if|elif)\b(.*)$", text, re.M):
-        names = set(re.findall(r"[A-Za-z_]\w*", re.sub(r"/\*.*?\*/|//.*", "", m.group(1)))) - own - {"defined"}
-        if any(not n.startswith("_") for n in names): return 0
+    asked = set()
+    for m in re.finditer(r"^[ \t]*#[ \t]*(?:if|elif|ifdef|ifndef)\b(.*)$", text, re.M):
+        asked |= set(re.findall(r"[A-Za-z_]\w*", re.sub(r"/\*.*?\*/|//.*", "", m.group(1)))) - own - {"defined"}
     held = re.sub(r"^([ \t]*)#[ \t]*(include|pragma)\b(.*)$", r"topstack_held_\2 \3 topstack_held_end", text, flags=re.M)
     with tempfile.TemporaryDirectory() as d:
         f = Path(d) / "x.cpp"
         f.write_text(held, errors="surrogateescape")
         args = [x for x in flags if x.startswith(("-D", "-U", "-std="))]
         run = subprocess.run(["clang++", "-E", "-C", *args, str(f)], capture_output=True)
+        # V70: an #if that asks about a name a header defines would be answered wrongly here
+        def macros(t):
+            f.write_text(t, errors="surrogateescape")
+            r = subprocess.run(["clang++", "-E", "-dM", "-w", *flags, str(f)], capture_output=True)
+            return None if r.returncode else set(re.findall(r"^#define (\w+)", r.stdout.decode(errors="replace"), re.M))
+        if asked:
+            incs = "\n".join(re.findall(r"^[ \t]*#[ \t]*include[ \t]*<.*$", text, re.M))
+            with_, without = macros("\n".join(l for l in incs.split("\n") if _has(l, flags)) + "\n"), macros("\n")
+            if with_ is None or without is None or asked & (with_ - without): return 0
     if run.returncode: return 0
     out, mine = [], False
     for line in run.stdout.decode(errors="surrogateescape").splitlines():
@@ -839,6 +853,12 @@ def arrays_to_vectors(path, flags):
                 init = [x for x in _kids(d) if x.kind not in (K.TYPE_REF, K.NAMESPACE_REF, K.TEMPLATE_REF)]
                 if init and not cr._is_null(init[-1]): g.drop(k); continue
                 g.edit(k, d.extent.start.offset, d.extent.end.offset, f"std::vector<{T}> {d.spelling}")
+                continue
+            if p is not None and p.kind == K.TRANSLATION_UNIT and t.kind == TK.POINTER:       # V70: `T* p;` at file scope
+                init = [x for x in _kids(d) if x.kind not in (K.TYPE_REF, K.NAMESPACE_REF, K.TEMPLATE_REF)]
+                if init and not cr._is_null(init[-1]) or sum(1 for x in _kids(p) if x.extent.start.offset == d.extent.start.offset and _mine(x, path)) != 1 \
+                        or len(ds) != 1 or "extern" in u.text(d).split(): g.drop(k); continue
+                g.edit(k, d.extent.start.offset, _semi_end(src, d.extent.end.offset), f"static std::vector<{T}> {d.spelling};")
                 continue
             # a local (or global) variable, declared alone
             if p is None or p.kind != K.DECL_STMT or len(_kids(p)) != 1: g.drop(k); continue
@@ -1524,6 +1544,22 @@ def _is_lib(u, c):
     return c.kind == K.CALL_EXPR and _LIB.match(c.spelling or "") is not None and (c.referenced is None or not _mine(c.referenced, u.path))
 
 
+_MATH = {"sqrt", "exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "cbrt",
+         "floor", "ceil", "trunc", "round", "fabs", "abs", "pow", "atan2", "fmod", "hypot"}
+
+
+def _math(u, c):
+    """V70: a math function whose float or double result stays one: the checked code calls it itself.
+    (One turned into a whole number is still ordinary code: library_ints.)"""
+    if c.kind != K.CALL_EXPR or c.spelling not in _MATH or c.type.get_canonical().kind not in (TK.FLOAT, TK.DOUBLE): return False
+    whole = (TK.INT, TK.UINT, TK.LONG, TK.ULONG, TK.LONGLONG, TK.ULONGLONG)
+    p = u.parent.get(nid(c))
+    while p is not None and p.kind not in (K.COMPOUND_STMT, K.DECL_STMT, K.IF_STMT, K.WHILE_STMT, K.FOR_STMT, K.RETURN_STMT, K.CALL_EXPR):
+        if p.type.get_canonical().kind in whole: return u.op(p) in ("<", ">", "<=", ">=", "==", "!=")
+        p = u.parent.get(nid(p))
+    return not (p is not None and p.kind == K.RETURN_STMT and u.fn(c) is not None and u.fn(c).result_type.get_canonical().kind in whole)
+
+
 def library_ints(path, flags):
     """A whole number worked out with the math library (`static_cast<int>(std::sqrt(n))`,
     `std::gcd(a, b)`) goes into an int of its own first, its array elements into locals before
@@ -1833,7 +1869,7 @@ def _needs_bool(u, f):
         if x.kind == K.VAR_DECL and (_vec_of(x.type) or _svec(x.type)) and x.type.kind != TK.LVALUEREFERENCE: return True
         if x.kind == K.CALL_EXPR and x.spelling in ("push_back", "emplace_back", "resize", "assign", "insert"): return True
         if x.kind == K.DECL_REF_EXPR and x.referenced is not None and _PRINTS.fullmatch(x.spelling) and not _mine(x.referenced, u.path): return True
-        if _is_lib(u, x): return True
+        if _is_lib(u, x) and not _math(u, x): return True
     return False
 
 
@@ -2480,7 +2516,7 @@ def _heavy(u):
 
 def _heavy_calls(u, heavy, lib=False):
     return [c for c, _ in _walk(u.tu.cursor) if c.kind == K.CALL_EXPR and _mine(c, u.path) and c.referenced is not None
-            and (c.referenced.canonical.hash in heavy or lib and _is_lib(u, c)) and u.fn(c) is not None]
+            and (c.referenced.canonical.hash in heavy or lib and _is_lib(u, c) and not _math(u, c)) and u.fn(c) is not None]
 
 
 def _uses_array(u):
@@ -2488,7 +2524,7 @@ def _uses_array(u):
     return any(c.kind in (K.VAR_DECL, K.PARM_DECL, K.FIELD_DECL) and _mine(c, u.path) and (_vec_of(c.type) or _svec(c.type)) for c, _ in _walk(u.tu.cursor))
 
 
-def open_conditions(path, flags):
+def open_conditions(path, flags, heavy=None):
     """A call the checked code allows only as its own statement, sitting where it runs only
     sometimes, gets a statement to itself:
       while (A && f(v)) B    ->  while (true) { if (!(A)) break; if (!(f(v))) break; B }
@@ -2497,9 +2533,9 @@ def open_conditions(path, flags):
     done = 0
     while done < 100:
         u = Unit(path, flags)
-        if u.errs or not _uses_array(u): return done
+        if u.errs or not heavy and not _uses_array(u): return done
         src, edit = u.src, None
-        for c in _heavy_calls(u, _heavy(u), lib=True):
+        for c in _heavy_calls(u, heavy(u) if heavy else _heavy(u), lib=not heavy):
             x, st, top = c, None, None
             while True:
                 p = u.parent.get(nid(x))
@@ -2556,16 +2592,16 @@ def _success_helper(u, f):
         re.search(r"if \(!\w[\w.]*\(.*\)\) return false;", u.text(_body(f))) is not None
 
 
-def hoist_calls(path, flags):
+def hoist_calls(path, flags, only=None):
     """The same calls inside a larger expression are worked out into a variable just before their
     statement (the innermost first). Not in a print chain when the call prints itself."""
     done = 0
     while done < 200:
         u = Unit(path, flags)
-        if u.errs or not _uses_array(u) and not re.search(rb"GrowBuf|topstack::Str\b", u.src): return done
+        if u.errs or not only and not _uses_array(u) and not re.search(rb"GrowBuf|topstack::Str\b", u.src): return done
         src, edit = u.src, None
-        heavy = _heavy(u)
-        for f in u.fns:
+        heavy = only(u) if only else _heavy(u)
+        for f in u.fns if not only else ():
             if any(re.search(r"GrowBuf|topstack::Str\b", a.type.get_canonical().spelling) for a in f.get_arguments()) \
                     or f.result_type.get_canonical().spelling == "topstack::Str": heavy.add(f.canonical.hash)
         for c in _heavy_calls(u, heavy):
@@ -2670,6 +2706,32 @@ def install(passes):
     passes[i:i] = [("open_conditions", open_conditions), ("library_ints", library_ints), ("value_to_bool", value_to_bool), ("hoist_calls", hoist_calls),
                    ("swaps", swaps), ("vectors_to_bufs", vectors_to_bufs), ("drop_less", drop_less), ("object_fields", object_fields)]
     passes.insert(at("cin_locals"), ("cin_elems", cin_elems))
+    import small_rewrites as sm                                                                    # V70
+    passes.insert(at("ref_ptr_params") + 1, ("ref_field_args", sm.ref_field_args))
+    passes.insert(at("brace_all") + 1, ("choice_stmts", sm.choice_stmts))
+    passes.insert(at("brace_all") + 1, ("plain_deletes", sm.plain_deletes))
+    passes.insert(at("loop_conds"), ("cmp_loops", sm.cmp_loops))
+    passes.insert(at("loop_conds"), ("else_tests", sm.else_tests))
+    passes.insert(0, ("line_ends", sm.line_ends))
+    passes.insert(at("flat_namespaces") + 1, ("overloads", sm.overloads))
+    passes.insert(at("ref_ptr_params"), ("ptr_ptr_params", sm.ptr_ptr_params))
+    passes.insert(at("rec_calls"), ("rec_ptr_params", sm.rec_ptr_params))
+    passes.insert(at("ptr_ternary"), ("pointer_tests", sm.pointer_tests))
+    passes.insert(at("lib_calls"), ("abs_values", sm.abs_values))
+    import c_rewrites as cr_
+    passes.insert(at("write_instances"), ("shadowed_globals", cr_.shadowed_globals))
+    passes.insert(at("doc_comments"), ("typedef_structs", cr_.typedef_structs))
+    passes.insert(at("main_split"), ("main_files", cr_.main_files))
+    i = at("main_root") + 1
+    passes[i:i] = [("main_globals", cr_.main_globals), ("scanf_blocks", cr_.scanf_blocks), ("exit_returns", cr_.exit_returns), ("struct_mallocs", cr_.struct_mallocs)]
+    passes.insert(at("static_globals") + 1, ("global_inits", cr_.global_inits))
+    passes.insert(at("open_conditions"), ("math_args", cr_.math_args))
+    passes.insert(at("cout_args") + 1, ("file_tests", cr_.file_tests))
+    passes.insert(at("cout_args") + 1, ("print_values", cr_.print_values))
+    passes.insert(at("call_args"), ("null_arguments", sm.null_arguments))
     i = at("cin_locals") + 1
     passes[i:i] = [("casts", casts), ("hoist_calls", hoist_calls), ("named_updates", named_updates)]
+    passes.insert(at("casts") + 1, ("sizeof_values", cr_.sizeof_values))
+    passes.insert(0, ("old_spellings", sm.old_spellings))                                          # V71
+    passes.append(("failed_alloc", sm.failed_alloc))
     return passes

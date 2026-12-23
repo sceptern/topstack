@@ -151,6 +151,20 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
 - (V69) Fixed: a `return` inside a lambda was rewritten as if it left the function around it, which
   changed what the program did.
 
+- (V70) **C programs** (`c_rewrites.py`): `typedef struct`, arrays at file scope and of structs from
+  `malloc`, `scanf` into elements and fields, `FILE*` in `main` (the reading and printing part of
+  `main` moves into the checked root, the file behind a small function), `exit`, math functions,
+  and parameters named like a file-scope variable. `#if` questions about a compiler's or a
+  header's own names are answered with the headers in view.
+- (V70) **Small forms** (`small_rewrites.py`): `insert(T*& p, ...)` called on a field and `T**`
+  parameters, `a->next != b->next` in a loop's test, `std::abs`, `c ? cout << x : cout << y;`,
+  overloaded functions, `nullptr` arguments, and a function that walks a list called inside a test.
+- (V70) Windows line ends become plain ones.
+- (V71) **Out of memory:** a converted program whose buffers cannot grow prints `out of memory` and
+  returns 1. Before, it ended early with exit code 0.
+- (V71) Old spellings: `register`, `return(x)`, `.5`, lines of stars. A message that prints `argv[1]`
+  stays in `main` with the test it belongs to.
+
 Not converted: arrays of `std::complex` or of structs with methods, constructors or fields that are
 not numbers, and `std::sort` with a comparison of the program's own (other than `std::greater`); vectors whose rows differ in
 length; pointer arithmetic on arrays (`a + k` handed on); `std::list`, `std::set` and iterators kept
