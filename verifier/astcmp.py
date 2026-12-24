@@ -738,9 +738,10 @@ def norm_block(children, ctx):
     return out
 
 # ------------------------------------------------------------------ islands
-# V70: what ordinary code may assign; the checker (IIsland in Surface.v) allows all but int only
-# where the direct proof is the one that counts
-ISLAND_WRITES = ("int", "unsigned int", "long", "unsigned long", "float", "double")       # (qtype spells long long as long)
+# V70, V76: what ordinary code may assign: any scalar (IIsland in Surface.v takes a float, a double or a char only
+# where the direct proof is the one that counts)
+ISLAND_WRITES = ("int", "unsigned int", "long", "unsigned long", "float", "double",       # (qtype spells long long as long)
+                 "bool", "char", "signed char", "unsigned char", "short", "unsigned short")
 
 def island(k, run, ctx):
     if k not in ctx.islands:

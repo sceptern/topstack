@@ -703,93 +703,105 @@ def fn_span(path: Path, flags, name):
     return None
 
 
+def follows(c, var):
+    """Whether c is `var->...`, var a local, a field of a struct variable (`globals.front`) or the object's own (`rear`)."""
+    return c.kind == K.MEMBER_REF_EXPR and "".join(t.spelling for t in c.get_tokens()).startswith(var + "->")
+
+
+def surely_follows(c, var):
+    """Whether evaluating c follows var, whatever the values: not only on the right of && or ||, in one arm of ?:, in a
+    lambda, or in a statement under c."""
+    if follows(c, var): return True
+    ks = list(c.get_children())
+    if c.kind == K.LAMBDA_EXPR or c.kind == K.CXX_UNARY_EXPR: return False
+    if c.kind == K.CONDITIONAL_OPERATOR or c.kind in (K.IF_STMT, K.WHILE_STMT, K.SWITCH_STMT): ks = ks[:1]
+    elif c.kind == K.BINARY_OPERATOR and len(ks) == 2:
+        n = len(list(ks[0].get_tokens())); op = [t.spelling for t in c.get_tokens()][n:n + 1]
+        if op and op[0] in ("&&", "||", "and", "or"): ks = ks[:1]
+    elif c.kind in (K.COMPOUND_STMT, K.FOR_STMT, K.DO_STMT, K.CXX_FOR_RANGE_STMT, K.CXX_TRY_STMT): return False
+    return any(surely_follows(k, var) for k in ks)
+
+
+def right_of_and(cond, var):
+    """(a, b) when cond is `a && b`, and b is sure to follow var where a may not."""
+    while cond.kind in (K.PAREN_EXPR, K.UNEXPOSED_EXPR) and len(list(cond.get_children())) == 1: cond = next(cond.get_children())
+    ks = list(cond.get_children())
+    if cond.kind != K.BINARY_OPERATOR or len(ks) != 2 or [t.spelling for t in cond.get_tokens()][len(list(ks[0].get_tokens())):][:1] != ["&&"]: return None
+    return ks if surely_follows(ks[1], var) and not surely_follows(ks[0], var) else None
+
+
+def stops_on_null(st, var=None):
+    """`if (p == nullptr) std::abort();`: the name p (or whether it is var), else None."""
+    m = re.fullmatch(r"if\(([\w.]+)==nullptr\)\{?(?:std::)?abort\(\);?\}?", "".join(t.spelling for t in st.get_tokens())) if st.kind == K.IF_STMT else None
+    return (m[1] if m else None) if var is None else bool(m) and m[1] == var
+
+
 def add_null_guard(path: Path, flags, line, var):
-    """Wrap the statement on `line` that uses `var->` in `if (var != nullptr) { ... }`, for a
-    pointer the program knows is set there but the checker can't see. It changes nothing on a run
-    where the original does not dereference null. Returns True when it wrapped one."""
+    """Put `if (var == nullptr) std::abort();` in front of the statement on `line` that follows var, for a pointer the
+    program knows is set there but the checker can't see. Only where that statement is sure to follow it, so the program
+    stops where the original would have crashed, and nothing else changes. Returns True when it added one."""
     tu, _ = parse(path, flags)
-    me = path.resolve()
-    src = path.read_bytes()
+    me = path.resolve(); src = path.read_bytes(); stop = f"if ({var} == nullptr) std::abort(); "
+    mine = lambda c: c.extent.start.file is not None and Path(c.extent.start.file.name).resolve() == me
+    up = {}
+    for c, par in walk(tu.cursor):
+        if par is not None and mine(c): up[(c.hash, c.extent.start.offset)] = par
+    parent = lambda c: up.get((c.hash, c.extent.start.offset))
     best = None
     for c, par in walk(tu.cursor):
-        if par is None or par.kind != K.COMPOUND_STMT or c.extent.start.file is None: continue
-        if Path(c.extent.start.file.name).resolve() != me: continue
-        if c.extent.start.line != line or c.kind in (K.COMPOUND_STMT, K.WHILE_STMT, K.FOR_STMT): continue
-        if c.kind == K.IF_STMT:
-            # an if whose test reads `var->`: the whole if goes under the guard
-            cond = list(c.get_children())[0]
-            if any(x.kind == K.MEMBER_REF_EXPR and "".join(t.spelling for t in x.get_tokens()).startswith(var + "->")
-                   for x, _ in walk(cond)):
-                best, block = c, par; break
-            continue
-        # a `->` read through exactly var: a local, a field of a struct variable (`globals.front`)
-        # or, in a method, one of the object's own fields (`rear->next`)
-        uses = any(x.kind == K.MEMBER_REF_EXPR and "".join(t.spelling for t in x.get_tokens()).startswith(var + "->")
-                   for x, _ in walk(c))
-        if uses: best, block = c, par; break
-    if best is not None and src[:best.extent.start.offset].rstrip().endswith(f"if ({var} != nullptr) {{".encode()):
-        return False                          # already under its test: a guard won't help
+        if par is None or par.kind != K.COMPOUND_STMT or not mine(c) or c.kind in (K.COMPOUND_STMT, K.WHILE_STMT, K.FOR_STMT): continue
+        if c.extent.start.line <= line <= c.extent.end.line and surely_follows(c, var) \
+                and (best is None or best.extent.start.line < line): best = c      # the first of several on the line
     if best is None:
-        # a while whose test reads `var->`: `while (var != nullptr) { if (!(test)) break; ... }`
+        # a while whose test follows var: `while (true) { if (var == nullptr) std::abort(); if (!(test)) break; ... }`
         loops = []
-        for c, par in walk(tu.cursor):
-            if c.kind != K.WHILE_STMT or c.extent.start.file is None or Path(c.extent.start.file.name).resolve() != me: continue
+        for c, _ in walk(tu.cursor):
+            if c.kind != K.WHILE_STMT or not mine(c): continue
             cond, body = list(c.get_children())[0], list(c.get_children())[-1]
-            if not (c.extent.start.line <= line <= cond.extent.end.line + 1) or body.kind != K.COMPOUND_STMT: continue
-            if any(x.kind == K.MEMBER_REF_EXPR and "".join(t.spelling for t in x.get_tokens()).startswith(var + "->")
-                   for x, _ in walk(cond)):
-                loops.append((c, cond, body))
+            if c.extent.start.line <= line <= cond.extent.end.line + 1 and body.kind == K.COMPOUND_STMT and surely_follows(cond, var): loops.append((c, cond, body))
+        text = lambda k: src[k.extent.start.offset:k.extent.end.offset].decode()
+        for c, par in walk(tu.cursor) if not loops else ():
+            # `while (a && b)`, or `if (!(a && b)) break;`, where b follows var: a first, then the test, then b
+            if c.kind not in (K.WHILE_STMT, K.IF_STMT) or not mine(c): continue
+            ks = list(c.get_children()); cond = ks[0]
+            if not c.extent.start.line <= line <= cond.extent.end.line + 1: continue
+            if c.kind == K.WHILE_STMT:
+                ab = right_of_and(cond, var)
+                if ab is None or ks[-1].kind != K.COMPOUND_STMT: continue
+                path.write_bytes(src[:c.extent.start.offset] + f"while (true) {{ if (!({text(ab[0])})) break; {stop}if (!({text(ab[1])})) break;".encode() + src[ks[-1].extent.start.offset + 1:])
+                return True
+            if par is None or par.kind != K.COMPOUND_STMT or len(ks) != 2 or ks[1].kind != K.BREAK_STMT or cond.kind != K.UNARY_OPERATOR or not text(cond).startswith("!"): continue
+            ab = right_of_and(next(cond.get_children()), var)
+            if ab is None: continue
+            path.write_bytes(src[:c.extent.start.offset] + f"if (!({text(ab[0])})) break; {stop}if (!({text(ab[1])})) break".encode() + src[ks[1].extent.end.offset:])
+            return True
         if not loops: return False
         c, cond, body = max(loops, key=lambda t: t[0].extent.start.offset)
-        ctext = src[cond.extent.start.offset:cond.extent.end.offset].decode()
-        b0 = body.extent.start.offset
-        out = src[:c.extent.start.offset] + f"while ({var} != nullptr) {{ if (!({ctext})) break;".encode() + \
-            src[b0 + 1:]
-        path.write_bytes(out)
+        test = src[cond.extent.start.offset:cond.extent.end.offset].decode()
+        path.write_bytes(src[:c.extent.start.offset] + f"while (true) {{ {stop}if (!({test})) break;".encode() + src[body.extent.start.offset + 1:])
         return True
-    s, e = best.extent.start.offset, best.extent.end.offset
-    # the statements right after it that also read `var->` belong under the same guard
-    sibs = list(block.get_children())
-    k = sibs.index(best) if best in sibs else -1
-    while k >= 0 and k + 1 < len(sibs):
-        nx = sibs[k + 1]
-        if nx.kind in (K.COMPOUND_STMT, K.IF_STMT, K.WHILE_STMT, K.FOR_STMT, K.DECL_STMT): break
-        if not any(x.kind == K.MEMBER_REF_EXPR and "".join(t.spelling for t in x.get_tokens()).startswith(var + "->")
-                   for x, _ in walk(nx)): break
-        e = nx.extent.end.offset
-        k += 1
-    j = e
-    while j < len(src) and src[j:j + 1] in (b" ", b"\t"): j += 1
-    if src[j:j + 1] == b";": e = j + 1
-    if best.kind == K.DECL_STMT:
-        vs = list(best.get_children())
-        v = vs[0] if len(vs) == 1 and vs[0].kind == K.VAR_DECL else None
-        init = list(v.get_children())[-1] if v is not None and list(v.get_children()) else None
-        t = v.type.get_canonical() if v is not None else None
-        if init is not None and not v.type.is_const_qualified() and t.kind in (cl.TypeKind.POINTER, cl.TypeKind.INT, cl.TypeKind.LONG, cl.TypeKind.LONGLONG,
-                                           cl.TypeKind.BOOL, cl.TypeKind.UINT, cl.TypeKind.ULONG, cl.TypeKind.DOUBLE):
-            # `T* x = p->f;` -> `T* x = nullptr; if (p != nullptr) { x = p->f; }`: x keeps its scope
-            zero = "nullptr" if t.kind == cl.TypeKind.POINTER else ("false" if t.kind == cl.TypeKind.BOOL else "0")
-            head = src[best.extent.start.offset:v.location.offset + len(v.spelling)].decode()
-            val = src[init.extent.start.offset:init.extent.end.offset].decode()
-            e = best.extent.end.offset
-            j = e
-            while j < len(src) and src[j:j + 1] in (b" ", b"\t"): j += 1
-            if src[j:j + 1] == b";": e = j + 1
-            path.write_bytes(src[:s] + f"{head} = {zero}; if ({var} != nullptr) {{ {v.spelling} = {val}; }}".encode() + src[e:])
-            return True
-        # a declaration's name is used further on: the guard runs to the end of its block
-        e = src.rindex(b"}", 0, block.extent.end.offset)
-        while e > s and src[e - 1:e] in (b" ", b"\t", b"\n"): e -= 1
-    stmt = src[s:e].decode()
-    # V70: the last statement of a function with a result: what follows the guard returns too
-    fn = next((f for f, _ in walk(tu.cursor) if f.kind in (K.FUNCTION_DECL, K.CXX_METHOD) and any(k == block for k in f.get_children())), None)
-    last = ""
-    if fn is not None and sibs[-1].kind == K.RETURN_STMT and sibs[-1].extent.end.offset <= e:
-        t = fn.result_type.get_canonical().kind
-        last = " return nullptr;" if t == cl.TypeKind.POINTER else " return false;" if t == cl.TypeKind.BOOL else \
-            " return 0;" if t in (cl.TypeKind.INT, cl.TypeKind.LONG, cl.TypeKind.LONGLONG, cl.TypeKind.UINT, cl.TypeKind.ULONG, cl.TypeKind.DOUBLE) else ""
-    path.write_bytes(src[:s] + f"if ({var} != nullptr) {{ {stmt} }}{last}".encode() + src[e:])
+    # tested already, and not set since: another test won't help
+    c, inner = best, None
+    plain = "." not in var and any(x.kind in (K.VAR_DECL, K.PARM_DECL) and x.spelling == var for x, _ in walk(tu.cursor) if mine(x))
+    end = best.extent.start.offset
+    while c is not None and c.kind not in (K.FUNCTION_DECL, K.CXX_METHOD, K.CONSTRUCTOR, K.LAMBDA_EXPR):
+        b = parent(c)
+        if b is not None and b.kind in (K.WHILE_STMT, K.IF_STMT) and plain:
+            # in the body of `while (p)` or `if (p != nullptr && ...)`, before p is set again
+            ks = list(b.get_children()); t = "".join(t.spelling for t in ks[0].get_tokens())
+            if len(ks) > 1 and ks[1] == c and "||" not in t and any(x in (var, f"{var}!=nullptr", f"{var}!=NULL", f"nullptr!={var}") for x in t.split("&&")) \
+                    and not re.search(rf"(?<![\w.>]){re.escape(var)}\s*=[^=]|&\s*{re.escape(var)}\b", src[c.extent.start.offset:best.extent.start.offset].decode(errors="replace")): return False
+        if c.kind in (K.WHILE_STMT, K.FOR_STMT, K.CXX_FOR_RANGE_STMT, K.DO_STMT): end = c.extent.end.offset
+        if b is not None and b.kind == K.COMPOUND_STMT:
+            sibs = [k for k in b.get_children() if k.extent.start.offset < c.extent.start.offset]
+            for k in reversed(sibs):
+                if stops_on_null(k, var):
+                    between = src[k.extent.end.offset:end].decode(errors="replace")
+                    if not re.search(rf"(?<![\w.>]){re.escape(var)}\s*=[^=]|&\s*{re.escape(var)}\b", between) and (plain or "(" not in re.sub(r"\b(if|while|for)\s*\(|std::abort\(\)", "", between)): return False
+                    break
+        c = b
+    s = best.extent.start.offset
+    path.write_bytes(src[:s] + stop.encode() + src[s:])
     return True
 
 
@@ -823,6 +835,7 @@ def unguarded_use(path: Path, flags, var, caller):
             for k in c.get_children():
                 r = visit(k, guarded)
                 if r: return r
+                if c.kind == K.COMPOUND_STMT and stops_on_null(k, var): guarded = True
             return None
         r = visit(f, False)
         if r: return r
@@ -859,7 +872,7 @@ def next_null_test(path: Path, flags):
 
     def leaves(st):
         ks = list(st.get_children()) if st.kind == K.COMPOUND_STMT else [st]
-        return bool(ks) and ks[-1].kind in (K.RETURN_STMT, K.BREAK_STMT, K.CONTINUE_STMT)
+        return bool(ks) and (ks[-1].kind in (K.RETURN_STMT, K.BREAK_STMT, K.CONTINUE_STMT) or "".join(t.spelling for t in ks[-1].get_tokens()).startswith("std::abort("))
 
     def visit(c, ok):
         if c.kind == K.COMPOUND_STMT:
@@ -1181,7 +1194,7 @@ def main():
                             dropped += 1
                         break
         if a.auto_certify and rnd < rounds - 1:
-            for line, fn, kind, msg in sorted(problems, reverse=True):
+            for line, fn, kind, msg in sorted(problems):          # the first use first: its test settles the later ones
                 m = re.match(r"`([\w.]+)` may be null here", msg)
                 if m and add_null_guard(out, flags, line, m.group(1)):
                     print(f"  checked {m.group(1)} for null at line {line} in {fn}: the checker can't see that it is set there")

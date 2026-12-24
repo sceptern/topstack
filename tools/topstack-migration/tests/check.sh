@@ -65,7 +65,7 @@ original() {     # c22 is C, and not C++ at all
   if [ "$1" = c22_old_c ]; then "${CC:-cc}" -x c -std=gnu89 -w "$here/$1.cpp" -o "$out/$1.orig"
   else "$cxx" "${flags[@]}" "$here/$1.cpp" -o "$out/$1.orig"; fi
 }
-for b in c1_arrays c2_vectors c3_list_idioms c4_objects_and_queues c5_strings c6_maps c7_heap_arrays c8_array_classes c10_map_find c11_struct_arrays c12_tree c13_list_class c14_queue_class c16_std_string c17_strings_in_structs c19_small_forms c20_c_program c21_out_of_memory c22_old_c c23_c_forms c24_idioms; do
+for b in c1_arrays c2_vectors c3_list_idioms c4_objects_and_queues c5_strings c6_maps c7_heap_arrays c8_array_classes c10_map_find c11_struct_arrays c12_tree c13_list_class c14_queue_class c16_std_string c17_strings_in_structs c19_small_forms c20_c_program c21_out_of_memory c22_old_c c23_c_forms c24_idioms c25_iterators c26_lists c27_maps_sets c28_vector_results c29_c_stack c30_pointer_tables; do
   python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
     --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes \
     -- "${flags[@]}" > "$out/$b.auto.log" 2>&1
@@ -75,15 +75,15 @@ for b in c1_arrays c2_vectors c3_list_idioms c4_objects_and_queues c5_strings c6
      [ "$("$out/$b.orig")" = "$("$out/$b.auto")" ]; then ok "$b: certified, prints the same"
   else bad "$b: rc $rc"; sed 's/^/     /' "$out/$b.auto.log"; fi
 done
-# Short of memory, the converted program says so and returns 1 (the limit leaves room for the stack
-# TopStack reserves; where the system has no such limit, or a sanitizer needs more, nothing to test).
+# Short of memory, the converted program stops with std::abort(), as the original does (V76), and never
+# ends as if all was well (the limit leaves room for the stack TopStack reserves; where the system has no
+# such limit, or a sanitizer needs more, nothing to test).
 "$out/c21_out_of_memory.auto" 1000 > /dev/null 2>&1 && if (ulimit -v 45000000) 2>/dev/null; then
-  msg=$( (ulimit -v 45000000; "$out/c21_out_of_memory.auto") 2>&1); rc=$?
-  if [ $rc = 1 ] && [ "$msg" = "out of memory" ]; then ok "c21_out_of_memory: says so, returns 1"
-  else bad "c21_out_of_memory: rc $rc, $msg"; fi
+  (ulimit -c 0; ulimit -v 45000000; "$out/c21_out_of_memory.auto") > /dev/null 2>&1; rc=$?
+  [ $rc = 134 ] && ok "c21_out_of_memory: stops" || bad "c21_out_of_memory: rc $rc"
 fi
 # 5b. Rewrites that once changed the output, in programs that need not certify.
-for b in c15_same_output c18_lambda_return; do
+for b in c15_same_output c18_lambda_return c31_same_again c33_rows; do
 python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
   --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes \
   -- "${flags[@]}" > "$out/$b.auto.log" 2>&1
@@ -99,6 +99,16 @@ rc=$?
 at=$(grep -n "a\[i\] = i;" "$out/$b.auto.cpp" | cut -d: -f1)
 if [ $rc = 1 ] && grep -q "line $at in topstack_main: not proved: cannot show that .i. is below .a.size().*if (i >= 0 && i < a.size())" "$out/$b.auto.log" &&
    ! grep -q "check_index\|a.size()" "$out/$b.auto.cpp"; then ok "$b: not certified, line $at reported, no check added"
+else bad "$b: rc $rc"; sed 's/^/     /' "$out/$b.auto.log"; fi
+# 7. The same for a vector of pointers, and what main returns stays (V75).
+b=c32_pointer_out_of_range
+python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
+  --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes -- "${flags[@]}" > "$out/$b.auto.log" 2>&1
+rc=$?
+at=$(grep -n "= a\[k\].p;" "$out/$b.auto.cpp" | cut -d: -f1)
+if [ $rc = 1 ] && grep -q "line $at in topstack_main: not proved: cannot show that .k. is between 0 and .a.size(). - 1" "$out/$b.auto.log" &&
+   ! grep -q "a.size()" "$out/$b.auto.cpp" && "$cxx" "${flags[@]}" "$out/$b.auto.cpp" -o "$out/$b.auto" &&
+   [ "$(echo 2 | "$out/$b.auto")" = 2 ] && { echo x | "$out/$b.auto" > /dev/null; [ $? = 1 ]; }; then ok "$b: not certified, line $at reported, no check added"
 else bad "$b: rc $rc"; sed 's/^/     /' "$out/$b.auto.log"; fi
 [ $fail = 0 ] && echo "all passed"
 exit $fail

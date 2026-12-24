@@ -7,7 +7,7 @@
 """
 import re
 import clang.cindex as cl
-from certify_rewrites import K, ROOT, _parse, _fns, _walk, _kids, _strip, _txt, _apply, _semi_end, _indent_at, _body, _mine, _tmp, _return_for
+from certify_rewrites import K, ROOT, _parse, _fns, _bodies, _walk, _kids, _strip, _txt, _apply, _semi_end, _indent_at, _body, _mine, _tmp, _return_for
 from c_rewrites import NUM, zero
 
 TK = cl.TypeKind
@@ -47,7 +47,6 @@ static bool {f}_less({T} a, {T} b) {{
 }}
 static void {f}_up(topstack::GrowBuf<{E}>& h, int hole, {T} x) {{
     int i = hole;
-    if (i < 0 || i >= static_cast<int>(h.size())) return;
     while (i > 0) {{
         int up = (i - 1) / 2;
         {T} a = h[up]{p};
@@ -58,21 +57,19 @@ static void {f}_up(topstack::GrowBuf<{E}>& h, int hole, {T} x) {{
     }}
     h[i]{p} = x;
 }}
-static bool {f}_push(topstack::GrowBuf<{E}>& h, int n, {T} x) {{
+static void {f}_push(topstack::GrowBuf<{E}>& h, int n, {T} x) {{
     if (n >= static_cast<int>(h.size())) {{
-        if (!h.push({mk})) return false;
+        if (!h.push({mk})) std::abort();
     }}
     {f}_up(h, n, x);
-    return true;
 }}
 static {T} {f}_top(topstack::GrowBuf<{E}>& h) {{
-    if (h.size() < 1) return {z};
     {T} x = h[0]{p};
     return x;
 }}
 static void {f}_pop(topstack::GrowBuf<{E}>& h, int n) {{
     int len = n - 1;
-    if (len < 1 || len >= static_cast<int>(h.size())) return;
+    if (len < 1) return;
     {T} x = h[len]{p};
     int hole = 0;
     int c = 0;
@@ -101,11 +98,10 @@ static void {f}_pop(topstack::GrowBuf<{E}>& h, int n) {{
 def heap_queues(path, flags):
     tu, errs = _parse(path, flags)
     if errs: return 0
-    src = path.read_bytes(); fns = _fns(tu, path)
+    src = path.read_bytes(); fns = _bodies(tu, path)
     for f in fns:
         ret = _return_for(f)
         if ret is None: continue
-        if ret == "return;" and f.spelling != ROOT: ret = "return /*topstack:fail*/;"
         up = {x.hash: p for x, p in _walk(f)}
         def real(x):
             p = up.get(x.hash)
@@ -120,8 +116,8 @@ def heap_queues(path, flags):
             if isptr:
                 rec = ck.get_pointee().get_canonical().get_declaration()
                 if ck.get_pointee().get_canonical().kind != TK.RECORD or not _mine(rec, path): continue
-                T, E, p, mk, z = f"{rec.spelling}*", f"topstack_{rec.spelling}_ref", ".p", f"topstack_{rec.spelling}_ref{{x}}", "nullptr"
-            elif ck.kind in NUM: T = E = NUM[ck.kind]; p, mk, z = "", "x", zero(ck)
+                T, E, p, mk = f"{rec.spelling}*", f"topstack_{rec.spelling}_ref", ".p", f"topstack_{rec.spelling}_ref{{x}}"
+            elif ck.kind in NUM: T = E = NUM[ck.kind]; p, mk = "", "x"
             else: continue
             less = _less(tu, path, src, et, cmp, "a", "b")
             if less is None: continue
@@ -139,7 +135,7 @@ def heap_queues(path, flags):
                 if m.spelling == "push" and stmt and len(a) == 1:
                     t = _txt(src, a[0]); pre = ""
                     if not re.fullmatch(r"\w+", t): n = _tmp("e"); pre = f"{T} {n} = {t};\n{ind}"; t = n
-                    edits.append((s, _semi_end(src, e), f"{pre}if (!{fn}_push({name}, {cnt}, {t})) {ret}\n{ind}{cnt} = {cnt} + 1;"))
+                    edits.append((s, _semi_end(src, e), f"{pre}{fn}_push({name}, {cnt}, {t});\n{ind}{cnt} = {cnt} + 1;"))
                 elif m.spelling == "pop" and stmt:
                     edits.append((s, _semi_end(src, e), f"{fn}_pop({name}, {cnt});\n{ind}{cnt} = {cnt} - 1;"))
                 elif m.spelling == "top":                      # in a statement that starts by running it
@@ -151,7 +147,7 @@ def heap_queues(path, flags):
                     else:
                         n = _tmp("e"); o = y.extent.start.offset
                         edits += [(o, o, f"{T} {n} = {fn}_top({name});\n{_indent_at(src, o)}"), (s, e, n)]
-                elif m.spelling == "empty": edits.append((s, e, f"({cnt} == 0)"))
+                elif m.spelling == "empty": edits.append((s, e, f"({cnt} <= 0)"))
                 elif m.spelling == "size": edits.append((s, e, cnt))
                 else: ok = False; break
             if not ok: continue
@@ -161,7 +157,7 @@ def heap_queues(path, flags):
             if isptr and f"struct {E} ".encode() not in src:              # right after the struct: other passes use it too
                 d = rec.get_definition() or rec; o = _semi_end(src, d.extent.end.offset)
                 edits.append((o, o, f"\nstruct {E} {{ {T} p = nullptr; }};\n"))
-            pre += HEAP.format(f=fn, T=T, E=E, p=p, mk=mk, z=z, less=less, null="    if (a == nullptr || b == nullptr) return false;\n" if isptr else "")
+            pre += HEAP.format(f=fn, T=T, E=E, p=p, mk=mk, less=less, null="    if (a == nullptr || b == nullptr) return false;\n" if isptr else "")
             at = f.extent.start.offset
             ls = src.rfind(b"\n", 0, at) + 1; edits.append((ls, ls, pre))
             if b"topstack/grow_buf.hpp" not in src: edits.append((0, 0, "#include <topstack/grow_buf.hpp>\n"))
@@ -175,7 +171,7 @@ def queue_reads(path, flags):
     tu, errs = _parse(path, flags)
     if errs: return 0
     src = path.read_bytes(); edits = []
-    for f in _fns(tu, path):
+    for f in _bodies(tu, path):
         up = {x.hash: p for x, p in _walk(f)}
         for x, p in _walk(f):
             if x.kind != K.CALL_EXPR or x.spelling not in ("front", "top", "back") or list(x.get_arguments()): continue
@@ -183,11 +179,26 @@ def queue_reads(path, flags):
             if t.kind != TK.POINTER: continue
             y = p
             while y is not None and y.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR): y = up.get(y.hash)
-            if y is None or y.kind != K.BINARY_OPERATOR or up.get(y.hash) is None or up[y.hash].kind != K.COMPOUND_STMT: continue
-            l = _strip(_kids(y)[0])
-            if l.kind != K.MEMBER_REF_EXPR or _strip(_kids(y)[1]).hash != x.hash and _kids(y)[1].extent != x.extent: continue
-            n = _tmp("e"); o = y.extent.start.offset
-            edits += [(o, o, f"{t.spelling} {n} = {_txt(src, x)};\n{_indent_at(src, o)}"), (x.extent.start.offset, x.extent.end.offset, n)]
+            if y is None: continue
+            if y.kind == K.BINARY_OPERATOR and up.get(y.hash) is not None and up[y.hash].kind == K.COMPOUND_STMT:
+                l = _strip(_kids(y)[0])
+                if l.kind != K.MEMBER_REF_EXPR or _strip(_kids(y)[1]).hash != x.hash and _kids(y)[1].extent != x.extent: continue
+                st = y
+            else:                                         # V75: `q.top()->f`, `f(q.front())`: named just before its statement
+                if y.kind == K.VAR_DECL: continue
+                st, z = y, x; ok = True
+                while st is not None:
+                    q = up.get(st.hash)
+                    if st.kind in (K.CONDITIONAL_OPERATOR, K.LAMBDA_EXPR) or st.kind == K.BINARY_OPERATOR and re.search(r"&&|\|\|", _txt(src, st)): ok = False; break
+                    if q is None or q.kind == K.COMPOUND_STMT: break
+                    if q.kind in (K.WHILE_STMT, K.FOR_STMT, K.DO_STMT, K.CXX_FOR_RANGE_STMT, K.SWITCH_STMT, K.CASE_STMT) or q.kind == K.IF_STMT and _kids(q)[0].hash != st.hash: ok = False; break
+                    st = q
+                if not ok or st is None or up.get(st.hash) is None: continue
+                body = _txt(src, _kids(st)[0]) if st.kind == K.IF_STMT else _txt(src, st)
+                q0 = _strip(_kids(_strip(_kids(x)[0]))[0]) if _kids(x) and _kids(_strip(_kids(x)[0])) else None
+                if q0 is None or q0.kind != K.DECL_REF_EXPR or re.search(rf"\b{q0.spelling}\s*\.\s*(push|pop|emplace|clear)", body): continue
+            n = _tmp("e"); o = st.extent.start.offset
+            edits += [(o, o, f"{re.sub(r' *const$', '', t.spelling)} {n} = {_txt(src, x)};\n{_indent_at(src, o)}"), (x.extent.start.offset, x.extent.end.offset, n)]
     if edits: _apply(path, src, edits)
     return len(edits) // 2
 
@@ -199,7 +210,7 @@ def plain_queues(path, flags):
     if errs: return 0
     src = path.read_bytes(); edits, n = [], 0
     names = {"push_back": "push", "pop_front": "pop", "front": "front", "empty": "empty", "size": "size"}
-    for f in _fns(tu, path):
+    for f in _bodies(tu, path):
         up = {x.hash: p for x, p in _walk(f)}
         for v, par in _walk(f):
             if v.kind != K.VAR_DECL or par is None or par.kind != K.DECL_STMT or len(_kids(par)) != 1: continue
@@ -226,7 +237,7 @@ def pointer_choices(path, flags):
     tu, errs = _parse(path, flags)
     if errs: return 0
     src = path.read_bytes(); edits = []
-    for f in _fns(tu, path):
+    for f in _bodies(tu, path):
         if f.result_type.get_canonical().kind != TK.POINTER: continue
         for r, p in _walk(f):
             if r.kind != K.RETURN_STMT or p is None or p.kind != K.COMPOUND_STMT or not _kids(r): continue
@@ -247,7 +258,7 @@ def call_fields(path, flags):
     """`cout << f(a)->data;`: the pointer f gives goes into a variable first."""
     tu, errs = _parse(path, flags)
     if errs: return 0
-    src = path.read_bytes(); edits = []; mine = {f.canonical.hash for f in _fns(tu, path)}
+    src = path.read_bytes(); edits = []; mine = {f.canonical.hash for f in _bodies(tu, path)}
     from certify_rewrites import _stmt_lists, _has_block
     for blk, stmts in _stmt_lists(tu, path):
         for st in stmts:

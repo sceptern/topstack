@@ -231,6 +231,18 @@ def repair(p, flags):
             c = raw.find(b")", o) + 1; ed.append((c, c, "(unsigned long)"))
         elif (m := re.search(r"use of undeclared identifier '(\w+)'", s)):
             (inc.add(LIBOF[m[1]]) if m[1] in LIBOF else undeclared.add(m[1]))
+        elif (m := re.search(r"call to '(\w+)' is ambiguous", s)):      # V75: a function with a name of the C++ library's
+            if any(f.kind == K.FUNCTION_DECL and f.spelling == m[1] and f.location.file and Path(f.location.file.name) == p for f in tu.cursor.get_children()):
+                for x in re.finditer(rb"(?<![\w.>\"])" + m[1].encode() + rb"(?=\s*\()", raw): ed.append((x.start(), x.end(), m[1] + "_"))
+            elif m[1] in ("div", "abs"):                   # the library's: C had the int one only
+                a = raw.index(b"(", o) + 1; k, dd = a, 1; cut = [a]
+                while dd and k < len(raw):
+                    ch = raw[k:k + 1]; dd += {b"(": 1, b")": -1}.get(ch, 0)
+                    if ch == b"," and dd == 1: cut.append(k + 1)
+                    k += 1
+                for i, c0 in enumerate(cut): c1 = cut[i + 1] - 1 if i + 1 < len(cut) else k - 1; ed += [(c0, c0, "(int)("), (c1, c1, ")")]
+        elif "cannot be narrowed from type" in s:                       # V75: {i, 2.0} with an int i for a double
+            for f in [f for z in [d, *d.children] for f in z.fixits]: ed.append((f.range.start.offset, f.range.end.offset, f.value))
         elif (m := re.search(r"redefinition of '(\w+)'", s)):
             a = max(raw.rfind(c, 0, o) for c in (b";", b"}", b"\n")) + 1; e = raw.find(b";", o)
             if re.fullmatch(rb"\s*(?:static\s+)?[\w\s*]+" + m[1].encode() + rb"\s*(\[[^\]]*\]\s*)*", raw[a:e]): ed.append((a, e + 1, "")) 
@@ -340,7 +352,7 @@ def tag_names(p, flags):
 
 def is_c(t):
     b = _code(t)
-    return not re.search(r"::|\btemplate\s*<|\bcout\b|\bcin\b|\bnamespace\s+\w+\s*[{;]|\bclass\s+\w+\s*[:{]|\boperator\s*\W|\bnew\s+[A-Za-z_]\w*\s*[;(\[]|\bpublic\s*:", b)
+    return not re.search(r"::|\btemplate\s*<|\bcout\b|\bcin\b|\bnamespace\s+\w+\s*[{;]|\bclass\s+\w+\s*[:{]|\boperator\s*(?:\(\s*\)|\[\s*\]|[-+*/%<>=!&|^~]+)\s*\(|\bnew\s+[A-Za-z_]\w*\s*[;(\[]|\bpublic\s*:", b)
 
 
 def to_cpp(src, out, flags):

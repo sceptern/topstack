@@ -1,8 +1,8 @@
 #include <topstack/grow_buf.hpp>
 #include <topstack/stack.hpp>
 
-// A function that returns a value cannot report failure, so it may not allocate.
-int* fresh(topstack::GrowBuf<int>& b, int v) {
+// V76: null is a value here, not a failure: write std::abort() instead.
+static int* fresh(topstack::GrowBuf<int>& b, int v) {
     int* p = b.push(v);
     if (!p) return nullptr;
     return p;

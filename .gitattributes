@@ -1,3 +1,6 @@
 # Extracted from the Coq proofs: generated, not edited by hand
 verifier/certified/ocaml/tscore.ml linguist-generated=true
 verifier/certified/ocaml/tscore.mli linguist-generated=true
+
+verifier/**/*.py linguist-detectable=false
+tools/topstack-migration/*.py linguist-detectable=false

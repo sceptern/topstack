@@ -244,6 +244,33 @@
  "c160_heap_front.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
+ "c161_functions_that_stop.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c162_lambda_stops.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c163_pointer_functions_stop.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c164_test_that_stops.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c165_ordinary_code_sets_bool.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c166_island_writes_char.cpp -fwrapv": {
+  "result": "CERTIFIED"
+ },
+ "c167_island_in_void_helper.cpp -fwrapv": {
+  "result": "CERTIFIED"
+ },
+ "c168_root_stops.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c169_arena_skip_list.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c16_mixed_ordinary.cpp -fwrapv": {
   "result": "CERTIFIED"
  },
@@ -604,10 +631,9 @@
   "result": "NOT_CERTIFIED"
  },
  "n106_template_dependent_member.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "pushing into a buffer is not allowed in a void or value function",
   "line": 7,
   "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
+  "root": "MISMATCH"
  },
  "n107_record_mark.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "none of its kinds may have a topstack::Text field",
@@ -856,10 +882,10 @@
   "root": "GOOSE_REJECT"
  },
  "n149_make_in_void_helper.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "allocating with topstack::make is not allowed in a void or value function",
-  "line": 9,
+  "detail": "only leaves this function",
+  "line": 10,
   "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
+  "root": "MISMATCH"
  },
  "n14_char_narrowing.cpp": {
   "result": "NOT_CERTIFIED",
@@ -914,16 +940,15 @@
   "root": "CHECK_FAIL"
  },
  "n158_make_in_void_lambda.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "allocating with topstack::make is not allowed in a void or value function",
-  "line": 13,
+  "detail": "only leaves this function",
+  "line": 14,
   "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
+  "root": "MISMATCH"
  },
  "n159_make_in_void_template.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "allocating with topstack::make is not allowed in a void or value function",
   "line": 10,
   "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
+  "root": "MISMATCH"
  },
  "n15_while_unguarded.cpp": {
   "detail": "cannot show that `i` is below `b.size()`",
@@ -1723,21 +1748,63 @@
   "line": 32,
   "result": "NOT_CERTIFIED"
  },
+ "n319_void_returns_on_failure.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "only leaves this function",
+  "line": 7,
+  "result": "NOT_CERTIFIED",
+  "root": "MISMATCH"
+ },
  "n31_literal_unchecked_index.cpp -fwrapv": {
   "detail": "cannot show that `i` is between 0 and 3",
   "line": 8,
   "result": "NOT_CERTIFIED",
   "root": "NOT_PROVED"
  },
+ "n320_lambda_returns_on_failure.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "only leaves this function",
+  "line": 8,
+  "result": "NOT_CERTIFIED",
+  "root": "MISMATCH"
+ },
+ "n321_own_abort.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `i` is between 0",
+  "line": 12,
+  "result": "NOT_CERTIFIED"
+ },
+ "n322_abort_too_late.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `i` is between 0",
+  "line": 7,
+  "result": "NOT_CERTIFIED"
+ },
+ "n323_ordinary_bool_unknown.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `0` is below",
+  "line": 13,
+  "result": "NOT_CERTIFIED"
+ },
+ "n324_ordinary_char_negative.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `k` is not negative",
+  "line": 13,
+  "result": "NOT_CERTIFIED"
+ },
+ "n325_root_stops_no_test.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `f` is not null",
+  "line": 21,
+  "result": "NOT_CERTIFIED"
+ },
+ "n326_arena_skip_list_level.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `level` is not negative",
+  "line": 46,
+  "result": "NOT_CERTIFIED"
+ },
  "n32_sizeof_comparison.cpp -fwrapv": {
   "result": "NOT_CERTIFIED",
   "root": "CHECK_FAIL"
  },
  "n33_void_helper_returns.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "cannot report failure",
+  "detail": "only leaves this function",
   "line": 8,
   "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
+  "root": "MISMATCH"
  },
  "n34_method_local_shadows_field.cpp -fwrapv": {
   "result": "NOT_CERTIFIED",
@@ -1771,8 +1838,10 @@
   "root": "CHECK_FAIL"
  },
  "n41_value_function_allocates.cpp -fwrapv": {
+  "detail": "only leaves this function",
+  "line": 7,
   "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
+  "root": "MISMATCH"
  },
  "n42_negative_remainder.cpp -fwrapv": {
   "detail": "cannot show that `i` is not negative",
@@ -1788,10 +1857,6 @@
  },
  "n44_island_lambda.cpp -fwrapv": {
   "result": "CERTIFIED"
- },
- "n46_island_writes_char.cpp -fwrapv": {
-  "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
  },
  "n47_island_shadow.cpp -fwrapv": {
   "detail": "shadows",
@@ -1828,10 +1893,6 @@
  "n54_ordinary_uses_object.cpp -fwrapv": {
   "problem": "ordinary code uses struct Box",
   "result": "NOT_CERTIFIED"
- },
- "n55_island_in_void_helper.cpp -fwrapv": {
-  "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
  },
  "n56_island_reference.cpp -fwrapv": {
   "result": "NOT_CERTIFIED",

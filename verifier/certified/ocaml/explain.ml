@@ -506,7 +506,7 @@ and item ss fs nofail g it =
       if nofail then found l "ordinary C++ statements are allowed in roots and bool helpers only, not in void or value functions (they may throw, and those functions cannot report failure)"
       else
         (match List.find_opt (fun o -> match var_ty g o with Some (TyInt | TyU32 | TyI64 | TyU64 | TyF32 | TyF64) -> false | _ -> true) os with
-         | Some o -> found l (sp "ordinary C++ code assigns `%s`, which is %s: ordinary code may only assign number variables of the TopStack code (not char, bool or the short types)" (nm o) (kind_of_tag (lookup_tag g o)))
+         | Some o -> found l (sp "ordinary C++ code assigns `%s`, which is %s: ordinary code may only assign number and bool variables of the TopStack code" (nm o) (kind_of_tag (lookup_tag g o)))
          | None ->
              (match List.find_opt (fun d -> lookup_tag g d <> None) ds with
               | Some d -> found l (sp "ordinary C++ code declares `%s`, which already exists here" d)

@@ -19,7 +19,7 @@
 """
 import re
 import clang.cindex as cl
-from certify_rewrites import K, ROOT, _parse, _fns, _walk, _kids, _strip, _txt, _apply, _semi_end, _indent_at, _body, _mine, _tmp, _stmt_lists, _in_lambda, _has_block, _is_null
+from certify_rewrites import K, ROOT, _parse, _fns, _bodies, _walk, _kids, _strip, _txt, _apply, _semi_end, _indent_at, _body, _mine, _tmp, _stmt_lists, _in_lambda, _has_block, _is_null
 from small_rewrites import LOOPS, _op, _conj, _ty
 
 TK = cl.TypeKind
@@ -83,7 +83,7 @@ def struct_mallocs(path, flags):
             m = re.fullmatch(size, _txt(src, e).strip(), re.S)
             if not m: return None
             k, n = _tmp("k"), _tmp("n")
-            return f"{v.spelling}.clear();\n{ind}int {n} = static_cast<int>({m[1]});\n{ind}for (int {k} = 0; {k} < {n}; {k}++) {{\n{ind}    if (!{v.spelling}.push({name}{{}})) {_ret_of(f)}\n{ind}}}"
+            return f"{v.spelling}.clear();\n{ind}int {n} = static_cast<int>({m[1]});\n{ind}for (int {k} = 0; {k} < {n}; {k}++) {{\n{ind}    if (!{v.spelling}.push({name}{{}})) std::abort();\n{ind}}}"
         def owner(x): return next((f for f in fns if f.extent.start.offset <= x.extent.start.offset < f.extent.end.offset), None)
         text = f"topstack::GrowBuf<{name}> {v.spelling};"
         if glob: edits.append((v.extent.start.offset, _semi_end(src, v.extent.end.offset), "static " + text))
@@ -356,7 +356,7 @@ def exit_returns(path, flags):
             for i, st in enumerate(ks):
                 x = _strip(st)
                 if x.kind == K.CALL_EXPR and x.spelling in ("exit", "abort", "_Exit") and x.referenced is not None and not _mine(x.referenced, path) \
-                        and not (i + 1 < len(ks) and ks[i + 1].kind == K.RETURN_STMT):
+                        and not (i + 1 < len(ks) and ks[i + 1].kind == K.RETURN_STMT) and not (x.spelling == "abort" and f.spelling != ROOT):
                     e = _semi_end(src, st.extent.end.offset); edits.append((e, e, " " + _ret_of(f)))
     if edits: _apply(path, src, edits)
     return len(edits)
@@ -402,16 +402,16 @@ def print_values(path, flags):
     tu, errs = _parse(path, flags)
     if errs: return 0
     src = path.read_bytes(); edits, n = [], 0
-    for f in _fns(tu, path):
+    for f in _bodies(tu, path):
         if f.spelling == "main": continue
         for blk, _ in _walk(_body(f)):
             if blk.kind != K.COMPOUND_STMT: continue
             for st in _kids(blk):
                 x = _strip(st)
                 if _op(x) == "=": x = _strip(_kids(x)[1])
-                if x.kind != K.CALL_EXPR or x.spelling not in ("fprintf", "printf") or x.referenced is None or _mine(x.referenced, path): continue
+                if x.kind != K.CALL_EXPR or x.spelling not in ("fprintf", "printf", "putchar", "putc", "fputc") or x.referenced is None or _mine(x.referenced, path): continue
                 ind, pre = _indent_at(src, st.extent.start.offset), ""
-                for a in list(x.get_arguments())[2 if x.spelling == "fprintf" else 1:]:
+                for a in list(x.get_arguments())[{"fprintf": 2, "printf": 1}.get(x.spelling, 0):][:1 if "put" in x.spelling else None]:
                     y = a
                     while y.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR) and len(_kids(y)) == 1: y = _kids(y)[0]
                     k = a.type.get_canonical().kind
@@ -471,7 +471,7 @@ def sizeof_values(path, flags):
     tu, errs = _parse(path, flags)
     if errs: return 0
     src = path.read_bytes(); edits, n = [], 0
-    for f in _fns(tu, path):
+    for f in _bodies(tu, path):
         if f.spelling == "main": continue
         for blk, _ in _walk(_body(f)):
             if blk.kind != K.COMPOUND_STMT: continue
@@ -517,7 +517,7 @@ def plain_blocks(path, flags):
     tu, errs = _parse(path, flags)
     if errs: return 0
     src = path.read_bytes(); edits = []
-    for f in _fns(tu, path):
+    for f in _bodies(tu, path):
         body = _body(f); count = {}
         for x, _ in _walk(f):
             if x.kind in (K.VAR_DECL, K.PARM_DECL): count[x.spelling] = count.get(x.spelling, 0) + 1
@@ -611,7 +611,7 @@ def end_returns(path, flags):
     tu, errs = _parse(path, flags)
     if errs: return 0
     src = path.read_bytes(); edits = []
-    for f in _fns(tu, path):
+    for f in _bodies(tu, path):
         t = f.result_type.get_canonical()
         if f.spelling == "main" or t.kind not in (*NUM, TK.POINTER, TK.BOOL, TK.CHAR_S): continue
         ks = _kids(_body(f))
@@ -642,7 +642,7 @@ def local_fields(path, flags):
     tu, errs = _parse(path, flags)
     if errs: return 0
     src = path.read_bytes(); edits, n = [], 0
-    for f in _fns(tu, path):
+    for f in _bodies(tu, path):
         parent = {x.hash: p for x, p in _walk(_body(f))}
         for v, p in _walk(_body(f)):
             if v.kind != K.VAR_DECL or p is None or p.kind != K.DECL_STMT or len(_kids(p)) != 1 or v.type.get_canonical().kind != TK.RECORD: continue
@@ -676,7 +676,7 @@ def rec_loops(path, flags):
     tu, errs = _parse(path, flags)
     if errs: return 0
     src = path.read_bytes(); edits = []
-    for f in _fns(tu, path):
+    for f in _bodies(tu, path):
         if f.spelling in ("main", ROOT) or not any(x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.canonical.hash == f.canonical.hash for x, _ in _walk(_body(f))): continue
         for w, _ in _walk(_body(f)):
             if w.kind != K.WHILE_STMT: continue
@@ -791,7 +791,7 @@ def sink_decls(path, flags):
     tu, errs = _parse(path, flags)
     if errs: return 0
     src = path.read_bytes(); edits, n = [], 0
-    for f in _fns(tu, path):
+    for f in _bodies(tu, path):
         body = _body(f)
         if f.spelling in ("main", ROOT) or not any(x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.canonical.hash == f.canonical.hash for x, _ in _walk(body)): continue
         up = {x.hash: p for x, p in _walk(body)}
@@ -1054,3 +1054,22 @@ def named_numbers(path, flags):
     new, n = re.subn(r"\bstd::numbers::(\w+)\b(?!\s*[<:])", lambda m: _NUMBERS.get(m[1], m[0]), t)
     if new == t: return 0
     path.write_text(new, errors="surrogateescape"); return n
+
+
+def struct_then_vars(path, flags):
+    """V75: `struct node { ... } *head, *tmp;` is the struct, and then the variables."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for s, p in _walk(tu.cursor):
+        if s.kind not in (K.STRUCT_DECL, K.CLASS_DECL) or not s.is_definition() or not _mine(s, path) or not re.fullmatch(r"\w+", s.spelling or "") or p.kind != K.TRANSLATION_UNIT: continue
+        e = s.extent.end.offset; z = src.find(b";", e); rest = src[e:z].decode(errors="replace")
+        head = src[:s.extent.start.offset].rsplit(b"\n", 1)[-1].strip()
+        if z < 0 or not rest.strip() or re.search(r"[(){}=]", rest) or head: continue
+        vs = [x.strip() for x in rest.split(",")]
+        if not all(re.fullmatch(r"\**\s*\w+\s*(\[[^\]]*\]\s*)*", re.sub(r"^\*\s+", "*", v)) for v in vs): continue
+        edits.append((e, z + 1, ";\n" + "\n".join(f"{s.spelling} {re.sub(r'^([*]+) *', chr(92) + '1', v)};" for v in vs)))
+    if not edits: return 0
+    _apply(path, src, edits)
+    if _parse(path, flags)[1]: path.write_bytes(src); return 0
+    return len(edits)

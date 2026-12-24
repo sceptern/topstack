@@ -72,7 +72,7 @@ TOPSTACK_INCLUDE={inc} GOOSE={goose} cmake -S cmake-certified -B "$b" \\
   -DTOPSTACK_INCLUDE={inc} -DCMAKE_CXX_COMPILER={a.cxx} -DCMAKE_CXX_COMPILER_LAUNCHER={HERE}/topstack_launcher.py \\
   -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined" >/dev/null
 TOPSTACK_INCLUDE={inc} GOOSE={goose} cmake --build "$b"
-"$b"/app'''])
+"$b"/app </dev/null'''])
     bad = [n for n, ok in results if not ok]
     print(f"\n{len(results) - len(bad)}/{len(results)} checks passed" + (f"; failed: {', '.join(bad)}" if bad else ""))
     return 1 if bad else 0

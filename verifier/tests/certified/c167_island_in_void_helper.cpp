@@ -2,9 +2,8 @@
 #include <topstack/stack.hpp>
 #include <iostream>
 
-// Ordinary code may throw, so it is allowed only where a failure can be reported:
-// roots and bool helpers, not void or value functions.
-void show(topstack::GrowBuf<int>& b, int i) {
+// V76 (was n55): ordinary code may throw, which ends the certified run from any function.
+static void show(topstack::GrowBuf<int>& b, int i) {
     if (i >= 0 && i < b.size()) {
         int v = b[i];
         std::cout << v << "\n";

@@ -1130,6 +1130,8 @@ val item_calls : item -> bool
 
 val items_calls : item list -> bool
 
+val rret : item -> item
+
 val inline_root : file -> fn -> item list option
 
 val param_names : param list -> string list
@@ -2241,13 +2243,15 @@ val call_text : callee -> arg list -> string
 val arr_tags : sdecl list -> string -> string -> env
 
 val pi_cpp :
-  sdecl list -> string -> env -> string list -> item -> (env -> string list
-  -> string) -> string
+  sdecl list -> string -> string -> env -> string list -> item -> (env ->
+  string list -> string) -> string
 
 val print_cpp_block :
-  sdecl list -> string -> env -> string list -> item list -> string
+  sdecl list -> string -> string -> env -> string list -> item list -> string
 
 val fn_tail : fn -> string
+
+val stop_cpp : fn -> string
 
 val print_fn_in : env -> sdecl list -> string option -> string -> fn -> string
 
@@ -2366,12 +2370,12 @@ val local_text :
   sdecl list -> gtab -> fn list -> string -> string -> arg list -> string
 
 val pi_goose :
-  sdecl list -> gtab -> string -> string list -> fn list -> ety list ->
-  string -> string -> item -> string
+  sdecl list -> gtab -> string -> string -> string list -> fn list -> ety
+  list -> string -> string -> item -> string
 
 val print_goose_block :
-  sdecl list -> gtab -> string -> string list -> fn list -> ety list ->
-  string -> item list -> string
+  sdecl list -> gtab -> string -> string -> string list -> fn list -> ety
+  list -> string -> item list -> string
 
 val gparam : sdecl list -> param -> string list
 
@@ -2390,6 +2394,8 @@ val gtail : fn -> string
 val gtail_obj : sdecl list -> fn -> string
 
 val plain_structs : sdecl list -> string list
+
+val stop_goose : fkind -> string
 
 val print_goose_fn_as :
   string -> file -> string option -> string -> fn -> string

@@ -800,9 +800,35 @@ def lit_value(tok: str) -> int:
 RET = r"return(false)?;?"
 
 def is_ret(c):
-    """`return;` or `return false;`, with or without braces."""
+    """`return;`, `return false;` or (V76) `std::abort();`, with or without braces. Which of them stops
+    this function is the checked form's to say: another one is a mismatch with it."""
     if c.kind == K.COMPOUND_STMT and len(kids(c)) == 1: c = kids(c)[0]
-    return c.kind == K.RETURN_STMT and re.fullmatch(RET, "".join(ts(c))) is not None
+    return is_abort(c) or c.kind == K.RETURN_STMT and re.fullmatch(RET, "".join(ts(c))) is not None
+
+def is_abort(c):
+    """V76: `std::abort();` (or `abort();`), the library's."""
+    c = strip(c)
+    return c.kind == K.CALL_EXPR and re.fullmatch(r"(std::)?abort\(\);?", "".join(ts(c))) is not None \
+        and c.referenced is not None and Path(c.referenced.location.file.name if c.referenced.location.file else "").name in ("stdlib.h", "cstdlib", "stdlib.h.inc")
+
+def own_function(g, fn) -> bool:
+    """A function of the same file as fn."""
+    f = g.location.file
+    return f is not None and fn.location.file is not None and f.name == fn.location.file.name
+
+def root_stops(fn) -> bool:
+    """V76: whether this root writes `std::abort();` where something fails, `if (!b.push(x)) std::abort();`. One that
+    writes `return;` there keeps that everywhere, and a lone std::abort() in it is ordinary code (an assert)."""
+    ab = rt = False
+    for x in fn.walk_preorder():
+        if x.kind != K.IF_STMT or len(kids(x)) != 2: continue
+        b = body_of(kids(x)[1])
+        if len(b) != 1: continue
+        if is_abort(b[0]): ab = True
+        elif is_ret(b[0]):
+            c = strip(kids(x)[0]); c = deep(kids(c)[0]) if c.kind == K.UNARY_OPERATOR and ts(c)[:1] == ["!"] else c
+            if c.kind == K.CALL_EXPR or re.search(r"std::cin|__builtin_\w+_overflow", "".join(ts(c))): rt = True
+    return ab and not rt
 
 def is_copy(c) -> bool:
     """A copy of a struct: the implicit copy (or move) constructor around one name."""
@@ -858,6 +884,7 @@ class Parser:
         self.fns = fns            # name -> FUNCTION_DECL of the file's certified functions
         self.site = 0
         self.kind = kind          # root, helper (bool), void, int, char, (ptr T), (val T), ctor, dtor
+        self.stops = False        # V76: a root that stops with std::abort()
         self.preds = PREDS        # the bool functions that are predicates (V14)
         self.this = this          # the struct, inside a method, constructor or destructor
         self.fields_of_this = set(fields)
@@ -1887,7 +1914,7 @@ class Parser:
             k, ex = self.kind, kids(c)
             if k == "root":                              # a root's return stops the certified run
                 if not re.fullmatch(RET, t): raise NotCertifiable("return value")
-                return ["(fail)"], 0
+                return ["(ret (null))" if self.stops else "(fail)"], 0
             if k == "helper":                            # false: failure; true: an early success (V14)
                 if t.rstrip(";") == "returnfalse": return ["(fail)"], 0
                 if t.rstrip(";") == "returntrue": return ["(ret (null))"], 0
@@ -1903,6 +1930,9 @@ class Parser:
             if k.startswith("(obj"):
                 return [f"(ret (name {self.name(obj_src(ex[0]))}))"], 0
             return [f"(ret (exp {self.expr(ex[0])}))"], 0
+        if is_abort(c):                                  # V76: in a root or a bool helper, ordinary code (an island)
+            if self.kind == "helper" or self.kind == "root" and not self.stops: raise NotCertifiable("here a failure is `return;` (or `return false;`)")
+            return ["(fail)"], 0
         if c.kind in (K.BREAK_STMT, K.CONTINUE_STMT):
             return ["(break)" if c.kind == K.BREAK_STMT else "(continue)"], 0
         if c.kind == K.NULL_STMT:
@@ -2552,29 +2582,42 @@ def fn_key(f) -> str:
     return f"{f.semantic_parent.spelling}::{irname(f)}" if f.kind == K.CXX_METHOD else irname(f)      # V37
 
 def bool_predicates(cert, cert_structs) -> set:
+    """The bool functions whose result is a value (V14). The others are success helpers: they return true, or false where
+    they fail, and every call tests that and stops the way its own function does (V76): `return;` in a root (or
+    `std::abort();`, see root_stops), `return false;` in a success helper, `std::abort();` in any other function."""
     fns = list(cert) + [m for sd in cert_structs for m in kids(sd) if m.kind == K.CXX_METHOD]
     bools = {fn_key(f) for f in fns if f.result_type.get_canonical().spelling == "bool"}
-    tested = set()                     # calls in `if (!f(...)) return ...;`
-    for owner in list(cert) + list(cert_structs):
-        for x in owner.walk_preorder():
+    owners = list(cert) + [m for sd in cert_structs for m in kids(sd)]
+    called = {fn_key(x.referenced) for o in owners for x in o.walk_preorder() if x.kind == K.CALL_EXPR
+              and x.referenced is not None and x.referenced.kind in (K.FUNCTION_DECL, K.CXX_METHOD)}
+    preds, calls = set(), []                       # calls: (the function called, the one it is in, how that call is tested)
+    for o in owners:
+        k = fn_key(o) if o.kind in (K.FUNCTION_DECL, K.CXX_METHOD) else ""
+        root = o.kind == K.FUNCTION_DECL and k not in called and o.result_type.get_canonical().spelling == "void"
+        stop = root and root_stops(o)
+        tested = {}
+        for x in o.walk_preorder():
             if x.kind == K.IF_STMT:
                 ks = kids(x); cond = strip(ks[0]) if ks else None
                 if cond is not None and cond.kind == K.UNARY_OPERATOR and ts(cond)[:1] == ["!"]:
                     inner = deep(kids(cond)[0])
                     body = body_of(ks[1]) if len(ks) > 1 else []
-                    if inner.kind == K.CALL_EXPR and len(body) == 1 and body[0].kind == K.RETURN_STMT and len(ks) == 2:
-                        tested.add((inner.extent.start.line, inner.extent.start.column))
-    preds = set()
-    for owner in fns:
-        for x in owner.walk_preorder():
+                    if inner.kind == K.CALL_EXPR and len(body) == 1 and len(ks) == 2:
+                        t = "abort" if is_abort(body[0]) else "".join(ts(body[0])).rstrip(";") if body[0].kind == K.RETURN_STMT else None
+                        tested[(inner.extent.start.line, inner.extent.start.column)] = t
             if x.kind == K.CALL_EXPR and x.referenced is not None \
-                    and x.referenced.kind in (K.FUNCTION_DECL, K.CXX_METHOD) and fn_key(x.referenced) in bools \
-                    and (x.extent.start.line, x.extent.start.column) not in tested:
-                preds.add(fn_key(x.referenced))
-            if x.kind == K.RETURN_STMT and fn_key(owner) in bools \
-                    and "".join(ts(x)).rstrip(";") not in ("returntrue", "returnfalse"):
-                preds.add(fn_key(owner))
-    return preds
+                    and x.referenced.kind in (K.FUNCTION_DECL, K.CXX_METHOD) and fn_key(x.referenced) in bools:
+                t = tested.get((x.extent.start.line, x.extent.start.column))
+                if root: ok = t == ("abort" if stop else "return")
+                elif k in bools: ok = None
+                else: ok = t == "abort"
+                calls.append((fn_key(x.referenced), k, t, ok))
+            if k in bools and (is_abort(x) or x.kind == K.RETURN_STMT and "".join(ts(x)).rstrip(";") not in ("returntrue", "returnfalse")):
+                preds.add(k)
+    while True:                                    # in a bool function it depends on which of the two that is
+        more = {g for g, k, t, ok in calls if not (ok if ok is not None else t == ("abort" if k in preds else "returnfalse"))} - preds
+        if not more: return preds
+        preds |= more
 
 def ret_kind(rt: str, called_void: bool, pred: bool = False) -> str:
     rt = re.sub(r"\bstruct ", "", rt).replace(" ", "")
@@ -2620,6 +2663,7 @@ def body_sexp(fn, kind, ctx, this=None, fields=()):
             for g in fnames(kids(x)[1]):
                 if g not in p.fp_cands[strip(kids(x)[0]).spelling]: p.fp_cands[strip(kids(x)[0]).spelling].append(g)
     ret = None
+    p.stops = kind == "root" and root_stops(fn)
     if kind in ("root", "void", "ctor", "dtor") and stmts and stmts[-1].kind == K.RETURN_STMT and not kids(stmts[-1]):
         stmts = stmts[:-1]                                            # a trailing `return;`
     if kind == "helper":
@@ -2633,7 +2677,7 @@ def body_sexp(fn, kind, ctx, this=None, fields=()):
         stmt_line = stmts[-1].location.line
         stmts = stmts[:-1]
     items = p.block(stmts, top=True)
-    r = ""
+    r = " (ret (exp (num 1)))" if p.stops else ""
     if ret is not None:
         if kind.startswith("(ptr"):
             pf = p.ptr_field(deep(ret))                                           # V53: return q->f;
@@ -3117,6 +3161,12 @@ def mismatch_hint(msg: str) -> str:
     body = m[1]
     if "('global'," in body and "('local'," in body:
         return "this name refers to a different variable than in the checked code (a declaration in ordinary code shadows it): rename one of them"
+    if body.startswith("source 'ReturnStmt' vs canonical 'CallExpr'"):                  # V76
+        return ("this `return` only leaves this function (or lambda), and its caller goes on as if nothing had failed: "
+                "write `std::abort();` where an allocation or a read fails (a root writes `return;`, a bool helper `return false;`)")
+    if body.startswith("source 'CallExpr' vs canonical 'ReturnStmt'"):
+        return ("here a failure is written `return;` in a root, and `return false;` in a bool helper that others test "
+                "with `if (!f(...))`; std::abort() is for the other functions, or for every failure of a bool one")
     if "CXXFunctionalCastExpr" in body and "InitListExpr" in body:
         return ("a struct built as a temporary T{...}: build it in place with the fields as arguments, "
                 "push(a, b) or make<T>(a, b) (required for structs with links)")

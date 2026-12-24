@@ -17,7 +17,7 @@
 import re
 import clang.cindex as cl
 import certify_rewrites as cr
-from certify_rewrites import K, ROOT, _parse, _fns, _walk, _kids, _strip, _txt, _apply, _semi_end, _indent_at, _body, _mine, _tmp, _stmt_lists, _in_lambda, _member_fns, _conditional_part, _has_block
+from certify_rewrites import K, ROOT, _parse, _fns, _bodies, _walk, _kids, _strip, _txt, _apply, _semi_end, _indent_at, _body, _mine, _tmp, _stmt_lists, _in_lambda, _member_fns, _conditional_part, _has_block
 
 TK = cl.TypeKind
 LOOPS = (K.WHILE_STMT, K.FOR_STMT, K.DO_STMT, K.CXX_FOR_RANGE_STMT)
@@ -247,7 +247,7 @@ def null_arguments(path, flags):
     tu, errs = _parse(path, flags)
     if errs: return 0
     src = path.read_bytes(); edits, n = [], 0
-    mine = {f.canonical.hash for f in _fns(tu, path)}
+    mine = {f.canonical.hash for f in _bodies(tu, path)}
     for blk, stmts in _stmt_lists(tu, path):
         for st in stmts:
             if st.kind in LOOPS + (K.COMPOUND_STMT,): continue
@@ -373,58 +373,26 @@ def pointer_tests(path, flags):
     return ar.open_conditions(path, flags, heavy) + ar.hoist_calls(path, flags, heavy)
 
 
-# ---------------------------------------------------------------- failed allocations
-ORIGINAL = b""          # the program before any pass (certify_rewrites.apply_all)
-
-
-def failed_alloc(path, flags):
-    """The root returns early when memory runs out (`if (!b.push(x)) return;`, or a helper reports
-    it). That looked like a normal end. Now the root marks every normal end, and main prints
-    `out of memory` and returns 1 when the mark is missing. A `bool` function of the program's own
-    keeps its meaning."""
-    tu, errs = _parse(path, flags)
-    if errs: return 0
-    src = path.read_bytes()
-    root, main = (next((f for f in _fns(tu, path) if f.spelling == n), None) for n in (ROOT, "main"))
-    if root is None or main is None or b"topstack_end(" in src: return 0
-    calls = [(x, p) for x, p in _walk(_body(main)) if x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.spelling == ROOT]
-    if len(calls) != 1 or calls[0][1] is None or calls[0][1].kind != K.COMPOUND_STMT: return 0
-    failed = set()
-    for x, _ in _walk(root):
-        ks = _kids(x) if x.kind == K.IF_STMT else []
-        if len(ks) != 2: continue
-        t = _strip(ks[0]); r = ks[1]
-        if t.kind != K.UNARY_OPERATOR or not _txt(src, t).startswith("!"): continue
-        c = _strip(_kids(t)[0]); f = c.referenced if c.kind == K.CALL_EXPR else None
-        while r.kind == K.COMPOUND_STMT and len(_kids(r)) == 1: r = _kids(r)[0]
-        if f is None or r.kind != K.RETURN_STMT or _kids(r): continue
-        if _mine(f, path):
-            ours = any(p.spelling == "topstack_ret" for p in f.get_arguments())
-            if not ours and re.search(rb"\bbool\s+(\w+\s*::\s*)?" + f.spelling.encode() + rb"\s*\(", ORIGINAL): continue
-        elif f.spelling not in ("push", "put", "resize"): continue
-        failed.add(r.extent.start.offset)
-    if not failed: return 0
-    edits, mark = [], "topstack_end() = nullptr;"
-    for x, p in _walk(_body(root)):
-        if x.kind != K.RETURN_STMT or _in_lambda(x) or x.extent.start.offset in failed: continue
-        s = x.extent.start.offset
-        if re.search(rb"\b(exit|abort)\s*\([^()]*\)\s*;\s*$", src[max(0, s - 80):s]): continue        # never reached
-        if p is not None and p.kind == K.COMPOUND_STMT: edits.append((s, s, mark + "\n" + _indent_at(src, s)))
-        else: edits.append((s, _semi_end(src, x.extent.end.offset), "{ " + mark + " return; }"))
-    b = _body(root); last = _kids(b)[-1]
-    if last.kind != K.RETURN_STMT: edits.append((b.extent.end.offset - 1, b.extent.end.offset - 1, "    " + mark + "\n"))
-    c = calls[0][0]; ind = _indent_at(src, c.extent.start.offset); e = _semi_end(src, c.extent.end.offset)
-    edits.append((e, e, f"\n{ind}if (topstack_end() != nullptr) {{\n{ind}    std::fputs(topstack_end(), stderr);\n{ind}    return 1;\n{ind}}}"))
-    first = root.extent.start.offset
-    edits.append((first, first, "// null once the program has reached its normal end\n"
-                  "static const char*& topstack_end() { static const char* p = \"out of memory\\n\"; return p; }\n\n"))
-    if b"#include <cstdio>" not in src: edits.append((0, 0, "#include <cstdio>\n"))
-    _apply(path, src, edits)
-    return len(failed)
-
-
 # ---------------------------------------------------------------- old spellings
 _LEX = re.compile(rb'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/|[A-Za-z_]\w*|(?:\d|\.\d)(?:[eEpP][+-]|[\w.\'])*', re.S)
+
+
+def library_names(path, flags):
+    """V75: a type, function or variable of the program with a name of the system's (`link`, `index`), which TopStack's
+    headers bring in, gets a `_`."""
+    src = path.read_bytes(); n = 0
+    for _ in range(6):
+        t = path.read_bytes(); probe = path.with_name(path.stem + "_probe.cpp"); probe.write_bytes(b"#include <topstack/stack.hpp>\n#include <topstack/heap_pool.hpp>\n" + t)
+        try: errs = _parse(probe, flags)[1]
+        finally: probe.unlink(missing_ok=True)
+        names = {m[1] for e in errs for m in [re.search(r"redefinition of '(\w+)' as different kind|functions that differ only in their return type|(?:declaration of|reference to|call to) '(\w+)' (?:is ambiguous|has a different)", e.spelling)] if m and m[1]}
+        names |= {m[1] for e in errs for m in [re.search(r"(?:reference to|call to) '(\w+)' is ambiguous", e.spelling)] if m}
+        if not names: break
+        x = names.pop().encode()
+        if x + b"_" in t: break
+        path.write_bytes(re.sub(rb'("(?:\\.|[^"\\\n])*"|//[^\n]*|/\*.*?\*/|#[ \t]*include[^\n]*)|(?<![\w.>:])' + x + rb'\b', lambda m: m[1] if m[1] else x + b"_", t, flags=re.S)); n += 1
+    if n and _parse(path, flags)[1]: path.write_bytes(src); return 0
+    return n
 
 
 def old_spellings(path, flags):
@@ -439,5 +407,46 @@ def old_spellings(path, flags):
         elif t == b"return" and src[e:e + 1] == b"(": edits.append((e, e, " "))
         elif t[:1] == b"." and src[s - 1:s] != b".": edits.append((s, s, "0"))
         elif re.fullmatch(rb"/\*[*\s=-]*\*/", t) and len(t) > 6: edits.append((s, e, ""))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+def main_codes(path, flags):
+    """V75: `return 1;` in main keeps the number in `topstack_code()` and ends like `return 0;` does, so the rest of main
+    can be the root. main_code_back has main return it."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); m = next((f for f in _fns(tu, path) if f.spelling == "main"), None)
+    if m is None or b"topstack_code" in src: return 0
+    edits, first = [], m.extent.start.offset
+    for x, p in _walk(_body(m)):
+        if x.kind != K.RETURN_STMT or _in_lambda(x) or not _kids(x): continue
+        t = _txt(src, _kids(x)[0]).strip()
+        if re.fullmatch(r"\(?\s*(0|EXIT_SUCCESS)\s*\)?", t): continue
+        t = "1" if t.strip("() ") == "EXIT_FAILURE" else t.strip("() ")
+        if not re.fullmatch(r"-?\d+", t): return 0
+        lo, hi = x.extent.start.offset, _semi_end(src, x.extent.end.offset); new = f"topstack_code() = \"{t}\"; return 0;"
+        edits.append((lo, hi, new if p is not None and p.kind == K.COMPOUND_STMT else "{ " + new + " }"))
+    if not edits: return 0
+    s = src.rfind(b"\n", 0, first) + 1
+    c = re.search(rb"(?:/\*(?:(?!\*/).)*\*/[ \t]*\n|(?:[ \t]*//[^\n]*\n)+)\Z", src[:s], re.S); s = c.start() if c else s
+    if b"<cstdlib>" not in src: edits.append((0, 0, "#include <cstdlib>\n"))
+    edits.append((s, s, "// what main returns\nstatic const char*& topstack_code() { static const char* code = \"0\"; return code; }\n\n"))
+    _apply(path, src, edits)
+    if _parse(path, flags)[1]: path.write_bytes(src); return 0
+    return len(edits)
+
+
+def main_code_back(path, flags):
+    src = path.read_bytes()
+    if b"topstack_code() {" not in src: return 0
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    m = next((f for f in _fns(tu, path) if f.spelling == "main"), None); edits = []
+    if m is None: return 0
+    for x, p in _walk(_body(m)):
+        if x.kind == K.RETURN_STMT and not _in_lambda(x) and re.fullmatch(r"return\s+0", _txt(src, x).strip()): edits.append((x.extent.start.offset, x.extent.end.offset, "return std::atoi(topstack_code())"))
+    ks = _kids(_body(m))
+    if not ks or ks[-1].kind != K.RETURN_STMT: edits.append((m.extent.end.offset - 1, m.extent.end.offset - 1, "    return std::atoi(topstack_code());\n"))
     if edits: _apply(path, src, edits)
     return len(edits)

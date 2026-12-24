@@ -2,7 +2,7 @@
 #include <topstack/stack.hpp>
 #include <iostream>
 
-// Ordinary code may assign TopStack-side ints only, not chars (Goose sees u8).
+// V76 (was n46): ordinary code may set a char where the direct proof decides (Goose sees a u8).
 void upper(int n) {
     topstack::GrowBuf<char> t;
     char c = 'a';

@@ -1,5 +1,5 @@
 // V71: old spellings (register, .5, return(x), a line of stars), and a message that prints argv after
-// the last test of it. Run short of memory, the converted program says so and returns 1.
+// the last test of it. Run short of memory, the converted program stops with std::abort() (V76).
 #include <cstdio>
 #include <cstdlib>
 /*******************************/

@@ -10,9 +10,6 @@ tested) on its own:
                     `free`, with every variable, parameter, class field and function result the
                     pointer flows through, becomes `std::vector<T>`; a local `T a[N]` handed to such
                     a parameter does too
-  value_to_bool     a function with a number result that makes a vector, prints, or calls such a
-                    function becomes `bool f(..., R& topstack_ret)`: an allocation can fail, and only
-                    a bool function can report that in the checked code
   vectors_to_bufs   `std::vector<T>` of numbers, as a local, parameter, class field or global,
                     becomes `topstack::GrowBuf<T>`, with every use rewritten
 
@@ -172,11 +169,9 @@ def no_effects(c):
 
 
 def fail_of(f):
-    """What a function does when an allocation fails: None when it cannot say so. bool_helpers
-    later makes the marked void functions bool."""
-    if f.kind in (K.CONSTRUCTOR, K.DESTRUCTOR): return None
+    """What a function does when an allocation fails."""
     r = cr._return_for(f)
-    return "return /*topstack:fail*/;" if r == "return;" and f.spelling != ROOT else r
+    return r
 
 
 def overlaps(edits):
@@ -408,7 +403,19 @@ def const_refs(path, flags):
             if a.type.kind != TK.LVALUEREFERENCE or not a.type.get_pointee().is_const_qualified() or not _scalar(a.type.get_pointee()): continue
             if any(k.kind not in (K.TYPE_REF, K.NAMESPACE_REF) for k in _kids(a)): continue
             others = [b for j, b in enumerate(f.get_arguments()) if j != i and b.type.kind == TK.LVALUEREFERENCE and not b.type.get_pointee().is_const_qualified()]
-            if others or f.kind == K.CXX_METHOD and not f.is_const_method(): continue
+            if others or f.kind == K.CXX_METHOD and not f.is_const_method():
+                # V75: fine when every call hands it a value, or a local that no reference beside it is to
+                def apart(c):
+                    z = list(c.get_arguments())
+                    if i >= len(z): return False
+                    e = _strip(z[i])
+                    while e.kind == K.UNEXPOSED_EXPR and len(_kids(e)) == 1: e = _strip(_kids(e)[0])
+                    if e.kind in (K.INTEGER_LITERAL, K.FLOATING_LITERAL, K.CHARACTER_LITERAL, K.CXX_BOOL_LITERAL_EXPR, K.BINARY_OPERATOR): return True
+                    r = e.referenced if e.kind == K.DECL_REF_EXPR else None
+                    return r is not None and r.kind in (K.VAR_DECL, K.PARM_DECL) and r.type.kind != TK.LVALUEREFERENCE and u.fn(r) is not None and \
+                        not any(re.search(rf"\b{e.spelling}\b", u.text(q)) for j, q in enumerate(z) if j != i)
+                cs = [c for c, _ in _walk(u.tu.cursor) if c.kind == K.CALL_EXPR and c.referenced is not None and c.referenced.canonical.hash == f.canonical.hash]
+                if not cs or not all(apart(c) for c in cs): continue
             ty = re.sub(r"^const ", "", a.type.get_pointee().spelling)
             for d, _ in _walk(u.tu.cursor):
                 if d.kind in (K.FUNCTION_DECL, K.CXX_METHOD) and d.canonical.hash == f.canonical.hash and _mine(d, path):
@@ -502,18 +509,17 @@ def casts(path, flags):
     in an int, a negative int meeting an unsigned) is written out as the static_cast it is."""
     u = Unit(path, flags)
     if u.errs: return 0
-    edits, seen, bools = [], set(), []
+    edits, seen, bools, extra = [], set(), [], 0
     has_str = b"topstack::Str" in u.src
     def put(e, to):
         s = _strip(e)
         while s.kind == K.UNEXPOSED_EXPR and _kids(s): s = _strip(_kids(s)[0])
         a = _plain(s.type)
         if a not in _RANK and a not in _MANT or to not in _RANK and to not in _MANT or _keeps(a, to): return
-        if s.kind in (K.INTEGER_LITERAL, K.CXX_BOOL_LITERAL_EXPR, K.CHARACTER_LITERAL) and to in _RANK and to != "bool": return
+        if s.kind in (K.INTEGER_LITERAL, K.CXX_BOOL_LITERAL_EXPR, K.CHARACTER_LITERAL) and to in _RANK and to != "bool" and not (to == "char" and s.kind == K.INTEGER_LITERAL): return
         if s.kind == K.UNARY_OPERATOR and re.fullmatch(r"-\s*\d+", u.text(s)) and _RANK.get(to, (0,))[0]: return
         lo, hi = e.extent.start.offset, e.extent.end.offset
         if (lo, hi) in seen or not u.src[lo:hi] or u.src[hi - 1:hi] == b";": return
-        if to == "char" and not has_str: return             # V69: a cast to char needs the direct proof
         seen.add((lo, hi))
         if to == "bool":
             x = u.src[lo:hi].decode()
@@ -528,9 +534,24 @@ def casts(path, flags):
         if not _mine(c, path): continue
         if u.fn(c) is None: continue
         ks = _kids(c)
-        if c.kind == K.VAR_DECL and _scalar(c.type):
+        if c.kind == K.VAR_DECL and _scalar(c.type) and p.kind != K.CXX_FOR_RANGE_STMT:
             i = [k for k in ks if k.kind not in (K.TYPE_REF, K.NAMESPACE_REF, K.TEMPLATE_REF)]
             if i and i[-1].kind != K.INIT_LIST_EXPR: put(i[-1], _plain(c.type))
+        elif c.kind == K.CXX_FOR_RANGE_STMT and u.parent.get(nid(c)) is not None and u.parent[nid(c)].kind == K.COMPOUND_STMT:   # V75: `for (int x : longs)`
+            m = re.match(r"for\s*\(\s*(const\s+)?([\w:]+(?: \w+)*)\s+(\w+)\s*:\s*([\w.]+)\s*\)", u.text(c))
+            v = next((k for k in ks if k.kind == K.VAR_DECL), None); b = _strip(ks[-1])
+            r = next((k for k in ks if k.kind != K.VAR_DECL and k.kind != K.COMPOUND_STMT), None)
+            if m and v is not None and _scalar(v.type) and v.type.kind != TK.LVALUEREFERENCE and b.kind == K.COMPOUND_STMT and r is not None:
+                E = r.type.get_canonical().get_template_argument_type(0) if r.type.get_canonical().get_num_template_arguments() > 0 else None
+                if E is not None and _scalar(E) and not _keeps(_plain(E), _plain(v.type)) and _plain(v.type) not in ("bool", "char"):
+                    t = fresh(u.src, "y"); o = c.extent.start.offset
+                    edits += [(o, o + len(m.group(0).encode()), f"for ({_plain(E)} {t} : {m[4]})"),
+                              (b.extent.start.offset + 1, b.extent.start.offset + 1, f" {_plain(v.type)} {m[3]} = static_cast<{_plain(v.type)}>({t});")]
+                    extra += 2
+        elif c.kind in (K.UNARY_OPERATOR, K.COMPOUND_ASSIGNMENT_OPERATOR) and ks and ks[0].type.get_canonical().kind == TK.CHAR_S and u.is_stmt(c) and no_effects(ks[0]):
+            t = u.text(c).strip(); x = u.text(ks[0]); m = re.match(r"\s*([-+*/%&|^]|<<|>>)=", u.src[ks[0].extent.end.offset:c.extent.end.offset].decode(errors="replace"))      # V75: `ch++;`, `ch += 2;`
+            if t.startswith(("++", "--")) or t.endswith(("++", "--")): edits.append((c.extent.start.offset, c.extent.end.offset, f"{x} = static_cast<char>({x} {'+' if '++' in t else '-'} 1)")); extra += 1
+            elif m and c.kind == K.COMPOUND_ASSIGNMENT_OPERATOR: edits.append((c.extent.start.offset, c.extent.end.offset, f"{x} = static_cast<char>({x} {m[1]} ({u.text(ks[1])}))")); extra += 1
         elif c.kind == K.BINARY_OPERATOR and u.op(c) == "=" and _scalar(ks[0].type): put(ks[1], _plain(ks[0].type))
         elif (c.kind == K.RETURN_STMT and not _in_lambda(c)) and ks and _scalar(u.fn(c).result_type): put(ks[0], _plain(u.fn(c).result_type))
         elif c.kind == K.CALL_EXPR and c.referenced is not None and c.referenced.canonical.hash in u.defs and c.referenced.kind in FUNC:
@@ -689,14 +710,27 @@ def _wide_bound(u, c):
 
 
 # ---------------------------------------------------------------- swaps
+def _swapper(u, f):
+    """V75: `void swap(int& a, int& b) { int t = a; a = b; b = t; }`, whatever its name."""
+    ps = list(f.get_arguments()); b = _kids(_body(f)) if _body(f) is not None else []
+    if len(ps) != 2 or len(b) != 3 or not all(q.type.kind == TK.LVALUEREFERENCE and _scalar(q.type.get_pointee()) for q in ps): return False
+    t = re.sub(r"\s+", "", u.src[b[0].extent.start.offset:_body(f).extent.end.offset - 1].decode(errors="replace"))
+    x, y = ps[0].spelling, ps[1].spelling
+    return any(re.fullmatch(rf"\w+?(\w+)={p};{p}={q};{q}=(\w+);", t) and re.search(rf"={q};{q}=(\w+);$", t)[1] in re.match(rf"(\w+)={p};", t)[1] for p, q in ((x, y), (y, x)))
+
+
 def swaps(path, flags):
     """`std::swap(x, y);` of two numbers -> `T t = x; x = y; y = t;`."""
     u = Unit(path, flags)
     if u.errs: return 0
     edits = []
     for c, _ in _walk(u.tu.cursor):
-        if c.kind != K.CALL_EXPR or c.spelling != "swap" or not _mine(c, path) or not u.is_stmt(c): continue
+        if c.kind != K.CALL_EXPR or not _mine(c, path) or not u.is_stmt(c) or c.spelling != "swap" and (c.referenced is None or c.referenced.canonical.hash not in u.defs or "swap" not in c.spelling.lower()): continue
         a = list(c.get_arguments())
+        if len(a) == 2 and c.referenced is not None and c.referenced.canonical.hash in u.defs and _swapper(u, u.defs[c.referenced.canonical.hash]) \
+                and any(_strip(x).kind == K.ARRAY_SUBSCRIPT_EXPR or _strip(x).spelling == "operator[]" for x in a) and all(no_effects(x) for x in a):
+            t = fresh(u.src, "t"); x, y = u.text(a[0]), u.text(a[1]); ind = _indent_at(u.src, c.extent.start.offset); ty = a[0].type.get_canonical().spelling
+            edits.append((c.extent.start.offset, _semi_end(u.src, c.extent.end.offset), f"{ty} {t} = {x};\n{ind}{x} = {y};\n{ind}{y} = {t};")); continue
         if len(a) != 2 or not all(_scalar(x.type) and no_effects(x) for x in a): continue
         if c.referenced is not None and c.referenced.location.file is not None and _mine(c.referenced, path): continue
         t = fresh(u.src, "t"); x, y = u.text(a[0]), u.text(a[1])
@@ -713,11 +747,17 @@ def _elem_ptr(t):
     c = t.get_canonical()
     if c.kind == TK.LVALUEREFERENCE: return None
     if c.kind == TK.POINTER: e = c.get_pointee()
-    elif c.kind in (TK.INCOMPLETEARRAY, TK.CONSTANTARRAY): e = c.element_type
+    elif c.kind in (TK.INCOMPLETEARRAY, TK.CONSTANTARRAY, TK.VARIABLEARRAY): e = c.element_type
     elif re.match(r"std::unique_ptr<[\w ]+\[\]", c.spelling): e = c.get_template_argument_type(0).element_type
     else: return None
     e = e.get_canonical()
+    if e.kind == TK.RECORD:                               # V75: an array of plain structs (a pointer to one has other uses, and stays)
+        d = e.get_declaration()
+        return d.spelling if d.spelling and re.fullmatch(r"\w+", d.spelling) and re.sub(r"^const ", "", e.spelling) == d.spelling and _plain_struct(e) else None
     return re.sub(r"^const ", "", e.spelling) if _scalar(e) else None
+
+
+def _fill(T): return _zero(T) if re.sub(r"\b(unsigned|signed|long|short|int|char|bool|float|double) ?", "", T) == "" else T + "{}"
 
 
 def _alloc(u, e, el):
@@ -740,6 +780,7 @@ def _alloc(u, e, el):
             if re.fullmatch(so, a[1]): return a[0], None, None
             if re.fullmatch(so, a[0]): return a[1], None, None
         if e.spelling == "malloc" and len(a) == 1:
+            if re.fullmatch(so, a[0]) and _fill(el) == _zero(el): return "1", None, None              # V75: one number, used as an array of one
             m = re.fullmatch(rf"(.+?)\s*\*\s*{so}", a[0], re.S) or re.fullmatch(rf"{so}\s*\*\s*(.+)", a[0], re.S)
             if m and (simple(m.group(1)) or re.fullmatch(r"\(.*\)", m.group(1), re.S)): return m.group(1), None, None
         return None
@@ -773,6 +814,13 @@ class Groups:
     def mark(self, a): self.live.add(self.find(a))
     def edit(self, a, *e): self.edits.setdefault(self.find(a), []).append(e)
     def chosen(self): return {r for r in self.up if self.up[r] == r and r in self.live and r not in self.bad}
+
+
+def _above(u, c):
+    c = u.parent.get(nid(c))
+    while c is not None:
+        yield c
+        c = u.parent.get(nid(c))
 
 
 def _uses(u, keys):
@@ -826,9 +874,17 @@ def arrays_to_vectors(path, flags):
             g.mark(k)
             if decl is None:
                 if braces: g.edit(k, *_whole(u, node), f"{u.text(_kids(node)[0])} = {braces};")
-                else: g.edit(k, *_whole(u, node), f"{u.text(_kids(node)[0])}.assign({size}, {_zero(T)});")
+                else: g.edit(k, *_whole(u, node), f"{u.text(_kids(node)[0])}.assign({size}, {_fill(T)});")
                 return None
             return braces if braces else f"({size})"
+        x = e                                              # V75: `a = (T*)realloc(a, n * sizeof(T));`
+        while x.kind in (K.CSTYLE_CAST_EXPR, K.CXX_STATIC_CAST_EXPR) and _kids(x): x = _strip(_kids(x)[-1])
+        if decl is None and x.kind == K.CALL_EXPR and x.spelling == "realloc" and len(list(x.get_arguments())) == 2:
+            a = list(x.get_arguments()); z = u.text(a[1]).strip(); z = z[1:-1].strip() if re.fullmatch(r"\((?:[^()]|\([^()]*\))*\)", z) and not re.match(r"\([^()]*\)\s*\*", z) else z
+            so = r"\(?\s*sizeof\s*(?:\(\s*[\w :]+\s*\)|\(\s*\*\s*[\w.>-]+\s*\)|\*\s*\w+)\s*\)?"
+            m = re.fullmatch(rf"(.+?)\s*\*\s*{so}", z, re.S) or re.fullmatch(rf"{so}\s*\*\s*(.+)", z, re.S)
+            if m and u.text(a[0]).strip() == u.text(_kids(node)[0]).strip() and _fill(T) == _zero(T):
+                g.mark(k); g.edit(k, *_whole(u, node), f"{u.text(_kids(node)[0])}.resize({m[1].strip()});"); return None
         if cr._is_null(e):
             if decl is None: g.edit(k, *_whole(u, node), f"{u.text(_kids(node)[0])}.clear();")
             return ""
@@ -865,6 +921,10 @@ def arrays_to_vectors(path, flags):
             if re.search(r"\bstatic\b", u.text(d)): g.drop(k); continue
             s0, s1 = p.extent.start.offset, _semi_end(src, p.extent.end.offset)
             init = [x for x in _kids(d) if x.kind not in (K.TYPE_REF, K.NAMESPACE_REF, K.TEMPLATE_REF)]
+            if t.kind == TK.VARIABLEARRAY:                 # V75: `int a[n];`
+                m = re.fullmatch(r"[\w\s]*?\b" + re.escape(d.spelling) + r"\s*\[(.*)\]", u.text(d).strip(), re.S)
+                if not m or init and any(x.kind == K.INIT_LIST_EXPR for x in init) or "][" in m[1].replace(" ", "") or re.search(rf"sizeof\s*\(?\s*{re.escape(d.spelling)}\b", u.text(u.fn(d))): g.drop(k); continue
+                g.mark(k); g.edit(k, s0, s1, f"std::vector<{T}> {d.spelling}({m[1].strip()});"); continue
             if t.kind == TK.CONSTANTARRAY:
                 n = t.element_count
                 il = next((x for x in init if x.kind == K.INIT_LIST_EXPR), None)
@@ -874,7 +934,7 @@ def arrays_to_vectors(path, flags):
                     g.edit(k, s0, s1, f"std::vector<{T}> {d.spelling}({n});"); continue
                 vals = [u.text(x) for x in _kids(il)]
                 if n - len(vals) > 64: g.drop(k); continue
-                vals += [_zero(T)] * (n - len(vals))
+                vals += [_fill(T)] * (n - len(vals))
                 g.edit(k, s0, s1, f"std::vector<{T}> {d.spelling} = {{{', '.join(vals)}}};")
                 continue
             if t.kind != TK.POINTER:          # unique_ptr<T[]> a(new T[n]); / = std::make_unique<T[]>(n);
@@ -947,6 +1007,10 @@ def arrays_to_vectors(path, flags):
                 pk = ("p", f.canonical.hash, i)
                 if pk in keys: join(k, pk); continue
             if f is None and _algo_args(u, p, c, k, keys, g, el): continue
+            if f is None and p.spelling == "realloc" and i == 0:       # its assignment has a form (source), or drops the group
+                q = u.up(p)
+                while q is not None and q.kind in (K.CSTYLE_CAST_EXPR, K.CXX_STATIC_CAST_EXPR): q = u.up(q)
+                if q is not None and q.kind == K.BINARY_OPERATOR and u.op(q) == "=" and u.is_stmt(q) and u.text(_kids(q)[0]).strip() == nm.strip(): continue
         g.drop(k)
     # a function's results: each return gives a tracked local, and every call's result has a place
     for k, f in rets.items():
@@ -1108,13 +1172,13 @@ def write_instances(path, flags):
         for c in u.templates:
             if c.kind == K.CLASS_TEMPLATE_PARTIAL_SPECIALIZATION or b"..." in src[c.extent.start.offset:c.extent.end.offset].split(b"{")[0]: return done
             ps = _tparams(c); head = _after_head(u, c)
-            if not ps or head is None or not _ARRAYISH.search(u.text(c)): continue
+            if not ps or head is None or not (_ARRAYISH.search(u.text(c)) or re.search(r"\b(begin|end|first|last)\b|[Ii]ter", u.text(c))): continue
             if any(o.hash != c.hash and o.spelling == c.spelling for o in u.templates): continue
             edits, name = [], c.spelling
             if c.kind == K.FUNCTION_TEMPLATE:
                 p = c.semantic_parent
                 if p is not None and p.kind not in (K.TRANSLATION_UNIT, K.NAMESPACE): continue
-                insts, calls, bad = [], [], False
+                insts, calls, bad, own = [], [], False, False
                 for x, _ in _walk(u.tu.cursor):
                     if not _mine(x, path): continue
                     if x.kind == K.DECL_REF_EXPR and x.spelling == name and x.referenced is not None and \
@@ -1123,8 +1187,10 @@ def write_instances(path, flags):
                         if a is None or len(a) != len(ps): bad = True; break
                         if a not in insts: insts.append(a)
                         calls.append((x, a))
-                    elif x.kind == K.OVERLOADED_DECL_REF and x.spelling == name: bad = True; break
-                if bad or not insts or len(insts) > 4: continue
+                    elif x.kind == K.OVERLOADED_DECL_REF and x.spelling == name:
+                        if c.extent.start.offset <= x.location.offset < c.extent.end.offset: own = True; continue     # V75: it calls itself
+                        bad = True; break
+                if bad or not insts or len(insts) > 4 or own and len(insts) > 1: continue
                 nm = {a: name if len(insts) == 1 else f"{name}_{i + 1}" for i, a in enumerate(insts)}
                 txt = []
                 for a in insts:
@@ -1647,7 +1713,7 @@ def _plain_struct(t):
     d = d.get_definition() or d
     fs = []
     for k in _kids(d):
-        if k.kind == K.FIELD_DECL and _el(k.type) and not k.type.is_const_qualified(): fs.append((k.spelling, _plain(k.type)))
+        if k.kind == K.FIELD_DECL and (_el(k.type) or re.fullmatch(r"topstack_\w+_ref", d.spelling)) and not k.type.is_const_qualified(): fs.append((k.spelling, _plain(k.type)))
         elif k.kind not in (K.CXX_ACCESS_SPEC_DECL,): return None
     if not fs or d.location.file.name != d.translation_unit.spelling: return None
     return fs
@@ -1841,7 +1907,6 @@ def vec_assigns(path, flags):
     return done
 
 
-# ---------------------------------------------------------------- value_to_bool
 _PRINTS = re.compile(r"\b(printf|puts|putchar|cout|cerr|cin|scanf|abort|exit)\b")
 
 
@@ -1871,126 +1936,6 @@ def _needs_bool(u, f):
         if x.kind == K.DECL_REF_EXPR and x.referenced is not None and _PRINTS.fullmatch(x.spelling) and not _mine(x.referenced, u.path): return True
         if _is_lib(u, x) and not _math(u, x): return True
     return False
-
-
-def value_to_bool(path, flags):
-    """See the module's text: `int f(int n) { ... return e; }` -> `bool f(int n, int& topstack_ret)
-    { ... { topstack_ret = e; return true; } }`, and each call goes through a variable just before
-    the statement it is in: `int t = 0; if (!f(n, t)) return;`. A bool function counts as one with a
-    result unless it only ever returns true. A call in a loop's test, or right of && or ||, keeps
-    the function (and all that call it) as written."""
-    u = Unit(path, flags)
-    if u.errs: return 0
-    cand = {}
-    for f in u.fns:
-        if f.kind not in (K.FUNCTION_DECL, K.CXX_METHOD) or f.spelling in ("main", ROOT) or f.spelling.startswith("operator"): continue
-        if not _scalar(f.result_type) or f.result_type.kind == TK.LVALUEREFERENCE or f.is_virtual_method() if f.kind == K.CXX_METHOD else not _scalar(f.result_type): continue
-        rs = [x for x, _ in _walk(_body(f)) if (x.kind == K.RETURN_STMT and not _in_lambda(x))]
-        if f.result_type.get_canonical().kind == TK.BOOL and rs and all(u.text(r).split()[1:] == ["true"] for r in rs): continue
-        cand[f.canonical.hash] = f
-    calls = {}
-    for c, _ in _walk(u.tu.cursor):
-        if c.kind == K.CALL_EXPR and _mine(c, path) and c.referenced is not None and c.referenced.canonical.hash in cand:
-            calls.setdefault(c.referenced.canonical.hash, []).append(c)
-    need = {h for h, f in cand.items() if _needs_bool(u, f)}
-    grow = True
-    while grow:
-        grow = False
-        for h in list(need):
-            for c in calls.get(h, []):
-                f = u.fn(c)
-                if f is None: continue
-                k = f.canonical.hash
-                if k in cand and k not in need: need.add(k); grow = True
-    def can(h):
-        for c in calls.get(h, []):
-            f = u.fn(c)
-            if f is None or f.kind in (K.CONSTRUCTOR, K.DESTRUCTOR): return False
-            if f.canonical.hash not in need and cr._return_for(f) != "return;" and f.spelling != ROOT: return False
-            st = u.stmt(c)
-            if st is None or u.maybe(c, st): return False
-            if st.kind == K.RETURN_STMT or st.kind in LOOPS: pass
-        # the function's name used other than in a call
-        return True
-    while True:
-        bad = {h for h in need if not can(h)}
-        if not bad: break
-        # whoever calls a dropped function stays too (it cannot pass the failure on)
-        need -= bad
-        for h in list(need):
-            if any((u.fn(c) is not None and u.fn(c).canonical.hash == h) for b in bad for c in calls.get(b, [])): need.discard(h)
-    if not need: return 0
-    src, edits = u.src, []
-    for c, _ in _walk(u.tu.cursor):
-        if c.kind in (K.FUNCTION_DECL, K.CXX_METHOD) and _mine(c, path) and c.canonical.hash in need:
-            ty = c.result_type.get_canonical().spelling
-            toks = list(c.get_tokens())
-            i = next(i for i, t in enumerate(toks) if t.extent.start.offset == c.location.offset)
-            t0 = c.extent.start.offset
-            j = i
-            while j >= 2 and toks[j - 1].spelling == "::": j -= 2          # H::f
-            nm0 = toks[j].extent.start.offset
-            pre = re.match(r"(?:(?:static|inline|constexpr|virtual)\s+)*", src[t0:nm0].decode()).group(0).replace("constexpr ", "")
-            edits.append((t0, nm0, pre + "bool "))
-            d, k = 0, i + 1
-            while True:
-                d += {"(": 1, ")": -1}.get(toks[k].spelling, 0)
-                if d == 0: break
-                k += 1
-            args = list(c.get_arguments())
-            edits.append((toks[k].extent.start.offset, toks[k].extent.start.offset, (", " if args else "") + f"{ty}& topstack_ret"))
-            if k + 1 < len(toks) and toks[k + 1].spelling == "const": pass
-    for h in need:
-        f = cand[h]
-        for x, _ in _walk(_body(f)):
-            if (x.kind == K.RETURN_STMT and not _in_lambda(x)) and _kids(x):
-                e = _kids(x)[0]
-                own = u.parent[nid(x)].kind == K.COMPOUND_STMT
-                edits.append((x.extent.start.offset, e.extent.start.offset, "topstack_ret = " if own else "{ topstack_ret = "))
-                edits.append((e.extent.end.offset, _semi_end(src, x.extent.end.offset),
-                              f";\n{_indent_at(src, x.extent.start.offset)}return true;" if own else "; return true; }"))
-        # a second result of the same recursion goes through topstack_ret itself
-    names = []
-    for h in need:
-        ty = cand[h].result_type.get_canonical().spelling
-        for c in calls.get(h, []):
-            f, st = u.fn(c), u.stmt(c)
-            fail = "return;" if f.spelling == ROOT else "return false;" if f.canonical.hash in need else "return /*topstack:fail*/;"
-            rec = f.canonical.hash == h
-            ind = _indent_at(src, st.extent.start.offset)
-            t = fresh(src, "v")
-            names.append((c, t))
-            end = c.extent.end.offset - 1
-            edits.append((st.extent.start.offset, st.extent.start.offset, (c, t, ty, fail, rec, ind, end)))
-            if u.is_stmt(c): edits.append((*_whole(u, c), ""))
-            else: edits.append((c.extent.start.offset, c.extent.end.offset, t))
-    # calls nested in one another's arguments: the inner one first, its variable in the outer's text
-    order = {t: i for i, (c, t) in enumerate(sorted(names, key=lambda z: (z[0].extent.end.offset, -z[0].extent.start.offset)))}
-    def txt(c, lo, hi):
-        out, pos = [], lo
-        for d, t in sorted(names, key=lambda z: (z[0].extent.start.offset, -z[0].extent.end.offset)):
-            a, b = d.extent.start.offset, d.extent.end.offset
-            if d is c or a < pos or b > hi or (a, b) == (c.extent.start.offset, c.extent.end.offset): continue
-            out += [src[pos:a].decode(), t]; pos = b
-        return "".join(out) + src[pos:hi].decode()
-    plain, before = [], {}
-    for a, b, s in edits:
-        if isinstance(s, tuple): before.setdefault(a, []).append(s)
-        else: plain.append((a, b, s))
-    spans = [(d.extent.start.offset, d.extent.end.offset) for d, _ in names]
-    plain = [e for e in plain if not any(a <= e[0] and e[1] <= b and (a, b) != (e[0], e[1]) for a, b in spans)]
-    for a, ss in before.items():
-        s = ""
-        for c, t, ty, fail, rec, ind, end in sorted(ss, key=lambda z: order[z[1]]):
-            call = txt(c, c.extent.start.offset, end)
-            sep = ", " if list(c.get_arguments()) else ""
-            z = {"bool": "false", "double": "0.0", "float": "0.0f"}.get(ty, "0")
-            if rec: s += f"if (!{call}{sep}topstack_ret)) {fail}\n{ind}{ty} {t} = topstack_ret;\n{ind}"
-            else: s += f"{ty} {t} = {z};\n{ind}if (!{call}{sep}{t})) {fail}\n{ind}"
-        plain.append((a, a, s))
-    _apply(path, src, sorted(set(plain)))
-    if refused(path, src, flags, "value_to_bool"): return 0
-    return len(need)
 
 
 # ---------------------------------------------------------------- vectors_to_bufs
@@ -2156,7 +2101,19 @@ def _range(u, a, b):
 
 
 def vectors_to_bufs(path, flags):
-    """See the module's text."""
+    """See the module's text. V75: when the result does not compile, the vectors that cannot change stay and the
+    others change all the same."""
+    groups = []
+    k = _vectors_to_bufs(path, flags, None, groups)
+    if k >= 0 or len(groups) < 2: return max(k, 0)
+    keep = set()
+    for x in groups[:24]:
+        was = path.read_bytes()
+        if _vectors_to_bufs(path, flags, keep | {x}, []) > 0: keep.add(x); path.write_bytes(was)
+    return max(_vectors_to_bufs(path, flags, keep, []), 0) if keep else 0
+
+
+def _vectors_to_bufs(path, flags, only, groups):
     u = Unit(path, flags)
     if u.errs: return 0
     src, g = u.src, Groups()
@@ -2170,7 +2127,7 @@ def vectors_to_bufs(path, flags):
     for k, ds in decls.items():
         if _svec(ds[0].type): structs[el[k]] = _plain_struct(_svec(ds[0].type))
     keys = set(decls)
-    helpers, inits = {}, {}          # key -> set of helper texts; class hash -> [(key, field, size, fill)]
+    helpers = {}                     # key -> set of helper texts
     for k in keys: g.find(k)
     def need(k, *t): helpers.setdefault(k, []).extend(t)
     def fill(k, nm, n, x, ret, ind):
@@ -2243,6 +2200,7 @@ def vectors_to_bufs(path, flags):
             if p.kind in (K.TRANSLATION_UNIT, K.NAMESPACE):
                 if [x for x in _kids(d) if x.kind not in (K.TYPE_REF, K.NAMESPACE_REF, K.TEMPLATE_REF) and list(x.get_arguments())]: g.drop(k); continue
                 if any(x.kind == K.INIT_LIST_EXPR for x, _ in _walk(d)): g.drop(k); continue
+                if src[d.location.offset + len(d.spelling):d.extent.end.offset].strip() not in (b"", b"{}", b"()"): g.drop(k); continue     # V75: it starts with elements (const_vectors moves them)
                 g.edit(k, d.extent.start.offset, d.extent.end.offset, f"static topstack::GrowBuf<{T}> {d.spelling}"); g.mark(k); continue
             f = u.fn(d)
             ret = fail_of(f) if f is not None else None
@@ -2252,6 +2210,16 @@ def vectors_to_bufs(path, flags):
             if how is None: g.drop(k); continue
             g.mark(k)
             g.edit(k, *_whole(u, p), f"topstack::GrowBuf<{T}> {d.spelling};" + (f"\n{ind}{how}" if how else ""))
+    fills_ = {}
+    for c, k in _uses(u, keys):
+        q = u.up(c)
+        if q is not None and q.kind == K.MEMBER_REF_EXPR and q.spelling in ("push_back", "emplace_back", "assign", "resize", "clear", "pop_back", "insert", "erase", "swap") or \
+                q is not None and q.kind == K.CALL_EXPR and q.spelling == "operator=": fills_.setdefault(k, []).append(c)
+    loops_ = lambda c: any(x.kind in LOOPS for x in _above(u, c))
+    def first_fill(k):
+        """V75: the one thing that ever changes the size of a table of pointers, done once in main: it was empty."""
+        cs = fills_.get(k, []); ds = decls[k]
+        return re.fullmatch(r"topstack_\w+_ref", el[k]) is not None and len(cs) == 1 and u.fn(cs[0]) is not None and u.fn(cs[0]).spelling == ROOT and not loops_(cs[0]) and all(d.kind != K.PARM_DECL and "(" not in u.text(d) for d in ds)
     def algo(c, k):
         """A standard algorithm over the vector, found from its `v.begin()`; True when it has a form."""
         call = c
@@ -2261,7 +2229,7 @@ def vectors_to_bufs(path, flags):
             if call is None or call.kind in (K.COMPOUND_STMT, K.DECL_STMT): return False
         a = list(call.get_arguments()); T = el[k]; E_ = T.replace(" ", "_")
         r = _range(u, a[0], a[1]) if len(a) >= 2 else None
-        if r is None or call.spelling != "sort" and "std" not in u.text(call)[:4]: return False
+        if r is None or call.spelling != "sort" and call.referenced is not None and _mine(call.referenced, path): return False
         nm, n = r
         if nm != u.text(c): return False
         if not (a[0].extent.start.offset <= c.extent.start.offset < a[0].extent.end.offset): return True    # done from the first
@@ -2318,7 +2286,7 @@ def vectors_to_bufs(path, flags):
         f = u.fn(c)
         if p is None or src[c.location.offset:c.location.offset + len(c.spelling)].decode(errors="replace") != c.spelling: g.drop(k); continue
         if p.kind == K.CONSTRUCTOR:
-            # a constructor's `field(n)`: the fill moves to a method the makers of the object call
+            # a constructor's `field(n)`: the fill comes first in its body (V76)
             ks = _kids(p); i = next((i for i, x in enumerate(ks) if x.hash == c.hash), None)
             e = ks[i + 1] if i is not None and i + 1 < len(ks) else None
             a = [x for x in e.get_arguments()] if e is not None and e.kind == K.CALL_EXPR else None
@@ -2326,7 +2294,8 @@ def vectors_to_bufs(path, flags):
             t = src[c.extent.start.offset:e.extent.end.offset + 1].decode()
             if a:
                 if len(a) > 2 or "{" in t: g.drop(k); continue
-                inits.setdefault(p.semantic_parent.canonical.hash, []).append((k, nm, u.text(a[0]), value(T, a[1]) if len(a) == 2 else _zero(T), p))
+                o = _body(p).extent.start.offset + 1; ind = _indent_at(src, p.extent.start.offset) + "    "
+                g.edit(k, o, o, f"\n{ind}" + fill(k, nm, u.text(a[0]), value(T, a[1]) if len(a) == 2 else _zero(T), fail_of(p), ind))
             g.edit(k, *_drop_init(src, c.extent.start.offset), "")
             continue
         if p.kind == K.CXX_FOR_RANGE_STMT and T not in structs: continue
@@ -2366,16 +2335,14 @@ def vectors_to_bufs(path, flags):
             if m == "clear": continue
             if m == "pop_back": g.edit(k, s0, s1, f"{nm}.truncate({nm}.size() - 1);"); continue
             if m == "reserve": g.edit(k, s0, s1, ""); continue
-            if ret is None and not (f is not None and f.kind == K.CONSTRUCTOR): g.drop(k); continue
+            if ret is None: g.drop(k); continue
             if m in ("push_back", "emplace_back") and len(a) == 1 and ret: g.edit(k, s0, s1, f"if (!{nm}.push({value(T, a[0])})) {ret}"); continue
-            if m == "assign" and T not in structs and len(a) == 2 and _scalar(_strip(a[0]).type):
-                if f.kind == K.CONSTRUCTOR:
-                    if nid(u.up(call)) != nid(_body(f)): g.drop(k); continue
-                    inits.setdefault(f.semantic_parent.canonical.hash, []).append((k, nm, u.text(a[0]), value(T, a[1]), f)); g.edit(k, s0, s1, ""); continue
-                g.edit(k, s0, s1, f"{nm}.clear();\n{ind}" + fill(k, nm, u.text(a[0]), value(T, a[1]), ret, ind)); continue
-            if m == "resize" and ret and T not in structs:
+            if m == "assign" and len(a) == 2 and _scalar(_strip(a[0]).type):
+                g.edit(k, s0, s1, ("" if first_fill(k) else f"{nm}.clear();\n{ind}") + fill(k, nm, u.text(a[0]), value(T, a[1]), ret, ind)); continue
+            if m == "resize" and ret and (T not in structs or len(a) == 1):
+                if first_fill(k) and len(a) == 1: g.edit(k, s0, s1, fill(k, nm, u.text(a[0]), _fill(T), ret, ind)); continue
                 n, t = fresh(src, "n"), fresh(src, "k")
-                x = value(T, a[1]) if len(a) == 2 else _zero(T)
+                x = value(T, a[1]) if len(a) == 2 else _fill(T)
                 g.edit(k, s0, s1, f"int {n} = static_cast<int>({u.text(a[0])});\n{ind}if ({n} >= 0 && {n} < {nm}.size()) {{ {nm}.truncate({n}); }}\n{ind}"
                                   f"int {t} = static_cast<int>({nm}.size());\n{ind}while ({t} < {n}) {{\n{ind}    if (!{nm}.push({x})) {ret}\n{ind}    {t} = {t} + 1;\n{ind}}}"); continue
             g.drop(k); continue
@@ -2397,22 +2364,18 @@ def vectors_to_bufs(path, flags):
         if p.kind == K.VAR_DECL and key(p) in keys: continue
         g.drop(k)
     ch = g.chosen()
+    first_of = {}
+    for k, ds in decls.items(): first_of[g.find(k)] = min([first_of.get(g.find(k), 1 << 60)] + [d.location.offset for d in ds])
+    if only is not None: ch = {r for r in ch if first_of.get(r) in only}
+    groups += sorted(first_of[r] for r in ch if r in first_of)
     if not ch: return 0
     edits = [e for r in ch for e in g.edits.get(r, [])]
-    # classes whose constructor made a buffer: `bool topstack_init(...)` after the constructor
-    for h, xs in inits.items():
-        xs = [x for x in xs if g.find(x[0]) in ch]
-        if not xs: continue
-        ctor = xs[0][4]
-        got = _init_method(u, ctor, [(nm, n, x) for _, nm, n, x, _ in xs], fill)
-        if got is None: return 0
-        edits += got
     if overlaps(edits):
         if DEBUG:
             e = sorted(set(edits), key=lambda x: (x[0], x[1]))
             for a, b in zip(e, e[1:]):
                 if a[1] > b[0] and a[0] != a[1]: print('    [vectors_to_bufs] edits overlap:', a, b, file=sys.stderr)
-        return 0
+        return -1
     pre = []
     for k, ts in helpers.items():
         if g.find(k) in ch: pre += [t for t in dict.fromkeys(ts) if t not in pre]
@@ -2426,7 +2389,7 @@ def vectors_to_bufs(path, flags):
     inc = b"".join(b"#include <topstack/" + h + b".hpp>\n" for h in (b"grow_buf", b"stack") if b"topstack/" + h + b".hpp" not in src).decode()
     if inc: edits.append((0, 0, inc))
     _apply(path, src, sorted(set(edits)))
-    if refused(path, src, flags, "vectors_to_bufs"): return 0
+    if refused(path, src, flags, "vectors_to_bufs"): return -1
     return sum(1 for k in keys if g.find(k) in ch)
 
 
@@ -2451,40 +2414,6 @@ def _drop_init(src, o):
         while t[b].isspace(): b += 1
         return o, b
     return a - 1, e           # the only one: the colon goes too
-
-
-def _init_method(u, ctor, fills, fill):
-    """A constructor cannot report a failed allocation in the checked code. The buffers it filled are
-    filled by `bool topstack_init(<its parameters>)`, called right after each object is declared:
-    `S s(n);` -> `S s(n); if (!s.topstack_init(n)) return;`. Needs one constructor, objects that are
-    local variables, and sizes made from the parameters."""
-    cls = ctor.semantic_parent
-    if sum(1 for k in _kids(cls) if k.kind == K.CONSTRUCTOR) != 1: return None
-    ps = [u.text(a) for a in ctor.get_arguments()]
-    names = {a.spelling for a in ctor.get_arguments()} | {k.spelling for k in _kids(cls) if k.kind == K.FIELD_DECL}
-    if any(set(re.findall(r"[A-Za-z_]\w*", n)) - names - {"static_cast", "int"} for _, n, _ in fills): return None
-    src, edits = u.src, []
-    if ctor.lexical_parent.hash != cls.hash:
-        dc = next(k for k in _kids(cls) if k.kind == K.CONSTRUCTOR)
-        at = _semi_end(src, dc.extent.end.offset)
-    else: at = ctor.extent.end.offset
-    ind = _indent_at(src, next(k for k in _kids(cls) if k.kind == K.CONSTRUCTOR).extent.start.offset)
-    body = f"\n{ind}    ".join(fill(None, nm, n, x, "return false;", ind + "    ") for nm, n, x in fills)
-    edits.append((at, at, f"\n{ind}bool topstack_init({', '.join(re.sub(r'\s*=.*', '', p) for p in ps)}) {{\n{ind}    {body}\n{ind}    return true;\n{ind}}}"))
-    for c, p in _walk(u.tu.cursor):
-        if not _mine(c, u.path): continue
-        t = c.type.get_canonical()
-        if c.kind in (K.CXX_NEW_EXPR,) and t.get_pointee().get_declaration().canonical.hash == cls.canonical.hash: return None
-        if c.kind == K.FIELD_DECL and t.get_declaration().canonical.hash == cls.canonical.hash: return None
-        if c.kind == K.VAR_DECL and t.get_declaration().canonical.hash == cls.canonical.hash:
-            f = u.fn(c)
-            if p.kind != K.DECL_STMT or len(_kids(p)) != 1 or f is None or fail_of(f) is None: return None
-            call = next((x for x, _ in _walk(c) if x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.kind == K.CONSTRUCTOR), None)
-            a = list(call.get_arguments()) if call is not None else []
-            if not all(no_effects(x) for x in a) or len(a) != len(ps): return None
-            i2 = _indent_at(src, p.extent.start.offset); e = _semi_end(src, p.extent.end.offset)
-            edits.append((e, e, f"\n{i2}if (!{c.spelling}.topstack_init({', '.join(u.text(x) for x in a)})) {fail_of(f)}"))
-    return edits
 
 
 # ---------------------------------------------------------------- open_conditions, hoist_calls
@@ -2582,16 +2511,6 @@ def _conjuncts(u, e):
     return [s]
 
 
-def _success_helper(u, f):
-    """A bool function whose result says whether it finished, not an answer: it can fail to allocate
-    (or prints), and returns only true and false."""
-    if f.result_type.get_canonical().kind != TK.BOOL: return False
-    rs = [x for x, _ in _walk(_body(f)) if (x.kind == K.RETURN_STMT and not _in_lambda(x))]
-    if not rs or any(u.text(r).split()[-1:] not in (["true"], ["false"]) for r in rs) or u.text(rs[-1]).split()[-1] != "true": return False
-    return bool(cr.ORDINARY.search(u.text(_body(f)))) or all(u.text(r).split()[-1] == "true" for r in rs) or \
-        re.search(r"if \(!\w[\w.]*\(.*\)\) return false;", u.text(_body(f))) is not None
-
-
 def hoist_calls(path, flags, only=None):
     """The same calls inside a larger expression are worked out into a variable just before their
     statement (the innermost first). Not in a print chain when the call prints itself."""
@@ -2610,8 +2529,6 @@ def hoist_calls(path, flags, only=None):
             if p is None or p.kind == K.COMPOUND_STMT: continue
             if p.kind == K.VAR_DECL and u.parent.get(nid(p)).kind == K.DECL_STMT: continue
             if p.kind == K.BINARY_OPERATOR and u.op(p) == "=" and u.is_stmt(p) and nid(_strip(_kids(p)[1])) == nid(c) and _strip(_kids(p)[0]).kind == K.DECL_REF_EXPR: continue
-            if p.kind == K.UNARY_OPERATOR and u.text(p).startswith("!") and u.up(p).kind == K.IF_STMT and \
-                    _success_helper(u, u.defs[c.referenced.canonical.hash]): continue          # `if (!f(x)) return ...;`
             st = u.stmt(c)
             if st is None or u.maybe(c, st): continue
             if any(y.kind == K.CALL_EXPR and nid(y) != nid(c) and y.referenced is not None and y.referenced.canonical.hash in heavy for y, _ in _walk(c)): continue
@@ -2703,7 +2620,7 @@ def install(passes):
                    ("list_ranges", list_ranges), ("global_arrays", global_arrays), ("arrays_to_vectors", arrays_to_vectors), ("struct_uses", struct_uses), ("swaps", swaps)]
     passes.insert(at("vec_returns"), ("vec_assigns", vec_assigns)); passes.insert(at("vec_returns"), ("returned_vectors", returned_vectors))
     i = at("vec_returns") + 1
-    passes[i:i] = [("open_conditions", open_conditions), ("library_ints", library_ints), ("value_to_bool", value_to_bool), ("hoist_calls", hoist_calls),
+    passes[i:i] = [("open_conditions", open_conditions), ("library_ints", library_ints), ("hoist_calls", hoist_calls),
                    ("swaps", swaps), ("vectors_to_bufs", vectors_to_bufs), ("drop_less", drop_less), ("object_fields", object_fields)]
     passes.insert(at("cin_locals"), ("cin_elems", cin_elems))
     import small_rewrites as sm                                                                    # V70
@@ -2732,13 +2649,15 @@ def install(passes):
     i = at("cin_locals") + 1
     passes[i:i] = [("casts", casts), ("hoist_calls", hoist_calls), ("named_updates", named_updates)]
     passes.insert(at("casts") + 1, ("sizeof_values", cr_.sizeof_values))
+    passes.insert(0, ("library_names", sm.library_names))
     passes.insert(0, ("old_spellings", sm.old_spellings))                                          # V71
-    passes.append(("failed_alloc", sm.failed_alloc))
+    passes.append(("main_code_back", sm.main_code_back))
+    passes.insert(at("main_returns"), ("main_codes", sm.main_codes))
     import idioms as idm                                                                          # V74
     passes.insert(at("brace_all") + 1, ("pointer_choices", idm.pointer_choices)); passes.insert(at("brace_all") + 1, ("plain_queues", idm.plain_queues)); passes.insert(at("call_args"), ("call_fields", idm.call_fields))
     passes.insert(at("vector_bufs"), ("heap_queues", idm.heap_queues)); passes.insert(at("heap_queues"), ("queue_reads", idm.queue_reads))
     passes.insert(at("typedef_structs"), ("one_decl", cr_.one_decl))                               # V73
-    passes.insert(at("one_decl"), ("split_globals", cr_.split_globals))
+    passes.insert(at("one_decl"), ("split_globals", cr_.split_globals)); passes.insert(at("split_globals"), ("struct_then_vars", cr_.struct_then_vars))
     passes.insert(at("typedef_structs") + 1, ("enum_ints", cr_.enum_ints))
     passes.insert(at("one_decl"), ("unused_functions", cr_.unused_functions))
     passes.insert(at("post_inc"), ("inner_assigns", cr_.inner_assigns)); passes.insert(at("limit_macros"), ("named_numbers", cr_.named_numbers))
@@ -2755,5 +2674,16 @@ def install(passes):
     passes.insert(at("init_scalars") + 1, ("sink_decls", cr_.sink_decls))
     passes.insert(at("rec_calls"), ("rec_loops", cr_.rec_loops))
     passes.insert(at("pointer_tests") + 1, ("cond_calls", cr_.cond_calls))
+    import vector_flow as vf, class_forms as cf, everyday as ev, owners as ow, pointer_elements as pe, ordered as od, rows as rw                                   # V75
+    passes.insert(at("unused_functions") + 1, ("unused_methods", cf.unused_methods))
+    passes.insert(at("class_ctors") + 1, ("one_constructor", cf.one_constructor))
+    passes.insert(at("choice_stmts") + 1, ("text_choices", ev.text_choices)); passes.insert(at("text_choices") + 1, ("text_values", ev.text_values)); passes.insert(at("text_values") + 1, ("index_calls", ev.index_calls))
+    i = at("write_instances") + 1
+    passes.insert(at("brace_all") + 1, ("string_streams", ev.string_streams)); passes.insert(at("brace_all") + 1, ("printf_strings", ev.printf_strings))
+    passes[i:i] = [("owner_refs", ow.owner_refs), ("lists_as_vectors", ev.lists_as_vectors), ("ordered", od.ordered), ("put_runs", od.put_runs), ("element_loops", ev.element_loops), ("iterators", ev.iterators), ("const_vectors", ev.const_vectors),
+                   ("vector_values", vf.vector_values), ("vector_results", vf.vector_results), ("vector_tests", vf.vector_tests), ("vector_copies", vf.vector_copies), ("pointer_tables", pe.pointer_tables)]
+    passes.insert(at("struct_uses"), ("pointer_elements", pe.pointer_elements))
+    passes.insert(at("anon_objects"), ("plain_class_names", cf.plain_class_names)); passes.insert(at("anon_objects"), ("plain_methods", cf.plain_methods))
+    passes.insert(at("vectors_to_bufs") + 1, ("small_tables_back", pe.small_tables_back)); passes.insert(at("size_loops"), ("called_ranges", ev.called_ranges)); passes.insert(at("flat_matrices") + 1, ("row_vectors", rw.row_vectors)); passes.insert(at("row_vectors") + 1, ("index_calls", ev.index_calls)); passes.insert(at("row_vectors") + 1, ("vector_copies", vf.vector_copies)); passes.insert(at("size_loops"), ("pushed_text", ev.pushed_text))
     passes.insert(at("null_flip"), ("same_casts", cr_.same_casts))
     return passes

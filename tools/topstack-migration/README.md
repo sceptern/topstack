@@ -27,7 +27,6 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
 - Struct fields get default values; `do`/`while`, int `switch` and `assert` become plain `if`
   and `while` forms; `== nullptr` tests are flipped; fields tested for null are copied into a
   local first; repeated names in one function get a suffix.
-- Helpers that print or read input return `bool`, and their callers stop when one fails.
 - Arrays and vectors become `topstack::GrowBuf`: `R f(T a[], int n)` (and several arrays that
   share one length, `const` ones too) that only reads `a[i]` takes `GrowBuf<T>& a` and gets
   `n` from `a.size()`; each caller fills a GrowBuf from its local array first. A
@@ -43,7 +42,7 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
 - `main(int argc, char** argv)` that ignores its arguments loses them; a value helper called
   once from main, such as a list builder, is copied into the root; a `for` that walks pointers
   becomes a `while`; `T a = x, b = y;` becomes one declaration per name; a `p->` that the
-  verifier says may be null gets an `if (p != nullptr)` around its statement; the values
+  verifier says may be null gets a null test (V76, below); the values
   printed by cout or printf are copied into locals first.
 
 - (V62) The program's own namespaces are dropped with their `ns::` qualifiers when no two names
@@ -63,8 +62,7 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
   `for`, a lambda), and nothing is moved out of the right side of `&&`, `||` or `?:`.
 - (V62) More of the verifier's refusals are repaired between rounds: a pointer that may be null
   (also a variable of an inlined helper, `$u0_p`, a field such as `globals.front`, a `while`
-  test, or Goose's own "optional value must be narrowed") gets its test; a declaration keeps its
-  scope (`T* x = nullptr; if (p != nullptr) { x = p->f; }`); and a helper's `heap_delete` of an
+  test, or Goose's own "optional value must be narrowed") gets its test; and a helper's `heap_delete` of an
   object it was handed is dropped when the root's Scope frees every object anyway. Number and
   pointer locals declared without a value start at 0 / nullptr.
 
@@ -77,7 +75,7 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
   method calls is copied in; a destructor that only walks and frees the object's own nodes goes
   (the Scope frees them); a void method or helper that makes nodes or is a method loses its
   early returns (`if (c) { A; return; } B;` -> `if (c) { A; } else { B; }`, and `return;` in a
-  final loop -> `break;`); a printing method returns `bool` like a printing helper; `a = b = e;`
+  final loop -> `break;`); `a = b = e;`
   is split; a constructor that only sets fields to constants gives them as field defaults;
   `const T* p` locals, `T* x = c ? a : b;`, `struct T*` spellings and if-branches without braces
   are rewritten to the checked forms; a field that may be null inside a placed method gets its
@@ -116,8 +114,6 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
   - Vectors and `new[]` arrays of plain structs (number fields only) and of `std::pair`s of numbers
     (the pair becomes such a struct): whole elements are copied, stored and swapped field by field,
     a range `for` counts an index, and `std::sort` of pairs sorts by both fields.
-  - A constructor cannot report a failed allocation, so what it fills moves to
-    `bool topstack_init(...)`, called right after each object is declared.
 - (V67) **No checks are added.** The verifier's bounds prover (`Bounds.v`) works out most indexes and
   divisions by itself. For the rest the program stays uncertified, and the report gives each line and
   the test that would settle it, for you to write (or the bug to fix):
@@ -132,8 +128,7 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
   class templates over arrays are written out per use; members defined outside their class move
   in; any `for` the checked code has no form for becomes a `while`; assignments and `++` inside
   expressions, static locals, `const int&` parameters, narrowing conversions and calls that must
-  stand alone are written out; a function with a result that allocates or prints becomes
-  `bool f(..., R& topstack_ret)`.
+  stand alone are written out.
 - (V67) A pass whose result does not compile is undone, and named in the report. Parsing is
   cached and skips the headers' nodes: a file takes about 20 s where it took minutes.
   `TOPSTACK_MIG_DEBUG=1` prints why a container was left as written.
@@ -160,8 +155,6 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
   parameters, `a->next != b->next` in a loop's test, `std::abs`, `c ? cout << x : cout << y;`,
   overloaded functions, `nullptr` arguments, and a function that walks a list called inside a test.
 - (V70) Windows line ends become plain ones.
-- (V71) **Out of memory:** a converted program whose buffers cannot grow prints `out of memory` and
-  returns 1. Before, it ended early with exit code 0.
 - (V71) Old spellings: `register`, `return(x)`, `.5`, lines of stars. A message that prints `argv[1]`
   stays in `main` with the test it belongs to.
 - (V73) **Old C** (`old_c.py`): a file that does not parse as C++ and holds nothing that is C++ already
@@ -179,20 +172,43 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
   `long& n`), file-scope settings that a helper of `main` reads from `argv`, float arguments of the
   root, `malloc` sizes such as `sizeof(long) * n` for ints, null tests after a `malloc`, blocks of
   their own, `1 << n` as `1 << (n & 31)`, a `(a > b) ^ c`, local structs used by field, typedefs of structs.
-- (V73) A function that prints becomes a `bool` one even when it has a prototype.
 - (V74) **Containers in their TopStack form** (`idioms.py`): a local `std::priority_queue` of numbers or of
   pointers to the program's structs becomes a `GrowBuf` kept as a heap, moved exactly as libstdc++ moves
   it, so equal elements come out in the same order. A `std::deque` or `std::list` of pointers used only
   as a queue is treated as a `std::queue`.
 - (V74) Constructors that set their fields in the body (`left = right = NULL; this->x = x;`), pointers
   returned from `?:`, and `f(a)->field` inside a printing statement.
+- (V75) **Reading and writing a vector of pointers gets no index test.** Before, the tool wrote
+  `if (k >= 0 && k < v.size())` around these and gave null for a bad `k`; now the line is reported, as it is for
+  numbers. Null tests for pointers are still written.
+- (V75) **Vectors and arrays between functions** (`vector_flow.py`, `owners.py`, `pointer_elements.py`): a function or
+  method that returns a vector fills one its caller made; `==` and copies of vectors; an object with an array in it is
+  passed by reference; `T**` tables and `std::vector<T*>` anywhere (locals, parameters, fields). A vector the tool
+  cannot convert no longer holds back the others of the file.
+- (V75) **std::map and std::set, and unordered ones that are never walked** (`ordered.py`) become vectors kept in order,
+  with their find and insert written next to the program. The order is that of the original. An insert in the middle moves what
+  is after it, so a large map filled in random order gets much slower (measured: 100,000 random keys, 42 ms before
+  and 902 ms after; 1,000 keys, no difference). The tool says so when it does this.
+- (V75) **std::list** used without keeping iterators to elements, iterators over vectors and strings, string streams,
+  file-scope vectors (`everyday.py`); classes with several forms of constructor, or whose methods have the names of fields
+  (`class_forms.py`).
+- (V75) **A vector of vectors** whose rows are only added whole or grown at the last one (`rows.py`) becomes its elements in
+  one buffer and where each row ends. A row's start is read back from memory, so reads usually need the reported test.
+  Rows that grow in turns (`adj[u].push_back(v)`) are left as they are.
+- (V75) What `main` returns is kept.
+- (V76) **Functions keep their result type and parameters.** Where an allocation fails, the converted code says
+  `if (!v.push(x)) std::abort();`: the program stops, as it does in C++ when nothing catches `std::bad_alloc`. Before, a
+  function that allocated or printed became `bool f(..., R& out)`, and every caller tested it. (A function that returns a
+  whole vector still fills one its caller made.)
+- (V76) **A null test stops too:** `if (p == nullptr) std::abort();` in front of the first statement that is sure to follow
+  `p`, which settles the later uses. Before, each use was put under `if (p != nullptr)`, which skipped it. Where a use depends
+  on a condition (`c ? p->x : 0`) nothing is added, and the line is reported.
 
 Not converted: arrays of `std::complex` or of structs with methods, constructors or fields that are
-not numbers, and `std::sort` with a comparison of the program's own (other than `std::greater`); vectors whose rows differ in
-length; pointer arithmetic on arrays (`a + k` handed on); `std::list`, `std::set` and iterators kept
-in variables; strings used through iterators, streams, `c_str()` or `stoi`; maps that are iterated or hold strings or structs; virtual functions.
+not numbers, and `std::sort` with a comparison of the program's own (other than `std::greater`); rows that
+grow in turns; pointer arithmetic on arrays (`a + k` handed on); iterators kept in variables across changes,
+`splice`; exceptions; most templates; virtual functions.
 
 Every rewrite keeps the program's behaviour, except that a failed `push` or an added null test
 stops where the original would run out of memory or crash. The tool still adds null tests for
-pointers and, in loops over a container of pointers, a size test; it adds none for arrays and
-divisions. Check the diff before keeping it.
+pointers; it adds none for indexes and divisions. Check the diff before keeping it.

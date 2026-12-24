@@ -4672,7 +4672,6 @@ let int_of_flit s =
 
 let rnorm t v =
   match t with
-  | TyChar -> []
   | TyStruct _ -> []
   | TyBool -> (SAssign (v, (ENot (ENot (EVar v))))) :: []
   | TyF32 -> []
@@ -6992,6 +6991,23 @@ let rec item_calls x =
 let items_calls b =
   existsb item_calls b
 
+(** val rret : item -> item **)
+
+let rec rret it =
+  let rl = let rec rl = function
+           | [] -> []
+           | x :: r -> (rret x) :: (rl r)
+           in rl
+  in
+  (match it with
+   | IIf (c, t, f) -> IIf (c, (rl t), (rl f))
+   | IFor (k, n0, p, b) -> IFor (k, n0, p, (rl b))
+   | IWhile (c, b) -> IWhile (c, (rl b))
+   | IRet a -> (match a with
+                | ANull -> IFail
+                | _ -> it)
+   | _ -> it)
+
 (** val inline_root : file -> fn -> item list option **)
 
 let inline_root f rt =
@@ -7000,7 +7016,7 @@ let inline_root f rt =
             (mul (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ 0)))
               (callables f)) (Stdlib.Int.succ (Stdlib.Int.succ
             (Stdlib.Int.succ 0)))) (fun n0 -> n0) "" [] FRoot
-          (hoist_items rt.fn_body) with
+          (hoist_items (map rret rt.fn_body)) with
   | Some b -> if items_calls b then None else Some b
   | None -> None
 
@@ -12270,19 +12286,11 @@ let rec chk_item ss fs nofail g it rest =
            match var_ty g o with
            | Some e ->
              (match e with
-              | TyInt -> true
-              | TyU32 ->
+              | TyChar ->
                 (match lookup_tag g "%direct" with
                  | Some _ -> true
                  | None -> false)
-              | TyI64 ->
-                (match lookup_tag g "%direct" with
-                 | Some _ -> true
-                 | None -> false)
-              | TyU64 ->
-                (match lookup_tag g "%direct" with
-                 | Some _ -> true
-                 | None -> false)
+              | TyStruct _ -> false
               | TyF32 ->
                 (match lookup_tag g "%direct" with
                  | Some _ -> true
@@ -12291,7 +12299,8 @@ let rec chk_item ss fs nofail g it rest =
                 (match lookup_tag g "%direct" with
                  | Some _ -> true
                  | None -> false)
-              | _ -> false)
+              | TyStr -> false
+              | _ -> true)
            | None -> false) os))
        (rest (app (map (fun d -> (d, (TVar TyInt))) ds) g))
    | IRet a ->
@@ -12622,9 +12631,8 @@ let ref_sig_eqb a b =
 (** val fkind_nofail : fkind -> bool **)
 
 let fkind_nofail = function
-| FRoot -> false
-| FBool -> false
-| _ -> true
+| FClos -> true
+| _ -> false
 
 (** val ret_ok : sdecl list -> fn list -> fn -> env -> bool **)
 
@@ -12665,7 +12673,6 @@ let fn_env ss this h =
    | Some _ -> (^) "." h.fn_name
    | None -> h.fn_name))) :: (app
                                (match h.fn_kind with
-                                | FRoot -> []
                                 | FVal t -> ("$rk", (TVar t)) :: []
                                 | FPtrT t ->
                                   ("$rk", (TPtr (false, false, t))) :: []
@@ -154576,701 +154583,723 @@ let arr_tags ss k rb =
   | None -> []
 
 (** val pi_cpp :
-    sdecl list -> string -> env -> string list -> item -> (env -> string list
-    -> string) -> string **)
+    sdecl list -> string -> string -> env -> string list -> item -> (env ->
+    string list -> string) -> string **)
 
-let rec pi_cpp ss rs g scr it rest =
-  let pl =
-    let rec pl g0 scr0 = function
-    | [] -> ""
-    | x :: r -> pi_cpp ss rs g0 scr0 x (fun g' scr' -> pl g' scr' r)
-    in pl
+let pi_cpp ss rs fa =
+  let fl = fun g ->
+    match lookup_tag g "$lambda" with
+    | Some _ -> "std::abort();"
+    | None -> fa
   in
-  (match it with
-   | IScope o ->
-     (^) "topstack::Scope "
-       ((^) o
-         ((^) ";" ((^) nl (rest ((o, (TOwn (KRegion, TyInt))) :: g) scr))))
-   | IScratch o ->
-     (^) "topstack::Scratch "
-       ((^) o
-         ((^) ";"
-           ((^) nl (rest ((o, (TOwn (KRegion, TyInt))) :: g) (o :: scr)))))
-   | IBuf (t, o) ->
-     (^) "topstack::GrowBuf<"
-       ((^) (cty t)
-         ((^) "> "
-           ((^) o
-             ((^) ";" ((^) nl (rest ((o, (TOwn (KBuffer, t))) :: g) scr))))))
-   | IVar (t, x, e) ->
-     (^) (cty t)
-       ((^) " "
-         ((^) x
-           ((^)
-             (match e with
-              | XVar u -> if (=) u "$uninit" then "" else (^) " = " (pc e)
-              | XNumT (t0, _) ->
-                (match t0 with
-                 | TyStr -> ""
-                 | _ -> (^) " = " (pc e))
-              | _ -> (^) " = " (pc e)) ((^) ";" ((^) nl (rest g scr))))))
-   | ISet (x, e) ->
-     (^) (nm x) ((^) " = " ((^) (pc e) ((^) ";" ((^) nl (rest g scr)))))
-   | IRead x ->
-     (^) "if (!(std::cin >> "
-       ((^) (nm x) ((^) ")) " ((^) rs ((^) nl (rest g scr)))))
-   | IArith (op, x, a, b) ->
-     (^) "if (__builtin_"
-       ((^) (aop_name op)
-         ((^) "_overflow("
-           ((^) (pc a)
-             ((^) ", "
-               ((^) (pc b)
-                 ((^) ", &"
-                   ((^) (nm x) ((^) ")) " ((^) rs ((^) nl (rest g scr)))))))))))
-   | IPtrNull (t, p) ->
-     (^) (cty t) ((^) "* " ((^) p ((^) " = nullptr;" ((^) nl (rest g scr)))))
-   | IPtrMake (t, p, o, es) ->
-     let v = cmake_args ss t es in
-     let alloc =
-       match owner_kind g o with
-       | Some k ->
-         (match k with
-          | KRegion ->
-            if existsb ((=) o) scr
-            then (^) o ((^) ".make<" ((^) (cty t) ((^) ">(" ((^) v ")"))))
-            else (^) "topstack::make<" ((^) (cty t) ((^) ">(" ((^) v ")")))
-          | KBuffer -> (^) (nm o) ((^) ".push(" ((^) v ")")))
-       | None ->
-         if existsb ((=) o) scr
-         then (^) o ((^) ".make<" ((^) (cty t) ((^) ">(" ((^) v ")"))))
-         else (^) "topstack::make<" ((^) (cty t) ((^) ">(" ((^) v ")")))
-     in
-     (^) (cty t)
-       ((^) "* "
-         ((^) p
-           ((^) " = "
-             ((^) alloc
-               ((^) ";"
-                 ((^) nl
-                   ((^) "if (!"
-                     ((^) p ((^) ") " ((^) rs ((^) nl (rest g scr))))))))))))
-   | IPush (o, es) ->
-     (^) "if (!"
-       ((^) (nm o)
-         ((^) ".push("
-           ((^) (cmake_args ss (buf_ety g o) es)
-             ((^) ")) " ((^) rs ((^) nl (rest g scr)))))))
-   | IPtrAddr (t, p, o, i) ->
-     (^) (cty t)
-       ((^) "* "
-         ((^) p
-           ((^) " = &"
-             ((^) (nm o)
-               ((^) "[" ((^) (pc i) ((^) "];" ((^) nl (rest g scr)))))))))
-   | IPtrCopy (t, p, q) ->
-     (^) (cty t)
-       ((^) "* "
-         ((^) p ((^) " = " ((^) (nm q) ((^) ";" ((^) nl (rest g scr)))))))
-   | IPtrSet (_, p, q) ->
-     (^) (nm p) ((^) " = " ((^) (nm q) ((^) ";" ((^) nl (rest g scr)))))
-   | IPtrSetNull (_, p) ->
-     (^) (nm p) ((^) " = nullptr;" ((^) nl (rest g scr)))
-   | IStore (p, e) ->
-     (^) "*"
-       ((^) (nm p) ((^) " = " ((^) (pc e) ((^) ";" ((^) nl (rest g scr))))))
-   | IWrite (o, i, e) ->
-     (^)
-       (match lookup_tag g o with
-        | Some t ->
-          (match t with
-           | TText _ ->
-             (^) (nm o)
-               ((^) ".set(" ((^) (pc i) ((^) ", " ((^) (pc e) ");"))))
-           | _ ->
-             (^) (nm o) ((^) "[" ((^) (pc i) ((^) "] = " ((^) (pc e) ";")))))
-        | None ->
-          (^) (nm o) ((^) "[" ((^) (pc i) ((^) "] = " ((^) (pc e) ";")))))
-       ((^) nl (rest g scr))
-   | ITrunc (o, n0) ->
-     (^) (nm o)
-       ((^) ".truncate(" ((^) (pc n0) ((^) ");" ((^) nl (rest g scr)))))
-   | IClear o -> (^) (nm o) ((^) ".clear();" ((^) nl (rest g scr)))
-   | IIf (c, t, f) ->
-     (^) "if ("
-       ((^) (pc c)
-         ((^) ") {"
-           ((^) nl
-             ((^) (pl g scr t)
-               ((^) "}"
-                 ((^)
-                   (match f with
-                    | [] -> nl
-                    | i :: l ->
-                      (match l with
-                       | [] ->
-                         (match i with
-                          | IIf (_, _, _) ->
-                            (^) " else "
-                              (pi_cpp ss rs g scr i (fun _ _ -> ""))
-                          | _ ->
-                            (^) " else {"
-                              ((^) nl ((^) (pl g scr f) ((^) "}" nl))))
-                       | _ :: _ ->
-                         (^) " else {"
-                           ((^) nl ((^) (pl g scr f) ((^) "}" nl)))))
-                   (rest g scr)))))))
-   | IFor (k, n0, post, body0) ->
-     let hd1 = fun s0 ->
-       (^) "for (int "
-         ((^) k
-           ((^) " = "
-             ((^) s0
-               ((^) "; "
-                 ((^) k
-                   ((^) " < "
-                     ((^) (pc n0)
-                       ((^) "; "
-                         ((^) (if post then (^) k "++" else (^) "++" k)
-                           ((^) ") {" nl))))))))))
-     in
-     (match body0 with
-      | [] ->
-        (^) (hd1 "0") ((^) (pl g scr body0) ((^) "}" ((^) nl (rest g scr))))
-      | i :: body ->
-        (match i with
-         | IIf (c, t, f) ->
-           (match c with
-            | XLt (a, s) ->
-              (match a with
-               | XVar k' ->
-                 (match s with
-                  | XNum s0 ->
-                    (match t with
-                     | [] ->
-                       (^) (hd1 "0")
-                         ((^) (pl g scr body0)
-                           ((^) "}" ((^) nl (rest g scr))))
-                     | i0 :: l ->
-                       (match i0 with
-                        | IContinue ->
-                          (match l with
-                           | [] ->
-                             (^) (hd1 "0")
-                               ((^) (pl g scr body0)
-                                 ((^) "}" ((^) nl (rest g scr))))
-                           | i1 :: l0 ->
-                             (match i1 with
-                              | IContinue ->
-                                (match l0 with
-                                 | [] ->
-                                   (match f with
-                                    | [] ->
-                                      if (&&) ((=) k k') (Z.leb Zbig.one s0)
-                                      then (^) (hd1 (string_of_Z s0))
-                                             ((^) (pl g scr body)
-                                               ((^) "}" ((^) nl (rest g scr))))
-                                      else (^) (hd1 "0")
-                                             ((^) (pl g scr body0)
-                                               ((^) "}" ((^) nl (rest g scr))))
-                                    | _ :: _ ->
-                                      (^) (hd1 "0")
-                                        ((^) (pl g scr body0)
-                                          ((^) "}" ((^) nl (rest g scr)))))
-                                 | _ :: _ ->
-                                   (^) (hd1 "0")
-                                     ((^) (pl g scr body0)
-                                       ((^) "}" ((^) nl (rest g scr)))))
-                              | _ ->
-                                (^) (hd1 "0")
-                                  ((^) (pl g scr body0)
-                                    ((^) "}" ((^) nl (rest g scr))))))
-                        | _ ->
-                          (^) (hd1 "0")
-                            ((^) (pl g scr body0)
-                              ((^) "}" ((^) nl (rest g scr))))))
-                  | XIndex (_, _) ->
-                    (match t with
-                     | [] ->
-                       (^) (hd1 "0")
-                         ((^) (pl g scr body0)
-                           ((^) "}" ((^) nl (rest g scr))))
-                     | i1 :: l ->
-                       (match i1 with
-                        | IContinue ->
-                          (match l with
-                           | [] ->
-                             (^) (hd1 "0")
-                               ((^) (pl g scr body0)
-                                 ((^) "}" ((^) nl (rest g scr))))
-                           | i2 :: l0 ->
-                             (match i2 with
-                              | IContinue ->
-                                (match l0 with
-                                 | [] ->
-                                   (match f with
-                                    | [] ->
-                                      if (=) k k'
-                                      then (^) (hd1 (pc s))
-                                             ((^) (pl g scr body)
-                                               ((^) "}" ((^) nl (rest g scr))))
-                                      else (^) (hd1 "0")
-                                             ((^) (pl g scr body0)
-                                               ((^) "}" ((^) nl (rest g scr))))
-                                    | _ :: _ ->
-                                      (^) (hd1 "0")
-                                        ((^) (pl g scr body0)
-                                          ((^) "}" ((^) nl (rest g scr)))))
-                                 | _ :: _ ->
-                                   (^) (hd1 "0")
-                                     ((^) (pl g scr body0)
-                                       ((^) "}" ((^) nl (rest g scr)))))
-                              | _ ->
-                                (^) (hd1 "0")
-                                  ((^) (pl g scr body0)
-                                    ((^) "}" ((^) nl (rest g scr))))))
-                        | _ ->
-                          (^) (hd1 "0")
-                            ((^) (pl g scr body0)
-                              ((^) "}" ((^) nl (rest g scr))))))
-                  | XIndexF (_, _, _) ->
-                    (match t with
-                     | [] ->
-                       (^) (hd1 "0")
-                         ((^) (pl g scr body0)
-                           ((^) "}" ((^) nl (rest g scr))))
-                     | i1 :: l ->
-                       (match i1 with
-                        | IContinue ->
-                          (match l with
-                           | [] ->
-                             (^) (hd1 "0")
-                               ((^) (pl g scr body0)
-                                 ((^) "}" ((^) nl (rest g scr))))
-                           | i2 :: l0 ->
-                             (match i2 with
-                              | IContinue ->
-                                (match l0 with
-                                 | [] ->
-                                   (match f with
-                                    | [] ->
-                                      if (=) k k'
-                                      then (^) (hd1 (pc s))
-                                             ((^) (pl g scr body)
-                                               ((^) "}" ((^) nl (rest g scr))))
-                                      else (^) (hd1 "0")
-                                             ((^) (pl g scr body0)
-                                               ((^) "}" ((^) nl (rest g scr))))
-                                    | _ :: _ ->
-                                      (^) (hd1 "0")
-                                        ((^) (pl g scr body0)
-                                          ((^) "}" ((^) nl (rest g scr)))))
-                                 | _ :: _ ->
-                                   (^) (hd1 "0")
-                                     ((^) (pl g scr body0)
-                                       ((^) "}" ((^) nl (rest g scr)))))
-                              | _ ->
-                                (^) (hd1 "0")
-                                  ((^) (pl g scr body0)
-                                    ((^) "}" ((^) nl (rest g scr))))))
-                        | _ ->
-                          (^) (hd1 "0")
-                            ((^) (pl g scr body0)
-                              ((^) "}" ((^) nl (rest g scr))))))
-                  | XPAt (_, _, _) ->
-                    (match t with
-                     | [] ->
-                       (^) (hd1 "0")
-                         ((^) (pl g scr body0)
-                           ((^) "}" ((^) nl (rest g scr))))
-                     | i1 :: l ->
-                       (match i1 with
-                        | IContinue ->
-                          (match l with
-                           | [] ->
-                             (^) (hd1 "0")
-                               ((^) (pl g scr body0)
-                                 ((^) "}" ((^) nl (rest g scr))))
-                           | i2 :: l0 ->
-                             (match i2 with
-                              | IContinue ->
-                                (match l0 with
-                                 | [] ->
-                                   (match f with
-                                    | [] ->
-                                      if (=) k k'
-                                      then (^) (hd1 (pc s))
-                                             ((^) (pl g scr body)
-                                               ((^) "}" ((^) nl (rest g scr))))
-                                      else (^) (hd1 "0")
-                                             ((^) (pl g scr body0)
-                                               ((^) "}" ((^) nl (rest g scr))))
-                                    | _ :: _ ->
-                                      (^) (hd1 "0")
-                                        ((^) (pl g scr body0)
-                                          ((^) "}" ((^) nl (rest g scr)))))
-                                 | _ :: _ ->
-                                   (^) (hd1 "0")
-                                     ((^) (pl g scr body0)
-                                       ((^) "}" ((^) nl (rest g scr)))))
-                              | _ ->
-                                (^) (hd1 "0")
-                                  ((^) (pl g scr body0)
-                                    ((^) "}" ((^) nl (rest g scr))))))
-                        | _ ->
-                          (^) (hd1 "0")
-                            ((^) (pl g scr body0)
-                              ((^) "}" ((^) nl (rest g scr))))))
-                  | _ ->
-                    (match t with
-                     | [] ->
-                       (^) (hd1 "0")
-                         ((^) (pl g scr body0)
-                           ((^) "}" ((^) nl (rest g scr))))
-                     | i0 :: l ->
-                       (match i0 with
-                        | IContinue ->
-                          (match l with
-                           | [] ->
-                             (^) (hd1 "0")
-                               ((^) (pl g scr body0)
-                                 ((^) "}" ((^) nl (rest g scr))))
-                           | i1 :: l0 ->
-                             (match i1 with
-                              | IContinue ->
-                                (match l0 with
-                                 | [] ->
-                                   (match f with
-                                    | [] ->
-                                      if (=) k k'
-                                      then (^) (hd1 (pc s))
-                                             ((^) (pl g scr body)
-                                               ((^) "}" ((^) nl (rest g scr))))
-                                      else (^) (hd1 "0")
-                                             ((^) (pl g scr body0)
-                                               ((^) "}" ((^) nl (rest g scr))))
-                                    | _ :: _ ->
-                                      (^) (hd1 "0")
-                                        ((^) (pl g scr body0)
-                                          ((^) "}" ((^) nl (rest g scr)))))
-                                 | _ :: _ ->
-                                   (^) (hd1 "0")
-                                     ((^) (pl g scr body0)
-                                       ((^) "}" ((^) nl (rest g scr)))))
-                              | _ ->
-                                (^) (hd1 "0")
-                                  ((^) (pl g scr body0)
-                                    ((^) "}" ((^) nl (rest g scr))))))
-                        | _ ->
-                          (^) (hd1 "0")
-                            ((^) (pl g scr body0)
-                              ((^) "}" ((^) nl (rest g scr)))))))
-               | _ ->
-                 (^) (hd1 "0")
-                   ((^) (pl g scr body0) ((^) "}" ((^) nl (rest g scr)))))
-            | _ ->
-              (^) (hd1 "0")
-                ((^) (pl g scr body0) ((^) "}" ((^) nl (rest g scr)))))
-         | _ ->
-           (^) (hd1 "0")
-             ((^) (pl g scr body0) ((^) "}" ((^) nl (rest g scr))))))
-   | IWhile (c, body) ->
-     (^) "while ("
-       ((^) (pc c)
-         ((^) ") {"
-           ((^) nl ((^) (pl g scr body) ((^) "}" ((^) nl (rest g scr)))))))
-   | IArrowSet (p, f, e) ->
-     (^) (nm p)
-       ((^) "->"
-         ((^) f ((^) " = " ((^) (pc e) ((^) ";" ((^) nl (rest g scr)))))))
-   | IWriteF (o, i, f, e) ->
-     (^) (nm o)
-       ((^) "["
-         ((^) (pc i)
-           ((^) "]."
-             ((^) f ((^) " = " ((^) (pc e) ((^) ";" ((^) nl (rest g scr)))))))))
-   | IPtrField (t, q, p, f) ->
-     (^) (cty t)
-       ((^) "* "
-         ((^) q
-           ((^) " = &"
-             ((^) (nm p) ((^) "->" ((^) f ((^) ";" ((^) nl (rest g scr)))))))))
-   | IPtrAddrF (t, q, o, i, f) ->
-     (^) (cty t)
-       ((^) "* "
-         ((^) q
-           ((^) " = &"
-             ((^) (nm o)
-               ((^) "["
-                 ((^) (pc i)
-                   ((^) "]." ((^) f ((^) ";" ((^) nl (rest g scr)))))))))))
-   | ILocal (s, x, args) ->
-     (^) (nm s)
-       ((^) " "
-         ((^) x
-           ((^)
-             (match args with
-              | [] -> ""
-              | _ :: _ ->
-                if (||) (agg_ok ss s) (has_dollar s)
-                then (^) "{" ((^) (sep carg args) "}")
-                else (^) "(" ((^) (sep carg args) ")"))
-             ((^) ";" ((^) nl (rest (app (struct_tags ss false s x) g) scr))))))
-   | ICall (_, c, d, args) ->
-     let ct = call_text c args in
-     (^)
-       (match d with
-        | DBool -> (^) "if (!" ((^) ct ((^) ") " rs))
-        | DNone -> (^) ct ";"
-        | DVar (t, x) ->
-          (^) (cty t) ((^) " " ((^) x ((^) " = " ((^) ct ";"))))
-        | DAuto x -> (^) "auto " ((^) x ((^) " = " ((^) ct ";")))
-        | DSet x -> (^) (nm x) ((^) " = " ((^) ct ";"))
-        | DPtr (t, p) ->
-          (^) (cty t) ((^) "* " ((^) p ((^) " = " ((^) ct ";"))))
-        | DPtrSet (_, p) -> (^) (nm p) ((^) " = " ((^) ct ";"))
-        | DObj (st, x) -> (^) st ((^) " " ((^) x ((^) " = " ((^) ct ";"))))
-        | DObjSet (_, x) -> (^) (nm x) ((^) " = " ((^) ct ";")))
-       ((^) nl
-         (rest
-           (match d with
-            | DObj (st, x) -> app (struct_tags ss false st x) g
-            | _ -> g) scr))
-   | IFail -> (^) rs ((^) nl (rest g scr))
-   | IDivCk (m, x, a, b) ->
-     (^) "if ("
-       ((^) (nm b)
-         ((^) " <= 0) "
-           ((^) rs
-             ((^) nl
-               ((^) (nm x)
-                 ((^) " = "
-                   ((^) (pc (XDiv (m, a, (XVar b))))
-                     ((^) ";" ((^) nl (rest g scr))))))))))
-   | ILit (x, s) ->
-     (^) "const char "
-       ((^) x
-         ((^) "[] = "
-           ((^) quote ((^) s ((^) quote ((^) ";" ((^) nl (rest g scr))))))))
-   | IView (x, s) ->
-     (^) "std::string_view "
-       ((^) x
-         ((^) " = "
-           ((^) quote ((^) s ((^) quote ((^) ";" ((^) nl (rest g scr))))))))
-   | IArr (t, x, n0, es) ->
-     (^) (cty t)
-       ((^) " "
-         ((^) x
-           ((^) "["
-             ((^) (string_of_nat n0)
-               ((^) "] = {"
-                 ((^) (sep pc es)
-                   ((^) "};"
-                     ((^) nl (rest ((x, (TOwn (KBuffer, t))) :: g) scr)))))))))
-   | IPtrLoad (t, decl, q, src) ->
-     (^) (if decl then (^) (cty t) ((^) "* " q) else nm q)
-       ((^) " = " ((^) (pc src) ((^) ";" ((^) nl (rest g scr)))))
-   | IBreak -> (^) "break;" ((^) nl (rest g scr))
-   | IContinue -> (^) "continue;" ((^) nl (rest g scr))
-   | IIsland (k, ds, os) ->
-     (^) "__ts_island("
-       ((^) (string_of_nat k)
-         ((^) ");"
-           ((^) nl
+  let rec pi_cpp0 g scr it rest =
+    let pl =
+      let rec pl g0 scr0 = function
+      | [] -> ""
+      | x :: r -> pi_cpp0 g0 scr0 x (fun g' scr' -> pl g' scr' r)
+      in pl
+    in
+    (match it with
+     | IScope o ->
+       (^) "topstack::Scope "
+         ((^) o
+           ((^) ";" ((^) nl (rest ((o, (TOwn (KRegion, TyInt))) :: g) scr))))
+     | IScratch o ->
+       (^) "topstack::Scratch "
+         ((^) o
+           ((^) ";"
+             ((^) nl (rest ((o, (TOwn (KRegion, TyInt))) :: g) (o :: scr)))))
+     | IBuf (t, o) ->
+       (^) "topstack::GrowBuf<"
+         ((^) (cty t)
+           ((^) "> "
+             ((^) o
+               ((^) ";" ((^) nl (rest ((o, (TOwn (KBuffer, t))) :: g) scr))))))
+     | IVar (t, x, e) ->
+       (^) (cty t)
+         ((^) " "
+           ((^) x
              ((^)
-               (concat_map (fun d ->
-                 (^) "int " ((^) d ((^) " = __ts_island_v();" nl))) ds)
-               ((^)
-                 (concat_map (fun o ->
-                   (^) (nm o) ((^) " = __ts_island_v();" nl)) os)
-                 (rest g scr))))))
-   | IRet a ->
-     (^)
-       (match a with
-        | AExp e -> (^) "return " ((^) (pc e) ";")
-        | AName p -> (^) "return " ((^) (nm p) ";")
-        | ANull ->
-          (match lookup_tag g "$lambda" with
-           | Some _ -> "return;"
-           | None -> if (=) rs "return false;" then "return true;" else rs))
-       ((^) nl (rest g scr))
-   | IObjCopy (st, a, b) ->
-     (^) (nm st)
-       ((^) " "
-         ((^) a
-           ((^) " = "
-             ((^) (nm b)
-               ((^) ";"
-                 ((^) nl (rest (app (struct_tags ss false st a) g) scr)))))))
-   | IObjSet (_, a, b) ->
-     (^) (nm a) ((^) " = " ((^) (nm b) ((^) ";" ((^) nl (rest g scr)))))
-   | IPool (t, o) ->
-     (^) "topstack::SlotPool<"
-       ((^) (cty t) ((^) "> " ((^) o ((^) ";" ((^) nl (rest g scr))))))
-   | IPoolMake (t, p, o, es) ->
-     (^) (cty t)
-       ((^) "* "
-         ((^) p
-           ((^) " = "
-             ((^) (nm o)
-               ((^) ".make("
-                 ((^) (cmake_args ss t es)
-                   ((^) ");"
-                     ((^) nl
-                       ((^) "if (!"
-                         ((^) p ((^) ") " ((^) rs ((^) nl (rest g scr))))))))))))))
-   | IFree (o, a) ->
-     (^) (nm o)
-       ((^)
-         (match a with
-          | AExp e -> (^) ".free_index(" ((^) (pc e) ")")
-          | AName p -> (^) ".free(" ((^) (nm p) ")")
-          | ANull -> "") ((^) ";" ((^) nl (rest g scr))))
-   | IRecBuf (o, ks0) ->
-     (^) "topstack::RecordBuf<"
-       ((^) (sep (fun k -> k) ks0)
-         ((^) "> " ((^) o ((^) ";" ((^) nl (rest g scr))))))
-   | IRecPush (o, _, k, es) ->
-     (^) (nm o)
-       ((^) ".push("
-         ((^) k ((^) "{" ((^) (sep pc es) ((^) "});" ((^) nl (rest g scr)))))))
-   | IForEach (_, o, _, hs, dflt) ->
-     let g' = ("$lambda", TLoop) :: g in
-     let ph =
-       let rec ph = function
-       | [] -> ""
-       | p :: r ->
-         let (p0, b) = p in
-         let (k, rb) = p0 in
-         (^) "[&](const "
-           ((^) k
-             ((^) "& "
-               ((^) rb
-                 ((^) ") {"
+               (match e with
+                | XVar u -> if (=) u "$uninit" then "" else (^) " = " (pc e)
+                | XNumT (t0, _) ->
+                  (match t0 with
+                   | TyStr -> ""
+                   | _ -> (^) " = " (pc e))
+                | _ -> (^) " = " (pc e)) ((^) ";" ((^) nl (rest g scr))))))
+     | ISet (x, e) ->
+       (^) (nm x) ((^) " = " ((^) (pc e) ((^) ";" ((^) nl (rest g scr)))))
+     | IRead x ->
+       (^) "if (!(std::cin >> "
+         ((^) (nm x) ((^) ")) " ((^) (fl g) ((^) nl (rest g scr)))))
+     | IArith (op, x, a, b) ->
+       (^) "if (__builtin_"
+         ((^) (aop_name op)
+           ((^) "_overflow("
+             ((^) (pc a)
+               ((^) ", "
+                 ((^) (pc b)
+                   ((^) ", &"
+                     ((^) (nm x)
+                       ((^) ")) " ((^) (fl g) ((^) nl (rest g scr)))))))))))
+     | IPtrNull (t, p) ->
+       (^) (cty t)
+         ((^) "* " ((^) p ((^) " = nullptr;" ((^) nl (rest g scr)))))
+     | IPtrMake (t, p, o, es) ->
+       let v = cmake_args ss t es in
+       let alloc =
+         match owner_kind g o with
+         | Some k ->
+           (match k with
+            | KRegion ->
+              if existsb ((=) o) scr
+              then (^) o ((^) ".make<" ((^) (cty t) ((^) ">(" ((^) v ")"))))
+              else (^) "topstack::make<" ((^) (cty t) ((^) ">(" ((^) v ")")))
+            | KBuffer -> (^) (nm o) ((^) ".push(" ((^) v ")")))
+         | None ->
+           if existsb ((=) o) scr
+           then (^) o ((^) ".make<" ((^) (cty t) ((^) ">(" ((^) v ")"))))
+           else (^) "topstack::make<" ((^) (cty t) ((^) ">(" ((^) v ")")))
+       in
+       (^) (cty t)
+         ((^) "* "
+           ((^) p
+             ((^) " = "
+               ((^) alloc
+                 ((^) ";"
                    ((^) nl
-                     ((^) (pl (app (arr_tags ss k rb) g') scr b)
-                       ((^) "}," ((^) nl (ph r)))))))))
-       in ph
-     in
-     (^) (nm o)
-       ((^) ".for_each(topstack::overload{"
-         ((^) nl
-           ((^) (ph hs)
+                     ((^) "if (!"
+                       ((^) p ((^) ") " ((^) (fl g) ((^) nl (rest g scr))))))))))))
+     | IPush (o, es) ->
+       (^) "if (!"
+         ((^) (nm o)
+           ((^) ".push("
+             ((^) (cmake_args ss (buf_ety g o) es)
+               ((^) ")) " ((^) (fl g) ((^) nl (rest g scr)))))))
+     | IPtrAddr (t, p, o, i) ->
+       (^) (cty t)
+         ((^) "* "
+           ((^) p
+             ((^) " = &"
+               ((^) (nm o)
+                 ((^) "[" ((^) (pc i) ((^) "];" ((^) nl (rest g scr)))))))))
+     | IPtrCopy (t, p, q) ->
+       (^) (cty t)
+         ((^) "* "
+           ((^) p ((^) " = " ((^) (nm q) ((^) ";" ((^) nl (rest g scr)))))))
+     | IPtrSet (_, p, q) ->
+       (^) (nm p) ((^) " = " ((^) (nm q) ((^) ";" ((^) nl (rest g scr)))))
+     | IPtrSetNull (_, p) ->
+       (^) (nm p) ((^) " = nullptr;" ((^) nl (rest g scr)))
+     | IStore (p, e) ->
+       (^) "*"
+         ((^) (nm p) ((^) " = " ((^) (pc e) ((^) ";" ((^) nl (rest g scr))))))
+     | IWrite (o, i, e) ->
+       (^)
+         (match lookup_tag g o with
+          | Some t ->
+            (match t with
+             | TText _ ->
+               (^) (nm o)
+                 ((^) ".set(" ((^) (pc i) ((^) ", " ((^) (pc e) ");"))))
+             | _ ->
+               (^) (nm o) ((^) "[" ((^) (pc i) ((^) "] = " ((^) (pc e) ";")))))
+          | None ->
+            (^) (nm o) ((^) "[" ((^) (pc i) ((^) "] = " ((^) (pc e) ";")))))
+         ((^) nl (rest g scr))
+     | ITrunc (o, n0) ->
+       (^) (nm o)
+         ((^) ".truncate(" ((^) (pc n0) ((^) ");" ((^) nl (rest g scr)))))
+     | IClear o -> (^) (nm o) ((^) ".clear();" ((^) nl (rest g scr)))
+     | IIf (c, t, f) ->
+       (^) "if ("
+         ((^) (pc c)
+           ((^) ") {"
+             ((^) nl
+               ((^) (pl g scr t)
+                 ((^) "}"
+                   ((^)
+                     (match f with
+                      | [] -> nl
+                      | i :: l ->
+                        (match l with
+                         | [] ->
+                           (match i with
+                            | IIf (_, _, _) ->
+                              (^) " else " (pi_cpp0 g scr i (fun _ _ -> ""))
+                            | _ ->
+                              (^) " else {"
+                                ((^) nl ((^) (pl g scr f) ((^) "}" nl))))
+                         | _ :: _ ->
+                           (^) " else {"
+                             ((^) nl ((^) (pl g scr f) ((^) "}" nl)))))
+                     (rest g scr)))))))
+     | IFor (k, n0, post, body0) ->
+       let hd1 = fun s0 ->
+         (^) "for (int "
+           ((^) k
+             ((^) " = "
+               ((^) s0
+                 ((^) "; "
+                   ((^) k
+                     ((^) " < "
+                       ((^) (pc n0)
+                         ((^) "; "
+                           ((^) (if post then (^) k "++" else (^) "++" k)
+                             ((^) ") {" nl))))))))))
+       in
+       (match body0 with
+        | [] ->
+          (^) (hd1 "0") ((^) (pl g scr body0) ((^) "}" ((^) nl (rest g scr))))
+        | i :: body ->
+          (match i with
+           | IIf (c, t, f) ->
+             (match c with
+              | XLt (a, s) ->
+                (match a with
+                 | XVar k' ->
+                   (match s with
+                    | XNum s0 ->
+                      (match t with
+                       | [] ->
+                         (^) (hd1 "0")
+                           ((^) (pl g scr body0)
+                             ((^) "}" ((^) nl (rest g scr))))
+                       | i0 :: l ->
+                         (match i0 with
+                          | IContinue ->
+                            (match l with
+                             | [] ->
+                               (^) (hd1 "0")
+                                 ((^) (pl g scr body0)
+                                   ((^) "}" ((^) nl (rest g scr))))
+                             | i1 :: l0 ->
+                               (match i1 with
+                                | IContinue ->
+                                  (match l0 with
+                                   | [] ->
+                                     (match f with
+                                      | [] ->
+                                        if (&&) ((=) k k') (Z.leb Zbig.one s0)
+                                        then (^) (hd1 (string_of_Z s0))
+                                               ((^) (pl g scr body)
+                                                 ((^) "}"
+                                                   ((^) nl (rest g scr))))
+                                        else (^) (hd1 "0")
+                                               ((^) (pl g scr body0)
+                                                 ((^) "}"
+                                                   ((^) nl (rest g scr))))
+                                      | _ :: _ ->
+                                        (^) (hd1 "0")
+                                          ((^) (pl g scr body0)
+                                            ((^) "}" ((^) nl (rest g scr)))))
+                                   | _ :: _ ->
+                                     (^) (hd1 "0")
+                                       ((^) (pl g scr body0)
+                                         ((^) "}" ((^) nl (rest g scr)))))
+                                | _ ->
+                                  (^) (hd1 "0")
+                                    ((^) (pl g scr body0)
+                                      ((^) "}" ((^) nl (rest g scr))))))
+                          | _ ->
+                            (^) (hd1 "0")
+                              ((^) (pl g scr body0)
+                                ((^) "}" ((^) nl (rest g scr))))))
+                    | XIndex (_, _) ->
+                      (match t with
+                       | [] ->
+                         (^) (hd1 "0")
+                           ((^) (pl g scr body0)
+                             ((^) "}" ((^) nl (rest g scr))))
+                       | i1 :: l ->
+                         (match i1 with
+                          | IContinue ->
+                            (match l with
+                             | [] ->
+                               (^) (hd1 "0")
+                                 ((^) (pl g scr body0)
+                                   ((^) "}" ((^) nl (rest g scr))))
+                             | i2 :: l0 ->
+                               (match i2 with
+                                | IContinue ->
+                                  (match l0 with
+                                   | [] ->
+                                     (match f with
+                                      | [] ->
+                                        if (=) k k'
+                                        then (^) (hd1 (pc s))
+                                               ((^) (pl g scr body)
+                                                 ((^) "}"
+                                                   ((^) nl (rest g scr))))
+                                        else (^) (hd1 "0")
+                                               ((^) (pl g scr body0)
+                                                 ((^) "}"
+                                                   ((^) nl (rest g scr))))
+                                      | _ :: _ ->
+                                        (^) (hd1 "0")
+                                          ((^) (pl g scr body0)
+                                            ((^) "}" ((^) nl (rest g scr)))))
+                                   | _ :: _ ->
+                                     (^) (hd1 "0")
+                                       ((^) (pl g scr body0)
+                                         ((^) "}" ((^) nl (rest g scr)))))
+                                | _ ->
+                                  (^) (hd1 "0")
+                                    ((^) (pl g scr body0)
+                                      ((^) "}" ((^) nl (rest g scr))))))
+                          | _ ->
+                            (^) (hd1 "0")
+                              ((^) (pl g scr body0)
+                                ((^) "}" ((^) nl (rest g scr))))))
+                    | XIndexF (_, _, _) ->
+                      (match t with
+                       | [] ->
+                         (^) (hd1 "0")
+                           ((^) (pl g scr body0)
+                             ((^) "}" ((^) nl (rest g scr))))
+                       | i1 :: l ->
+                         (match i1 with
+                          | IContinue ->
+                            (match l with
+                             | [] ->
+                               (^) (hd1 "0")
+                                 ((^) (pl g scr body0)
+                                   ((^) "}" ((^) nl (rest g scr))))
+                             | i2 :: l0 ->
+                               (match i2 with
+                                | IContinue ->
+                                  (match l0 with
+                                   | [] ->
+                                     (match f with
+                                      | [] ->
+                                        if (=) k k'
+                                        then (^) (hd1 (pc s))
+                                               ((^) (pl g scr body)
+                                                 ((^) "}"
+                                                   ((^) nl (rest g scr))))
+                                        else (^) (hd1 "0")
+                                               ((^) (pl g scr body0)
+                                                 ((^) "}"
+                                                   ((^) nl (rest g scr))))
+                                      | _ :: _ ->
+                                        (^) (hd1 "0")
+                                          ((^) (pl g scr body0)
+                                            ((^) "}" ((^) nl (rest g scr)))))
+                                   | _ :: _ ->
+                                     (^) (hd1 "0")
+                                       ((^) (pl g scr body0)
+                                         ((^) "}" ((^) nl (rest g scr)))))
+                                | _ ->
+                                  (^) (hd1 "0")
+                                    ((^) (pl g scr body0)
+                                      ((^) "}" ((^) nl (rest g scr))))))
+                          | _ ->
+                            (^) (hd1 "0")
+                              ((^) (pl g scr body0)
+                                ((^) "}" ((^) nl (rest g scr))))))
+                    | XPAt (_, _, _) ->
+                      (match t with
+                       | [] ->
+                         (^) (hd1 "0")
+                           ((^) (pl g scr body0)
+                             ((^) "}" ((^) nl (rest g scr))))
+                       | i1 :: l ->
+                         (match i1 with
+                          | IContinue ->
+                            (match l with
+                             | [] ->
+                               (^) (hd1 "0")
+                                 ((^) (pl g scr body0)
+                                   ((^) "}" ((^) nl (rest g scr))))
+                             | i2 :: l0 ->
+                               (match i2 with
+                                | IContinue ->
+                                  (match l0 with
+                                   | [] ->
+                                     (match f with
+                                      | [] ->
+                                        if (=) k k'
+                                        then (^) (hd1 (pc s))
+                                               ((^) (pl g scr body)
+                                                 ((^) "}"
+                                                   ((^) nl (rest g scr))))
+                                        else (^) (hd1 "0")
+                                               ((^) (pl g scr body0)
+                                                 ((^) "}"
+                                                   ((^) nl (rest g scr))))
+                                      | _ :: _ ->
+                                        (^) (hd1 "0")
+                                          ((^) (pl g scr body0)
+                                            ((^) "}" ((^) nl (rest g scr)))))
+                                   | _ :: _ ->
+                                     (^) (hd1 "0")
+                                       ((^) (pl g scr body0)
+                                         ((^) "}" ((^) nl (rest g scr)))))
+                                | _ ->
+                                  (^) (hd1 "0")
+                                    ((^) (pl g scr body0)
+                                      ((^) "}" ((^) nl (rest g scr))))))
+                          | _ ->
+                            (^) (hd1 "0")
+                              ((^) (pl g scr body0)
+                                ((^) "}" ((^) nl (rest g scr))))))
+                    | _ ->
+                      (match t with
+                       | [] ->
+                         (^) (hd1 "0")
+                           ((^) (pl g scr body0)
+                             ((^) "}" ((^) nl (rest g scr))))
+                       | i0 :: l ->
+                         (match i0 with
+                          | IContinue ->
+                            (match l with
+                             | [] ->
+                               (^) (hd1 "0")
+                                 ((^) (pl g scr body0)
+                                   ((^) "}" ((^) nl (rest g scr))))
+                             | i1 :: l0 ->
+                               (match i1 with
+                                | IContinue ->
+                                  (match l0 with
+                                   | [] ->
+                                     (match f with
+                                      | [] ->
+                                        if (=) k k'
+                                        then (^) (hd1 (pc s))
+                                               ((^) (pl g scr body)
+                                                 ((^) "}"
+                                                   ((^) nl (rest g scr))))
+                                        else (^) (hd1 "0")
+                                               ((^) (pl g scr body0)
+                                                 ((^) "}"
+                                                   ((^) nl (rest g scr))))
+                                      | _ :: _ ->
+                                        (^) (hd1 "0")
+                                          ((^) (pl g scr body0)
+                                            ((^) "}" ((^) nl (rest g scr)))))
+                                   | _ :: _ ->
+                                     (^) (hd1 "0")
+                                       ((^) (pl g scr body0)
+                                         ((^) "}" ((^) nl (rest g scr)))))
+                                | _ ->
+                                  (^) (hd1 "0")
+                                    ((^) (pl g scr body0)
+                                      ((^) "}" ((^) nl (rest g scr))))))
+                          | _ ->
+                            (^) (hd1 "0")
+                              ((^) (pl g scr body0)
+                                ((^) "}" ((^) nl (rest g scr)))))))
+                 | _ ->
+                   (^) (hd1 "0")
+                     ((^) (pl g scr body0) ((^) "}" ((^) nl (rest g scr)))))
+              | _ ->
+                (^) (hd1 "0")
+                  ((^) (pl g scr body0) ((^) "}" ((^) nl (rest g scr)))))
+           | _ ->
+             (^) (hd1 "0")
+               ((^) (pl g scr body0) ((^) "}" ((^) nl (rest g scr))))))
+     | IWhile (c, body) ->
+       (^) "while ("
+         ((^) (pc c)
+           ((^) ") {"
+             ((^) nl ((^) (pl g scr body) ((^) "}" ((^) nl (rest g scr)))))))
+     | IArrowSet (p, f, e) ->
+       (^) (nm p)
+         ((^) "->"
+           ((^) f ((^) " = " ((^) (pc e) ((^) ";" ((^) nl (rest g scr)))))))
+     | IWriteF (o, i, f, e) ->
+       (^) (nm o)
+         ((^) "["
+           ((^) (pc i)
+             ((^) "]."
+               ((^) f
+                 ((^) " = " ((^) (pc e) ((^) ";" ((^) nl (rest g scr)))))))))
+     | IPtrField (t, q, p, f) ->
+       (^) (cty t)
+         ((^) "* "
+           ((^) q
+             ((^) " = &"
+               ((^) (nm p) ((^) "->" ((^) f ((^) ";" ((^) nl (rest g scr)))))))))
+     | IPtrAddrF (t, q, o, i, f) ->
+       (^) (cty t)
+         ((^) "* "
+           ((^) q
+             ((^) " = &"
+               ((^) (nm o)
+                 ((^) "["
+                   ((^) (pc i)
+                     ((^) "]." ((^) f ((^) ";" ((^) nl (rest g scr)))))))))))
+     | ILocal (s, x, args) ->
+       (^) (nm s)
+         ((^) " "
+           ((^) x
              ((^)
-               (match dflt with
-                | Some b ->
-                  (^) "[&](const auto&) {"
-                    ((^) nl ((^) (pl g' scr b) ((^) "}," nl)))
-                | None -> "") ((^) "});" ((^) nl (rest g scr)))))))
-   | IHRet -> (^) "return;" ((^) nl (rest g scr))
-   | IRange (t, cref, x, o, b) ->
-     (^) "for ("
-       ((^)
-         (if cref then (^) "const " ((^) (cty t) "& ") else (^) (cty t) " ")
+               (match args with
+                | [] -> ""
+                | _ :: _ ->
+                  if (||) (agg_ok ss s) (has_dollar s)
+                  then (^) "{" ((^) (sep carg args) "}")
+                  else (^) "(" ((^) (sep carg args) ")"))
+               ((^) ";"
+                 ((^) nl (rest (app (struct_tags ss false s x) g) scr))))))
+     | ICall (_, c, d, args) ->
+       let ct = call_text c args in
+       (^)
+         (match d with
+          | DBool -> (^) "if (!" ((^) ct ((^) ") " (fl g)))
+          | DNone -> (^) ct ";"
+          | DVar (t, x) ->
+            (^) (cty t) ((^) " " ((^) x ((^) " = " ((^) ct ";"))))
+          | DAuto x -> (^) "auto " ((^) x ((^) " = " ((^) ct ";")))
+          | DSet x -> (^) (nm x) ((^) " = " ((^) ct ";"))
+          | DPtr (t, p) ->
+            (^) (cty t) ((^) "* " ((^) p ((^) " = " ((^) ct ";"))))
+          | DPtrSet (_, p) -> (^) (nm p) ((^) " = " ((^) ct ";"))
+          | DObj (st, x) -> (^) st ((^) " " ((^) x ((^) " = " ((^) ct ";"))))
+          | DObjSet (_, x) -> (^) (nm x) ((^) " = " ((^) ct ";")))
+         ((^) nl
+           (rest
+             (match d with
+              | DObj (st, x) -> app (struct_tags ss false st x) g
+              | _ -> g) scr))
+     | IFail -> (^) (fl g) ((^) nl (rest g scr))
+     | IDivCk (m, x, a, b) ->
+       (^) "if ("
+         ((^) (nm b)
+           ((^) " <= 0) "
+             ((^) (fl g)
+               ((^) nl
+                 ((^) (nm x)
+                   ((^) " = "
+                     ((^) (pc (XDiv (m, a, (XVar b))))
+                       ((^) ";" ((^) nl (rest g scr))))))))))
+     | ILit (x, s) ->
+       (^) "const char "
          ((^) x
-           ((^) " : "
-             ((^) (nm o)
-               ((^) ") {"
-                 ((^) nl ((^) (pl g scr b) ((^) "}" ((^) nl (rest g scr))))))))))
-   | IMove (t, d, s) ->
-     (^) "topstack::GrowBuf<"
-       ((^) (cty t)
-         ((^) "> "
-           ((^) d
-             ((^) " = std::move("
-               ((^) (nm s)
-                 ((^) ");"
-                   ((^) nl (rest ((d, (TOwn (KBuffer, t))) :: g) scr))))))))
-   | IAlias (c, t, x, y) ->
-     (^)
-       (match t with
-        | TyStruct s ->
-          ((* If this appears, you're using String internals. Please don't *)
+           ((^) "[] = "
+             ((^) quote ((^) s ((^) quote ((^) ";" ((^) nl (rest g scr))))))))
+     | IView (x, s) ->
+       (^) "std::string_view "
+         ((^) x
+           ((^) " = "
+             ((^) quote ((^) s ((^) quote ((^) ";" ((^) nl (rest g scr))))))))
+     | IArr (t, x, n0, es) ->
+       (^) (cty t)
+         ((^) " "
+           ((^) x
+             ((^) "["
+               ((^) (string_of_nat n0)
+                 ((^) "] = {"
+                   ((^) (sep pc es)
+                     ((^) "};"
+                       ((^) nl (rest ((x, (TOwn (KBuffer, t))) :: g) scr)))))))))
+     | IPtrLoad (t, decl, q, src) ->
+       (^) (if decl then (^) (cty t) ((^) "* " q) else nm q)
+         ((^) " = " ((^) (pc src) ((^) ";" ((^) nl (rest g scr)))))
+     | IBreak -> (^) "break;" ((^) nl (rest g scr))
+     | IContinue -> (^) "continue;" ((^) nl (rest g scr))
+     | IIsland (k, ds, os) ->
+       (^) "__ts_island("
+         ((^) (string_of_nat k)
+           ((^) ");"
+             ((^) nl
+               ((^)
+                 (concat_map (fun d ->
+                   (^) "int " ((^) d ((^) " = __ts_island_v();" nl))) ds)
+                 ((^)
+                   (concat_map (fun o ->
+                     (^) (nm o) ((^) " = __ts_island_v();" nl)) os)
+                   (rest g scr))))))
+     | IRet a ->
+       (^)
+         (match a with
+          | AExp e -> (^) "return " ((^) (pc e) ";")
+          | AName p -> (^) "return " ((^) (nm p) ";")
+          | ANull ->
+            (match lookup_tag g "$lambda" with
+             | Some _ -> "return;"
+             | None -> if (=) rs "return false;" then "return true;" else rs))
+         ((^) nl (rest g scr))
+     | IObjCopy (st, a, b) ->
+       (^) (nm st)
+         ((^) " "
+           ((^) a
+             ((^) " = "
+               ((^) (nm b)
+                 ((^) ";"
+                   ((^) nl (rest (app (struct_tags ss false st a) g) scr)))))))
+     | IObjSet (_, a, b) ->
+       (^) (nm a) ((^) " = " ((^) (nm b) ((^) ";" ((^) nl (rest g scr)))))
+     | IPool (t, o) ->
+       (^) "topstack::SlotPool<"
+         ((^) (cty t) ((^) "> " ((^) o ((^) ";" ((^) nl (rest g scr))))))
+     | IPoolMake (t, p, o, es) ->
+       (^) (cty t)
+         ((^) "* "
+           ((^) p
+             ((^) " = "
+               ((^) (nm o)
+                 ((^) ".make("
+                   ((^) (cmake_args ss t es)
+                     ((^) ");"
+                       ((^) nl
+                         ((^) "if (!"
+                           ((^) p
+                             ((^) ") " ((^) (fl g) ((^) nl (rest g scr))))))))))))))
+     | IFree (o, a) ->
+       (^) (nm o)
+         ((^)
+           (match a with
+            | AExp e -> (^) ".free_index(" ((^) (pc e) ")")
+            | AName p -> (^) ".free(" ((^) (nm p) ")")
+            | ANull -> "") ((^) ";" ((^) nl (rest g scr))))
+     | IRecBuf (o, ks0) ->
+       (^) "topstack::RecordBuf<"
+         ((^) (sep (fun k -> k) ks0)
+           ((^) "> " ((^) o ((^) ";" ((^) nl (rest g scr))))))
+     | IRecPush (o, _, k, es) ->
+       (^) (nm o)
+         ((^) ".push("
+           ((^) k
+             ((^) "{" ((^) (sep pc es) ((^) "});" ((^) nl (rest g scr)))))))
+     | IForEach (_, o, _, hs, dflt) ->
+       let g' = ("$lambda", TLoop) :: g in
+       let ph =
+         let rec ph = function
+         | [] -> ""
+         | p :: r ->
+           let (p0, b) = p in
+           let (k, rb) = p0 in
+           (^) "[&](const "
+             ((^) k
+               ((^) "& "
+                 ((^) rb
+                   ((^) ") {"
+                     ((^) nl
+                       ((^) (pl (app (arr_tags ss k rb) g') scr b)
+                         ((^) "}," ((^) nl (ph r)))))))))
+         in ph
+       in
+       (^) (nm o)
+         ((^) ".for_each(topstack::overload{"
+           ((^) nl
+             ((^) (ph hs)
+               ((^)
+                 (match dflt with
+                  | Some b ->
+                    (^) "[&](const auto&) {"
+                      ((^) nl ((^) (pl g' scr b) ((^) "}," nl)))
+                  | None -> "") ((^) "});" ((^) nl (rest g scr)))))))
+     | IHRet -> (^) "return;" ((^) nl (rest g scr))
+     | IRange (t, cref, x, o, b) ->
+       (^) "for ("
+         ((^)
+           (if cref then (^) "const " ((^) (cty t) "& ") else (^) (cty t) " ")
+           ((^) x
+             ((^) " : "
+               ((^) (nm o)
+                 ((^) ") {"
+                   ((^) nl ((^) (pl g scr b) ((^) "}" ((^) nl (rest g scr))))))))))
+     | IMove (t, d, s) ->
+       (^) "topstack::GrowBuf<"
+         ((^) (cty t)
+           ((^) "> "
+             ((^) d
+               ((^) " = std::move("
+                 ((^) (nm s)
+                   ((^) ");"
+                     ((^) nl (rest ((d, (TOwn (KBuffer, t))) :: g) scr))))))))
+     | IAlias (c, t, x, y) ->
+       (^)
+         (match t with
+          | TyStruct s ->
+            ((* If this appears, you're using String internals. Please don't *)
  (fun f0 f1 s ->
     let l = String.length s in
     if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
 
-             (fun _ ->
-             (^) (if c then "const " else "")
-               ((^) (cty t)
-                 ((^) "& " ((^) x ((^) " = " ((^) (nm y) ((^) ";" nl)))))))
-             (fun a s0 ->
-             (* If this appears, you're using Ascii internals. Please don't *)
+               (fun _ ->
+               (^) (if c then "const " else "")
+                 ((^) (cty t)
+                   ((^) "& " ((^) x ((^) " = " ((^) (nm y) ((^) ";" nl)))))))
+               (fun a s0 ->
+               (* If this appears, you're using Ascii internals. Please don't *)
  (fun f c ->
   let n = Char.code c in
   let h i = (n land (1 lsl i)) <> 0 in
   f (h 0) (h 1) (h 2) (h 3) (h 4) (h 5) (h 6) (h 7))
-               (fun b b0 b1 b2 b3 b4 b5 b6 ->
-               if b
-               then if b0
-                    then (^) (if c then "const " else "")
-                           ((^) (cty t)
-                             ((^) "& "
-                               ((^) x ((^) " = " ((^) (nm y) ((^) ";" nl))))))
-                    else if b1
-                         then (^) (if c then "const " else "")
-                                ((^) (cty t)
-                                  ((^) "& "
-                                    ((^) x
-                                      ((^) " = " ((^) (nm y) ((^) ";" nl))))))
-                         else if b2
-                              then (^) (if c then "const " else "")
-                                     ((^) (cty t)
-                                       ((^) "& "
-                                         ((^) x
-                                           ((^) " = "
-                                             ((^) (nm y) ((^) ";" nl))))))
-                              else if b3
-                                   then (^) (if c then "const " else "")
-                                          ((^) (cty t)
-                                            ((^) "& "
-                                              ((^) x
-                                                ((^) " = "
-                                                  ((^) (nm y) ((^) ";" nl))))))
-                                   else if b4
-                                        then if b5
-                                             then if b6
-                                                  then (^)
-                                                         (if c
-                                                          then "const "
-                                                          else "")
-                                                         ((^) (cty t)
-                                                           ((^) "& "
-                                                             ((^) x
-                                                               ((^) " = "
-                                                                 ((^) 
-                                                                   (nm y)
-                                                                   ((^) ";"
+                 (fun b b0 b1 b2 b3 b4 b5 b6 ->
+                 if b
+                 then if b0
+                      then (^) (if c then "const " else "")
+                             ((^) (cty t)
+                               ((^) "& "
+                                 ((^) x ((^) " = " ((^) (nm y) ((^) ";" nl))))))
+                      else if b1
+                           then (^) (if c then "const " else "")
+                                  ((^) (cty t)
+                                    ((^) "& "
+                                      ((^) x
+                                        ((^) " = " ((^) (nm y) ((^) ";" nl))))))
+                           else if b2
+                                then (^) (if c then "const " else "")
+                                       ((^) (cty t)
+                                         ((^) "& "
+                                           ((^) x
+                                             ((^) " = "
+                                               ((^) (nm y) ((^) ";" nl))))))
+                                else if b3
+                                     then (^) (if c then "const " else "")
+                                            ((^) (cty t)
+                                              ((^) "& "
+                                                ((^) x
+                                                  ((^) " = "
+                                                    ((^) (nm y) ((^) ";" nl))))))
+                                     else if b4
+                                          then if b5
+                                               then if b6
+                                                    then (^)
+                                                           (if c
+                                                            then "const "
+                                                            else "")
+                                                           ((^) (cty t)
+                                                             ((^) "& "
+                                                               ((^) x
+                                                                 ((^) " = "
+                                                                   ((^)
+                                                                    (nm y)
+                                                                    ((^) ";"
                                                                     nl))))))
-                                                  else ((* If this appears, you're using String internals. Please don't *)
+                                                    else ((* If this appears, you're using String internals. Please don't *)
  (fun f0 f1 s ->
     let l = String.length s in
     if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
 
-                                                          (fun _ ->
-                                                          (^)
-                                                            (if c
-                                                             then "const "
-                                                             else "")
-                                                            ((^) (cty t)
-                                                              ((^) "& "
-                                                                ((^) x
-                                                                  ((^) " = "
+                                                            (fun _ ->
+                                                            (^)
+                                                              (if c
+                                                               then "const "
+                                                               else "")
+                                                              ((^) (cty t)
+                                                                ((^) "& "
+                                                                  ((^) x
+                                                                    ((^)
+                                                                    " = "
                                                                     ((^)
                                                                     (nm y)
                                                                     ((^) ";"
                                                                     nl)))))))
-                                                          (fun a0 s1 ->
-                                                          (* If this appears, you're using Ascii internals. Please don't *)
+                                                            (fun a0 s1 ->
+                                                            (* If this appears, you're using Ascii internals. Please don't *)
  (fun f c ->
   let n = Char.code c in
   let h i = (n land (1 lsl i)) <> 0 in
   f (h 0) (h 1) (h 2) (h 3) (h 4) (h 5) (h 6) (h 7))
-                                                            (fun b7 b8 b9 b10 b11 b12 b13 b14 ->
-                                                            if b7
-                                                            then if b8
-                                                                 then 
-                                                                   (^)
+                                                              (fun b7 b8 b9 b10 b11 b12 b13 b14 ->
+                                                              if b7
+                                                              then if b8
+                                                                   then 
+                                                                    (^)
                                                                     (if c
                                                                     then 
                                                                     "const "
@@ -155285,9 +155314,9 @@ let rec pi_cpp ss rs g scr it rest =
                                                                     (nm y)
                                                                     ((^) ";"
                                                                     nl))))))
-                                                                 else 
-                                                                   if b9
-                                                                   then 
+                                                                   else 
+                                                                    if b9
+                                                                    then 
                                                                     if b10
                                                                     then 
                                                                     (^)
@@ -155758,7 +155787,7 @@ let rec pi_cpp ss rs g scr it rest =
                                                                     (nm y)
                                                                     ((^) ";"
                                                                     nl))))))
-                                                                   else 
+                                                                    else 
                                                                     (^)
                                                                     (if c
                                                                     then 
@@ -155774,12 +155803,12 @@ let rec pi_cpp ss rs g scr it rest =
                                                                     (nm y)
                                                                     ((^) ";"
                                                                     nl))))))
-                                                            else (^)
-                                                                   (if c
+                                                              else (^)
+                                                                    (if c
                                                                     then 
                                                                     "const "
                                                                     else "")
-                                                                   ((^)
+                                                                    ((^)
                                                                     (cty t)
                                                                     ((^) "& "
                                                                     ((^) x
@@ -155789,398 +155818,407 @@ let rec pi_cpp ss rs g scr it rest =
                                                                     (nm y)
                                                                     ((^) ";"
                                                                     nl)))))))
-                                                            a0)
-                                                          s0)
-                                             else (^)
-                                                    (if c
-                                                     then "const "
-                                                     else "")
-                                                    ((^) (cty t)
-                                                      ((^) "& "
-                                                        ((^) x
-                                                          ((^) " = "
-                                                            ((^) (nm y)
-                                                              ((^) ";" nl))))))
-                                        else (^) (if c then "const " else "")
-                                               ((^) (cty t)
-                                                 ((^) "& "
-                                                   ((^) x
-                                                     ((^) " = "
-                                                       ((^) (nm y)
-                                                         ((^) ";" nl))))))
-               else (^) (if c then "const " else "")
-                      ((^) (cty t)
-                        ((^) "& "
-                          ((^) x ((^) " = " ((^) (nm y) ((^) ";" nl)))))))
-               a)
-             s)
-        | _ ->
-          (^) (if c then "const " else "")
-            ((^) (cty t)
-              ((^) "& " ((^) x ((^) " = " ((^) (nm y) ((^) ";" nl)))))))
-       (rest
-         (match t with
-          | TyStruct st -> app (struct_tags ss false st x) g
-          | _ -> g) scr)
-   | ILam (f, dflt, caps, ps, rk, b) ->
-     let capt =
-       sepj
-         (app
-           ((fun fO fS n -> if n=0 then fO () else fS (n-1))
-              (fun _ -> [])
-              (fun n0 ->
-              (fun fO fS n -> if n=0 then fO () else fS (n-1))
-                (fun _ -> "&" :: [])
-                (fun n1 ->
+                                                              a0)
+                                                            s0)
+                                               else (^)
+                                                      (if c
+                                                       then "const "
+                                                       else "")
+                                                      ((^) (cty t)
+                                                        ((^) "& "
+                                                          ((^) x
+                                                            ((^) " = "
+                                                              ((^) (nm y)
+                                                                ((^) ";" nl))))))
+                                          else (^)
+                                                 (if c then "const " else "")
+                                                 ((^) (cty t)
+                                                   ((^) "& "
+                                                     ((^) x
+                                                       ((^) " = "
+                                                         ((^) (nm y)
+                                                           ((^) ";" nl))))))
+                 else (^) (if c then "const " else "")
+                        ((^) (cty t)
+                          ((^) "& "
+                            ((^) x ((^) " = " ((^) (nm y) ((^) ";" nl)))))))
+                 a)
+               s)
+          | _ ->
+            (^) (if c then "const " else "")
+              ((^) (cty t)
+                ((^) "& " ((^) x ((^) " = " ((^) (nm y) ((^) ";" nl)))))))
+         (rest
+           (match t with
+            | TyStruct st -> app (struct_tags ss false st x) g
+            | _ -> g) scr)
+     | ILam (f, dflt, caps, ps, rk, b) ->
+       let capt =
+         sepj
+           (app
+             ((fun fO fS n -> if n=0 then fO () else fS (n-1))
+                (fun _ -> [])
+                (fun n0 ->
                 (fun fO fS n -> if n=0 then fO () else fS (n-1))
-                  (fun _ -> "=" :: [])
-                  (fun _ -> [])
-                  n1)
-                n0)
-              (Nat.modulo dflt (Stdlib.Int.succ (Stdlib.Int.succ
-                (Stdlib.Int.succ 0)))))
-           (flat_map (fun cb0 ->
-             if snd cb0
-             then (match fst cb0 with
-                   | PVal (_, v) -> v :: []
-                   | PRef (_, v) -> ((^) "&" v) :: []
-                   | PBuf (_, v) -> ((^) "&" v) :: []
-                   | PStruct (_, v) -> ((^) "&" v) :: []
-                   | PView v -> v :: []
-                   | _ -> [])
-             else []) caps))
-     in
-     let g' = ("$lambda", TLoop) :: (app (rev (param_tags ss ps)) g) in
-     (^) (if (=) f "-" then "return " else (^) "auto " ((^) f " = "))
-       ((^) "["
-         ((^) capt
-           ((^) "]("
-             ((^) (sep cparam ps)
-               ((^) ")"
-                 ((^) (if lam_mut dflt then " mutable" else "")
-                   ((^)
-                     (match rk with
-                      | FVal t ->
-                        if lam_deduced dflt then "" else (^) " -> " (cty t)
-                      | _ -> "")
-                     ((^) " {"
-                       ((^) nl
-                         ((^) (pl g' scr b) ((^) "};" ((^) nl (rest g scr)))))))))))))
-   | IClos (x, g0, args) ->
-     (^) "auto "
-       ((^) x
-         ((^) " = "
-           ((^) g0
-             ((^) "(" ((^) (sep pc args) ((^) ");" ((^) nl (rest g scr))))))))
-   | IFnPtr (c, f, rk, pts, _, i) ->
-     (^) (cret rk)
-       ((^) " (*"
-         ((^) (if c then "const " else "")
-           ((^) f
-             ((^) ")("
-               ((^) (sep cty pts)
-                 ((^) ") = "
-                   ((^) (fp_text i) ((^) ";" ((^) nl (rest g scr))))))))))
-   | IFnSet (f, i) ->
-     (^) (nm f) ((^) " = " ((^) (fp_text i) ((^) ";" ((^) nl (rest g scr)))))
-   | IRecEdit (_, o, _, hs) ->
-     let g' = ("$lambda", TLoop) :: g in
-     let ph =
-       let rec ph = function
-       | [] -> ""
-       | p :: r ->
-         let (p0, b) = p in
-         let (k, rb) = p0 in
-         (^) "[&]("
-           ((^) k
-             ((^) "& "
-               ((^) rb
-                 ((^) ") {"
-                   ((^) nl
-                     ((^) (pl (app (arr_tags ss k rb) g') scr b)
-                       ((^) "}," ((^) nl (ph r)))))))))
-       in ph
-     in
-     (^) (nm o)
-       ((^) ".edit(topstack::overload{"
-         ((^) nl ((^) (ph hs) ((^) "});" ((^) nl (rest g scr))))))
-   | IRecMark (o, m, _) ->
-     (^) "auto "
-       ((^) m ((^) " = " ((^) (nm o) ((^) ".mark();" ((^) nl (rest g scr))))))
-   | IRecTrunc (o, m, _) ->
-     (^) (nm o)
-       ((^) ".truncate(" ((^) (nm m) ((^) ");" ((^) nl (rest g scr)))))
-   | IRecClear (o, _) -> (^) (nm o) ((^) ".clear();" ((^) nl (rest g scr)))
-   | IPoolT (t, o) ->
-     (^) "topstack::SlotPool<topstack::Tracked<"
-       ((^) (cty t) ((^) ">> " ((^) o ((^) ";" ((^) nl (rest g scr))))))
-   | IPoolIdx (t, x, o, es) ->
-     (^) "std::size_t "
-       ((^) x
-         ((^) " = "
-           ((^) (nm o)
-             ((^) ".make_index("
-               ((^) (cmake_args ss t es)
-                 ((^) ");"
-                   ((^) nl
-                     ((^) "if ("
-                       ((^) x
-                         ((^) " == static_cast<std::size_t>(-1)) "
-                           ((^) rs ((^) nl (rest g scr)))))))))))))
-   | ISafe (t, x, o, i) ->
-     (^) "topstack::SafePtr<"
-       ((^) (cty t)
-         ((^) "> "
-           ((^) x
-             ((^) "("
-               ((^) (nm o)
-                 ((^) "[" ((^) (pc i) ((^) "]);" ((^) nl (rest g scr))))))))))
-   | ISafeStore (x, e) ->
-     (^) "*"
-       ((^) (nm x) ((^) " = " ((^) (pc e) ((^) ";" ((^) nl (rest g scr))))))
-   | IPWrite (tr, o, i, e) ->
-     (^) (if tr then "*" else "")
-       ((^) (nm o)
+                  (fun _ -> "&" :: [])
+                  (fun n1 ->
+                  (fun fO fS n -> if n=0 then fO () else fS (n-1))
+                    (fun _ -> "=" :: [])
+                    (fun _ -> [])
+                    n1)
+                  n0)
+                (Nat.modulo dflt (Stdlib.Int.succ (Stdlib.Int.succ
+                  (Stdlib.Int.succ 0)))))
+             (flat_map (fun cb0 ->
+               if snd cb0
+               then (match fst cb0 with
+                     | PVal (_, v) -> v :: []
+                     | PRef (_, v) -> ((^) "&" v) :: []
+                     | PBuf (_, v) -> ((^) "&" v) :: []
+                     | PStruct (_, v) -> ((^) "&" v) :: []
+                     | PView v -> v :: []
+                     | _ -> [])
+               else []) caps))
+       in
+       let g' = ("$lambda", TLoop) :: (app (rev (param_tags ss ps)) g) in
+       (^) (if (=) f "-" then "return " else (^) "auto " ((^) f " = "))
          ((^) "["
-           ((^) (pc i)
-             ((^) "] = " ((^) (pc e) ((^) ";" ((^) nl (rest g scr))))))))
-   | IPtrLocal (t, p, x) ->
-     (^) (cty t)
-       ((^) "* "
-         ((^) p ((^) " = &" ((^) (nm x) ((^) ";" ((^) nl (rest g scr)))))))
-   | IPtrRe (p, x) ->
-     (^) p ((^) " = &" ((^) (nm x) ((^) ";" ((^) nl (rest g scr)))))
-   | IRecReadAt (_, o, ofs, _, hs, dflt) ->
-     let g' = ("$lambda", TLoop) :: g in
-     let ph =
-       let rec ph = function
-       | [] -> ""
-       | p :: r ->
-         let (p0, b) = p in
-         let (k, rb) = p0 in
-         (^) "[&](const "
-           ((^) k
-             ((^) "& "
-               ((^) rb
-                 ((^) ") {"
-                   ((^) nl
-                     ((^) (pl (app (arr_tags ss k rb) g') scr b)
-                       ((^) "}," ((^) nl (ph r)))))))))
-       in ph
-     in
-     (^) (nm o)
-       ((^) ".read_at("
-         ((^) (nm ofs)
-           ((^) ", topstack::overload{"
-             ((^) nl
-               ((^) (ph hs)
-                 ((^)
-                   (match dflt with
-                    | Some b ->
-                      (^) "[&](const auto&) {"
-                        ((^) nl ((^) (pl g' scr b) ((^) "}," nl)))
-                    | None -> "") ((^) "});" ((^) nl (rest g scr)))))))))
-   | IHeapNew (t, p, _, es) ->
-     let args =
-       match t with
-       | TyStruct s ->
-         (match find_struct ss s with
-          | Some _ -> cmake_args ss t es
-          | None -> (match es with
-                     | [] -> ""
-                     | e :: _ -> pc e))
-       | _ -> cmake_args ss t es
-     in
-     (^) (cty t)
-       ((^) "* "
-         ((^) p
-           ((^) " = topstack::heap_new<"
-             ((^) (cty t)
-               ((^) ">(" ((^) args ((^) ");" ((^) nl (rest g scr)))))))))
-   | IHeapDel p ->
-     (^) "topstack::heap_delete("
-       ((^) (nm p) ((^) ");" ((^) nl (rest g scr))))
-   | IEscNew (t, p, _, es) ->
-     let args =
-       match t with
-       | TyStruct s ->
-         (match find_struct ss s with
-          | Some _ -> cmake_args ss t es
-          | None -> (match es with
-                     | [] -> ""
-                     | e :: _ -> pc e))
-       | _ -> cmake_args ss t es
-     in
-     (^) "topstack::Escape<"
-       ((^) (cty t)
-         ((^) "> "
-           ((^) p ((^) "(" ((^) args ((^) ");" ((^) nl (rest g scr))))))))
-   | IMap (k, v, o) ->
-     (^) "topstack::HashMap<"
-       ((^) (cty k)
-         ((^) ", "
-           ((^) (cty v) ((^) "> " ((^) o ((^) ";" ((^) nl (rest g scr))))))))
-   | IMapPut (_, o, k, v) ->
-     (^) "if (!"
-       ((^) (nm o)
-         ((^) ".put("
-           ((^) (pc k)
-             ((^) ", "
-               ((^) (pc v) ((^) ")) " ((^) rs ((^) nl (rest g scr)))))))))
-   | IMapGet (_, t, x, o, k, d) ->
-     (^) (cty t)
-       ((^) " "
+           ((^) capt
+             ((^) "]("
+               ((^) (sep cparam ps)
+                 ((^) ")"
+                   ((^) (if lam_mut dflt then " mutable" else "")
+                     ((^)
+                       (match rk with
+                        | FVal t ->
+                          if lam_deduced dflt then "" else (^) " -> " (cty t)
+                        | _ -> "")
+                       ((^) " {"
+                         ((^) nl
+                           ((^) (pl g' scr b)
+                             ((^) "};" ((^) nl (rest g scr)))))))))))))
+     | IClos (x, g0, args) ->
+       (^) "auto "
+         ((^) x
+           ((^) " = "
+             ((^) g0
+               ((^) "(" ((^) (sep pc args) ((^) ");" ((^) nl (rest g scr))))))))
+     | IFnPtr (c, f, rk, pts, _, i) ->
+       (^) (cret rk)
+         ((^) " (*"
+           ((^) (if c then "const " else "")
+             ((^) f
+               ((^) ")("
+                 ((^) (sep cty pts)
+                   ((^) ") = "
+                     ((^) (fp_text i) ((^) ";" ((^) nl (rest g scr))))))))))
+     | IFnSet (f, i) ->
+       (^) (nm f)
+         ((^) " = " ((^) (fp_text i) ((^) ";" ((^) nl (rest g scr)))))
+     | IRecEdit (_, o, _, hs) ->
+       let g' = ("$lambda", TLoop) :: g in
+       let ph =
+         let rec ph = function
+         | [] -> ""
+         | p :: r ->
+           let (p0, b) = p in
+           let (k, rb) = p0 in
+           (^) "[&]("
+             ((^) k
+               ((^) "& "
+                 ((^) rb
+                   ((^) ") {"
+                     ((^) nl
+                       ((^) (pl (app (arr_tags ss k rb) g') scr b)
+                         ((^) "}," ((^) nl (ph r)))))))))
+         in ph
+       in
+       (^) (nm o)
+         ((^) ".edit(topstack::overload{"
+           ((^) nl ((^) (ph hs) ((^) "});" ((^) nl (rest g scr))))))
+     | IRecMark (o, m, _) ->
+       (^) "auto "
+         ((^) m
+           ((^) " = " ((^) (nm o) ((^) ".mark();" ((^) nl (rest g scr))))))
+     | IRecTrunc (o, m, _) ->
+       (^) (nm o)
+         ((^) ".truncate(" ((^) (nm m) ((^) ");" ((^) nl (rest g scr)))))
+     | IRecClear (o, _) -> (^) (nm o) ((^) ".clear();" ((^) nl (rest g scr)))
+     | IPoolT (t, o) ->
+       (^) "topstack::SlotPool<topstack::Tracked<"
+         ((^) (cty t) ((^) ">> " ((^) o ((^) ";" ((^) nl (rest g scr))))))
+     | IPoolIdx (t, x, o, es) ->
+       (^) "std::size_t "
          ((^) x
            ((^) " = "
              ((^) (nm o)
-               ((^) ".get_or("
-                 ((^) (pc k)
-                   ((^) ", " ((^) (pc d) ((^) ");" ((^) nl (rest g scr)))))))))))
-   | IMapHas (_, x, o, k) ->
-     (^) "bool "
-       ((^) x
-         ((^) " = "
-           ((^) (nm o)
-             ((^) ".contains(" ((^) (pc k) ((^) ");" ((^) nl (rest g scr))))))))
-   | IMapDel (_, o, k) ->
-     (^) (nm o) ((^) ".remove(" ((^) (pc k) ((^) ");" ((^) nl (rest g scr)))))
-   | ISlots (t, o) ->
-     (^) "topstack::SlotArray<"
-       ((^) (cty t)
-         ((^) "> "
-           ((^) o
-             ((^) ";" ((^) nl (rest ((o, (TOwn (KBuffer, t))) :: g) scr))))))
-   | ISlotOp (_, op, o, es) ->
-     let val0 = fun l ->
-       match l with
-       | [] -> ""
-       | e :: _ ->
-         (match buf_ety g o with
-          | TyStruct s ->
-            (match find_struct ss s with
-             | Some _ -> (^) ", " (cinit_text ss (TyStruct s) l)
-             | None -> (^) ", " (pc e))
-          | _ -> (^) ", " (pc e))
-     in
-     (^)
-       (match op with
-        | SoResize ->
-          (match es with
-           | [] -> "#error SlotArray"
-           | n0 :: l ->
-             (match l with
-              | [] ->
-                (^) "if (!"
-                  ((^) (nm o) ((^) ".resize(" ((^) (pc n0) ((^) ")) " rs))))
-              | _ :: _ -> "#error SlotArray"))
-        | SoTrunc ->
-          (match es with
-           | [] -> "#error SlotArray"
-           | n0 :: l ->
-             (match l with
-              | [] -> (^) (nm o) ((^) ".truncate(" ((^) (pc n0) ");"))
-              | _ :: _ -> "#error SlotArray"))
-        | SoClear ->
-          (match es with
-           | [] -> (^) (nm o) ".clear();"
-           | _ :: _ -> "#error SlotArray")
-        | SoEmplace ->
-          (match es with
-           | [] -> "#error SlotArray"
-           | i :: vs ->
-             (^) (nm o) ((^) ".emplace(" ((^) (pc i) ((^) (val0 vs) ");"))))
-        | SoErase ->
-          (match es with
-           | [] -> "#error SlotArray"
-           | i :: l ->
-             (match l with
-              | [] -> (^) (nm o) ((^) ".erase(" ((^) (pc i) ");"))
-              | _ :: _ -> "#error SlotArray"))
-        | SoMark ->
-          (match es with
-           | [] -> "#error SlotArray"
-           | i :: l ->
-             (match l with
-              | [] -> "#error SlotArray"
-              | m :: l0 ->
-                (match l0 with
-                 | [] ->
-                   (^) (nm o)
-                     ((^) ".set_mark("
-                       ((^) (pc i) ((^) ", " ((^) (pc m) ");"))))
-                 | _ :: _ -> "#error SlotArray")))
-        | SoSet ->
-          (match es with
-           | [] -> "#error SlotArray"
-           | i :: l ->
-             (match l with
-              | [] -> "#error SlotArray"
-              | v :: l0 ->
-                (match l0 with
-                 | [] ->
-                   (^) (nm o)
-                     ((^) ".get(" ((^) (pc i) ((^) ") = " ((^) (pc v) ";"))))
-                 | _ :: _ -> "#error SlotArray")))
-        | SoSetF f ->
-          (match es with
-           | [] -> "#error SlotArray"
-           | i :: l ->
-             (match l with
-              | [] -> "#error SlotArray"
-              | v :: l0 ->
-                (match l0 with
-                 | [] ->
-                   (^) (nm o)
-                     ((^) ".get("
-                       ((^) (pc i)
-                         ((^) ")." ((^) f ((^) " = " ((^) (pc v) ";"))))))
-                 | _ :: _ -> "#error SlotArray")))) ((^) nl (rest g scr))
-   | IStr (op, x, es) ->
-     (^)
-       ((* If this appears, you're using String internals. Please don't *)
+               ((^) ".make_index("
+                 ((^) (cmake_args ss t es)
+                   ((^) ");"
+                     ((^) nl
+                       ((^) "if ("
+                         ((^) x
+                           ((^) " == static_cast<std::size_t>(-1)) "
+                             ((^) (fl g) ((^) nl (rest g scr)))))))))))))
+     | ISafe (t, x, o, i) ->
+       (^) "topstack::SafePtr<"
+         ((^) (cty t)
+           ((^) "> "
+             ((^) x
+               ((^) "("
+                 ((^) (nm o)
+                   ((^) "[" ((^) (pc i) ((^) "]);" ((^) nl (rest g scr))))))))))
+     | ISafeStore (x, e) ->
+       (^) "*"
+         ((^) (nm x) ((^) " = " ((^) (pc e) ((^) ";" ((^) nl (rest g scr))))))
+     | IPWrite (tr, o, i, e) ->
+       (^) (if tr then "*" else "")
+         ((^) (nm o)
+           ((^) "["
+             ((^) (pc i)
+               ((^) "] = " ((^) (pc e) ((^) ";" ((^) nl (rest g scr))))))))
+     | IPtrLocal (t, p, x) ->
+       (^) (cty t)
+         ((^) "* "
+           ((^) p ((^) " = &" ((^) (nm x) ((^) ";" ((^) nl (rest g scr)))))))
+     | IPtrRe (p, x) ->
+       (^) p ((^) " = &" ((^) (nm x) ((^) ";" ((^) nl (rest g scr)))))
+     | IRecReadAt (_, o, ofs, _, hs, dflt) ->
+       let g' = ("$lambda", TLoop) :: g in
+       let ph =
+         let rec ph = function
+         | [] -> ""
+         | p :: r ->
+           let (p0, b) = p in
+           let (k, rb) = p0 in
+           (^) "[&](const "
+             ((^) k
+               ((^) "& "
+                 ((^) rb
+                   ((^) ") {"
+                     ((^) nl
+                       ((^) (pl (app (arr_tags ss k rb) g') scr b)
+                         ((^) "}," ((^) nl (ph r)))))))))
+         in ph
+       in
+       (^) (nm o)
+         ((^) ".read_at("
+           ((^) (nm ofs)
+             ((^) ", topstack::overload{"
+               ((^) nl
+                 ((^) (ph hs)
+                   ((^)
+                     (match dflt with
+                      | Some b ->
+                        (^) "[&](const auto&) {"
+                          ((^) nl ((^) (pl g' scr b) ((^) "}," nl)))
+                      | None -> "") ((^) "});" ((^) nl (rest g scr)))))))))
+     | IHeapNew (t, p, _, es) ->
+       let args =
+         match t with
+         | TyStruct s ->
+           (match find_struct ss s with
+            | Some _ -> cmake_args ss t es
+            | None -> (match es with
+                       | [] -> ""
+                       | e :: _ -> pc e))
+         | _ -> cmake_args ss t es
+       in
+       (^) (cty t)
+         ((^) "* "
+           ((^) p
+             ((^) " = topstack::heap_new<"
+               ((^) (cty t)
+                 ((^) ">(" ((^) args ((^) ");" ((^) nl (rest g scr)))))))))
+     | IHeapDel p ->
+       (^) "topstack::heap_delete("
+         ((^) (nm p) ((^) ");" ((^) nl (rest g scr))))
+     | IEscNew (t, p, _, es) ->
+       let args =
+         match t with
+         | TyStruct s ->
+           (match find_struct ss s with
+            | Some _ -> cmake_args ss t es
+            | None -> (match es with
+                       | [] -> ""
+                       | e :: _ -> pc e))
+         | _ -> cmake_args ss t es
+       in
+       (^) "topstack::Escape<"
+         ((^) (cty t)
+           ((^) "> "
+             ((^) p ((^) "(" ((^) args ((^) ");" ((^) nl (rest g scr))))))))
+     | IMap (k, v, o) ->
+       (^) "topstack::HashMap<"
+         ((^) (cty k)
+           ((^) ", "
+             ((^) (cty v) ((^) "> " ((^) o ((^) ";" ((^) nl (rest g scr))))))))
+     | IMapPut (_, o, k, v) ->
+       (^) "if (!"
+         ((^) (nm o)
+           ((^) ".put("
+             ((^) (pc k)
+               ((^) ", "
+                 ((^) (pc v) ((^) ")) " ((^) (fl g) ((^) nl (rest g scr)))))))))
+     | IMapGet (_, t, x, o, k, d) ->
+       (^) (cty t)
+         ((^) " "
+           ((^) x
+             ((^) " = "
+               ((^) (nm o)
+                 ((^) ".get_or("
+                   ((^) (pc k)
+                     ((^) ", " ((^) (pc d) ((^) ");" ((^) nl (rest g scr)))))))))))
+     | IMapHas (_, x, o, k) ->
+       (^) "bool "
+         ((^) x
+           ((^) " = "
+             ((^) (nm o)
+               ((^) ".contains("
+                 ((^) (pc k) ((^) ");" ((^) nl (rest g scr))))))))
+     | IMapDel (_, o, k) ->
+       (^) (nm o)
+         ((^) ".remove(" ((^) (pc k) ((^) ");" ((^) nl (rest g scr)))))
+     | ISlots (t, o) ->
+       (^) "topstack::SlotArray<"
+         ((^) (cty t)
+           ((^) "> "
+             ((^) o
+               ((^) ";" ((^) nl (rest ((o, (TOwn (KBuffer, t))) :: g) scr))))))
+     | ISlotOp (_, op, o, es) ->
+       let val0 = fun l ->
+         match l with
+         | [] -> ""
+         | e :: _ ->
+           (match buf_ety g o with
+            | TyStruct s ->
+              (match find_struct ss s with
+               | Some _ -> (^) ", " (cinit_text ss (TyStruct s) l)
+               | None -> (^) ", " (pc e))
+            | _ -> (^) ", " (pc e))
+       in
+       (^)
+         (match op with
+          | SoResize ->
+            (match es with
+             | [] -> "#error SlotArray"
+             | n0 :: l ->
+               (match l with
+                | [] ->
+                  (^) "if (!"
+                    ((^) (nm o)
+                      ((^) ".resize(" ((^) (pc n0) ((^) ")) " (fl g)))))
+                | _ :: _ -> "#error SlotArray"))
+          | SoTrunc ->
+            (match es with
+             | [] -> "#error SlotArray"
+             | n0 :: l ->
+               (match l with
+                | [] -> (^) (nm o) ((^) ".truncate(" ((^) (pc n0) ");"))
+                | _ :: _ -> "#error SlotArray"))
+          | SoClear ->
+            (match es with
+             | [] -> (^) (nm o) ".clear();"
+             | _ :: _ -> "#error SlotArray")
+          | SoEmplace ->
+            (match es with
+             | [] -> "#error SlotArray"
+             | i :: vs ->
+               (^) (nm o) ((^) ".emplace(" ((^) (pc i) ((^) (val0 vs) ");"))))
+          | SoErase ->
+            (match es with
+             | [] -> "#error SlotArray"
+             | i :: l ->
+               (match l with
+                | [] -> (^) (nm o) ((^) ".erase(" ((^) (pc i) ");"))
+                | _ :: _ -> "#error SlotArray"))
+          | SoMark ->
+            (match es with
+             | [] -> "#error SlotArray"
+             | i :: l ->
+               (match l with
+                | [] -> "#error SlotArray"
+                | m :: l0 ->
+                  (match l0 with
+                   | [] ->
+                     (^) (nm o)
+                       ((^) ".set_mark("
+                         ((^) (pc i) ((^) ", " ((^) (pc m) ");"))))
+                   | _ :: _ -> "#error SlotArray")))
+          | SoSet ->
+            (match es with
+             | [] -> "#error SlotArray"
+             | i :: l ->
+               (match l with
+                | [] -> "#error SlotArray"
+                | v :: l0 ->
+                  (match l0 with
+                   | [] ->
+                     (^) (nm o)
+                       ((^) ".get("
+                         ((^) (pc i) ((^) ") = " ((^) (pc v) ";"))))
+                   | _ :: _ -> "#error SlotArray")))
+          | SoSetF f ->
+            (match es with
+             | [] -> "#error SlotArray"
+             | i :: l ->
+               (match l with
+                | [] -> "#error SlotArray"
+                | v :: l0 ->
+                  (match l0 with
+                   | [] ->
+                     (^) (nm o)
+                       ((^) ".get("
+                         ((^) (pc i)
+                           ((^) ")." ((^) f ((^) " = " ((^) (pc v) ";"))))))
+                   | _ :: _ -> "#error SlotArray")))) ((^) nl (rest g scr))
+     | IStr (op, x, es) ->
+       (^)
+         ((* If this appears, you're using String internals. Please don't *)
  (fun f0 f1 s ->
     let l = String.length s in
     if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
 
-          (fun _ -> "#error Str")
-          (fun a s ->
-          (* If this appears, you're using Ascii internals. Please don't *)
+            (fun _ -> "#error Str")
+            (fun a s ->
+            (* If this appears, you're using Ascii internals. Please don't *)
  (fun f c ->
   let n = Char.code c in
   let h i = (n land (1 lsl i)) <> 0 in
   f (h 0) (h 1) (h 2) (h 3) (h 4) (h 5) (h 6) (h 7))
-            (fun b b0 b1 b2 b3 b4 b5 b6 ->
-            if b
-            then if b0
-                 then if b1
-                      then if b2
-                           then "#error Str"
-                           else if b3
-                                then if b4
-                                     then if b5
-                                          then if b6
-                                               then "#error Str"
-                                               else ((* If this appears, you're using String internals. Please don't *)
+              (fun b b0 b1 b2 b3 b4 b5 b6 ->
+              if b
+              then if b0
+                   then if b1
+                        then if b2
+                             then "#error Str"
+                             else if b3
+                                  then if b4
+                                       then if b5
+                                            then if b6
+                                                 then "#error Str"
+                                                 else ((* If this appears, you're using String internals. Please don't *)
  (fun f0 f1 s ->
     let l = String.length s in
     if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
 
-                                                       (fun _ ->
-                                                       "#error Str")
-                                                       (fun a0 s0 ->
-                                                       (* If this appears, you're using Ascii internals. Please don't *)
+                                                         (fun _ ->
+                                                         "#error Str")
+                                                         (fun a0 s0 ->
+                                                         (* If this appears, you're using Ascii internals. Please don't *)
  (fun f c ->
   let n = Char.code c in
   let h i = (n land (1 lsl i)) <> 0 in
   f (h 0) (h 1) (h 2) (h 3) (h 4) (h 5) (h 6) (h 7))
-                                                         (fun b7 b8 b9 b10 b11 b12 b13 b14 ->
-                                                         if b7
-                                                         then "#error Str"
-                                                         else if b8
-                                                              then if b9
-                                                                   then 
+                                                           (fun b7 b8 b9 b10 b11 b12 b13 b14 ->
+                                                           if b7
+                                                           then "#error Str"
+                                                           else if b8
+                                                                then 
+                                                                  if b9
+                                                                  then 
                                                                     "#error Str"
-                                                                   else 
+                                                                  else 
                                                                     if b10
                                                                     then 
                                                                     "#error Str"
@@ -156361,39 +156399,42 @@ let rec pi_cpp ss rs g scr it rest =
                                                                     "#error Str"
                                                                     else 
                                                                     "#error Str"
-                                                              else "#error Str")
-                                                         a0)
-                                                       s)
-                                          else "#error Str"
-                                     else "#error Str"
-                                else "#error Str"
-                      else if b2
-                           then if b3
-                                then "#error Str"
-                                else if b4
-                                     then if b5
-                                          then "#error Str"
-                                          else if b6
-                                               then "#error Str"
-                                               else ((* If this appears, you're using String internals. Please don't *)
+                                                                else 
+                                                                  "#error Str")
+                                                           a0)
+                                                         s)
+                                            else "#error Str"
+                                       else "#error Str"
+                                  else "#error Str"
+                        else if b2
+                             then if b3
+                                  then "#error Str"
+                                  else if b4
+                                       then if b5
+                                            then "#error Str"
+                                            else if b6
+                                                 then "#error Str"
+                                                 else ((* If this appears, you're using String internals. Please don't *)
  (fun f0 f1 s ->
     let l = String.length s in
     if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
 
-                                                       (fun _ ->
-                                                       "#error Str")
-                                                       (fun a0 s0 ->
-                                                       (* If this appears, you're using Ascii internals. Please don't *)
+                                                         (fun _ ->
+                                                         "#error Str")
+                                                         (fun a0 s0 ->
+                                                         (* If this appears, you're using Ascii internals. Please don't *)
  (fun f c ->
   let n = Char.code c in
   let h i = (n land (1 lsl i)) <> 0 in
   f (h 0) (h 1) (h 2) (h 3) (h 4) (h 5) (h 6) (h 7))
-                                                         (fun b7 b8 b9 b10 b11 b12 b13 b14 ->
-                                                         if b7
-                                                         then if b8
-                                                              then "#error Str"
-                                                              else if b9
-                                                                   then 
+                                                           (fun b7 b8 b9 b10 b11 b12 b13 b14 ->
+                                                           if b7
+                                                           then if b8
+                                                                then 
+                                                                  "#error Str"
+                                                                else 
+                                                                  if b9
+                                                                  then 
                                                                     if b10
                                                                     then 
                                                                     if b11
@@ -156438,38 +156479,40 @@ let rec pi_cpp ss rs g scr it rest =
                                                                     "#error Str"
                                                                     else 
                                                                     "#error Str"
-                                                                   else 
+                                                                  else 
                                                                     "#error Str"
-                                                         else "#error Str")
-                                                         a0)
-                                                       s)
-                                     else "#error Str"
-                           else if b3
-                                then "#error Str"
-                                else if b4
-                                     then if b5
-                                          then if b6
-                                               then "#error Str"
-                                               else ((* If this appears, you're using String internals. Please don't *)
+                                                           else "#error Str")
+                                                           a0)
+                                                         s)
+                                       else "#error Str"
+                             else if b3
+                                  then "#error Str"
+                                  else if b4
+                                       then if b5
+                                            then if b6
+                                                 then "#error Str"
+                                                 else ((* If this appears, you're using String internals. Please don't *)
  (fun f0 f1 s ->
     let l = String.length s in
     if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
 
-                                                       (fun _ ->
-                                                       "#error Str")
-                                                       (fun a0 s0 ->
-                                                       (* If this appears, you're using Ascii internals. Please don't *)
+                                                         (fun _ ->
+                                                         "#error Str")
+                                                         (fun a0 s0 ->
+                                                         (* If this appears, you're using Ascii internals. Please don't *)
  (fun f c ->
   let n = Char.code c in
   let h i = (n land (1 lsl i)) <> 0 in
   f (h 0) (h 1) (h 2) (h 3) (h 4) (h 5) (h 6) (h 7))
-                                                         (fun b7 b8 b9 b10 b11 b12 b13 b14 ->
-                                                         if b7
-                                                         then "#error Str"
-                                                         else if b8
-                                                              then "#error Str"
-                                                              else if b9
-                                                                   then 
+                                                           (fun b7 b8 b9 b10 b11 b12 b13 b14 ->
+                                                           if b7
+                                                           then "#error Str"
+                                                           else if b8
+                                                                then 
+                                                                  "#error Str"
+                                                                else 
+                                                                  if b9
+                                                                  then 
                                                                     if b10
                                                                     then 
                                                                     if b11
@@ -156652,44 +156695,46 @@ let rec pi_cpp ss rs g scr it rest =
                                                                     "#error Str"
                                                                     else 
                                                                     "#error Str"
-                                                                   else 
+                                                                  else 
                                                                     "#error Str")
-                                                         a0)
-                                                       s)
-                                          else "#error Str"
-                                     else "#error Str"
-                 else if b1
-                      then "#error Str"
-                      else if b2
-                           then "#error Str"
-                           else if b3
-                                then "#error Str"
-                                else if b4
-                                     then if b5
-                                          then if b6
-                                               then "#error Str"
-                                               else ((* If this appears, you're using String internals. Please don't *)
+                                                           a0)
+                                                         s)
+                                            else "#error Str"
+                                       else "#error Str"
+                   else if b1
+                        then "#error Str"
+                        else if b2
+                             then "#error Str"
+                             else if b3
+                                  then "#error Str"
+                                  else if b4
+                                       then if b5
+                                            then if b6
+                                                 then "#error Str"
+                                                 else ((* If this appears, you're using String internals. Please don't *)
  (fun f0 f1 s ->
     let l = String.length s in
     if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
 
-                                                       (fun _ ->
-                                                       "#error Str")
-                                                       (fun a0 s0 ->
-                                                       (* If this appears, you're using Ascii internals. Please don't *)
+                                                         (fun _ ->
+                                                         "#error Str")
+                                                         (fun a0 s0 ->
+                                                         (* If this appears, you're using Ascii internals. Please don't *)
  (fun f c ->
   let n = Char.code c in
   let h i = (n land (1 lsl i)) <> 0 in
   f (h 0) (h 1) (h 2) (h 3) (h 4) (h 5) (h 6) (h 7))
-                                                         (fun b7 b8 b9 b10 b11 b12 b13 b14 ->
-                                                         if b7
-                                                         then "#error Str"
-                                                         else if b8
-                                                              then "#error Str"
-                                                              else if b9
-                                                                   then 
+                                                           (fun b7 b8 b9 b10 b11 b12 b13 b14 ->
+                                                           if b7
+                                                           then "#error Str"
+                                                           else if b8
+                                                                then 
+                                                                  "#error Str"
+                                                                else 
+                                                                  if b9
+                                                                  then 
                                                                     "#error Str"
-                                                                   else 
+                                                                  else 
                                                                     if b10
                                                                     then 
                                                                     "#error Str"
@@ -157119,41 +157164,42 @@ let rec pi_cpp ss rs g scr it rest =
                                                                     "#error Str"
                                                                     else 
                                                                     "#error Str")
-                                                         a0)
-                                                       s)
-                                          else "#error Str"
-                                     else "#error Str"
-            else if b0
-                 then if b1
-                      then if b2
-                           then "#error Str"
-                           else if b3
-                                then "#error Str"
-                                else if b4
-                                     then if b5
-                                          then if b6
-                                               then "#error Str"
-                                               else ((* If this appears, you're using String internals. Please don't *)
+                                                           a0)
+                                                         s)
+                                            else "#error Str"
+                                       else "#error Str"
+              else if b0
+                   then if b1
+                        then if b2
+                             then "#error Str"
+                             else if b3
+                                  then "#error Str"
+                                  else if b4
+                                       then if b5
+                                            then if b6
+                                                 then "#error Str"
+                                                 else ((* If this appears, you're using String internals. Please don't *)
  (fun f0 f1 s ->
     let l = String.length s in
     if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
 
-                                                       (fun _ ->
-                                                       "#error Str")
-                                                       (fun a0 s0 ->
-                                                       (* If this appears, you're using Ascii internals. Please don't *)
+                                                         (fun _ ->
+                                                         "#error Str")
+                                                         (fun a0 s0 ->
+                                                         (* If this appears, you're using Ascii internals. Please don't *)
  (fun f c ->
   let n = Char.code c in
   let h i = (n land (1 lsl i)) <> 0 in
   f (h 0) (h 1) (h 2) (h 3) (h 4) (h 5) (h 6) (h 7))
-                                                         (fun b7 b8 b9 b10 b11 b12 b13 b14 ->
-                                                         if b7
-                                                         then "#error Str"
-                                                         else if b8
-                                                              then if b9
-                                                                   then 
+                                                           (fun b7 b8 b9 b10 b11 b12 b13 b14 ->
+                                                           if b7
+                                                           then "#error Str"
+                                                           else if b8
+                                                                then 
+                                                                  if b9
+                                                                  then 
                                                                     "#error Str"
-                                                                   else 
+                                                                  else 
                                                                     if b10
                                                                     then 
                                                                     "#error Str"
@@ -157288,37 +157334,40 @@ let rec pi_cpp ss rs g scr it rest =
                                                                     "#error Str"
                                                                     else 
                                                                     "#error Str"
-                                                              else "#error Str")
-                                                         a0)
-                                                       s)
-                                          else "#error Str"
-                                     else "#error Str"
-                      else if b2
-                           then "#error Str"
-                           else if b3
-                                then if b4
-                                     then if b5
-                                          then if b6
-                                               then "#error Str"
-                                               else ((* If this appears, you're using String internals. Please don't *)
+                                                                else 
+                                                                  "#error Str")
+                                                           a0)
+                                                         s)
+                                            else "#error Str"
+                                       else "#error Str"
+                        else if b2
+                             then "#error Str"
+                             else if b3
+                                  then if b4
+                                       then if b5
+                                            then if b6
+                                                 then "#error Str"
+                                                 else ((* If this appears, you're using String internals. Please don't *)
  (fun f0 f1 s ->
     let l = String.length s in
     if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
 
-                                                       (fun _ ->
-                                                       "#error Str")
-                                                       (fun a0 s0 ->
-                                                       (* If this appears, you're using Ascii internals. Please don't *)
+                                                         (fun _ ->
+                                                         "#error Str")
+                                                         (fun a0 s0 ->
+                                                         (* If this appears, you're using Ascii internals. Please don't *)
  (fun f c ->
   let n = Char.code c in
   let h i = (n land (1 lsl i)) <> 0 in
   f (h 0) (h 1) (h 2) (h 3) (h 4) (h 5) (h 6) (h 7))
-                                                         (fun b7 b8 b9 b10 b11 b12 b13 b14 ->
-                                                         if b7
-                                                         then if b8
-                                                              then "#error Str"
-                                                              else if b9
-                                                                   then 
+                                                           (fun b7 b8 b9 b10 b11 b12 b13 b14 ->
+                                                           if b7
+                                                           then if b8
+                                                                then 
+                                                                  "#error Str"
+                                                                else 
+                                                                  if b9
+                                                                  then 
                                                                     if b10
                                                                     then 
                                                                     "#error Str"
@@ -157604,43 +157653,44 @@ let rec pi_cpp ss rs g scr it rest =
                                                                     "#error Str"
                                                                     else 
                                                                     "#error Str"
-                                                                   else 
+                                                                  else 
                                                                     "#error Str"
-                                                         else "#error Str")
-                                                         a0)
-                                                       s)
-                                          else "#error Str"
-                                     else "#error Str"
-                                else "#error Str"
-                 else if b1
-                      then if b2
-                           then "#error Str"
-                           else if b3
-                                then if b4
-                                     then if b5
-                                          then if b6
-                                               then "#error Str"
-                                               else ((* If this appears, you're using String internals. Please don't *)
+                                                           else "#error Str")
+                                                           a0)
+                                                         s)
+                                            else "#error Str"
+                                       else "#error Str"
+                                  else "#error Str"
+                   else if b1
+                        then if b2
+                             then "#error Str"
+                             else if b3
+                                  then if b4
+                                       then if b5
+                                            then if b6
+                                                 then "#error Str"
+                                                 else ((* If this appears, you're using String internals. Please don't *)
  (fun f0 f1 s ->
     let l = String.length s in
     if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
 
-                                                       (fun _ ->
-                                                       "#error Str")
-                                                       (fun a0 s0 ->
-                                                       (* If this appears, you're using Ascii internals. Please don't *)
+                                                         (fun _ ->
+                                                         "#error Str")
+                                                         (fun a0 s0 ->
+                                                         (* If this appears, you're using Ascii internals. Please don't *)
  (fun f c ->
   let n = Char.code c in
   let h i = (n land (1 lsl i)) <> 0 in
   f (h 0) (h 1) (h 2) (h 3) (h 4) (h 5) (h 6) (h 7))
-                                                         (fun b7 b8 b9 b10 b11 b12 b13 b14 ->
-                                                         if b7
-                                                         then "#error Str"
-                                                         else if b8
-                                                              then if b9
-                                                                   then 
+                                                           (fun b7 b8 b9 b10 b11 b12 b13 b14 ->
+                                                           if b7
+                                                           then "#error Str"
+                                                           else if b8
+                                                                then 
+                                                                  if b9
+                                                                  then 
                                                                     "#error Str"
-                                                                   else 
+                                                                  else 
                                                                     if b10
                                                                     then 
                                                                     "#error Str"
@@ -157974,37 +158024,39 @@ let rec pi_cpp ss rs g scr it rest =
                                                                     "#error Str"
                                                                     else 
                                                                     "#error Str"
-                                                              else "#error Str")
-                                                         a0)
-                                                       s)
-                                          else "#error Str"
-                                     else "#error Str"
-                                else "#error Str"
-                      else if b2
-                           then "#error Str"
-                           else if b3
-                                then if b4
-                                     then if b5
-                                          then if b6
-                                               then "#error Str"
-                                               else ((* If this appears, you're using String internals. Please don't *)
+                                                                else 
+                                                                  "#error Str")
+                                                           a0)
+                                                         s)
+                                            else "#error Str"
+                                       else "#error Str"
+                                  else "#error Str"
+                        else if b2
+                             then "#error Str"
+                             else if b3
+                                  then if b4
+                                       then if b5
+                                            then if b6
+                                                 then "#error Str"
+                                                 else ((* If this appears, you're using String internals. Please don't *)
  (fun f0 f1 s ->
     let l = String.length s in
     if l = 0 then f0 () else f1 (String.get s 0) (String.sub s 1 (l-1)))
 
-                                                       (fun _ ->
-                                                       "#error Str")
-                                                       (fun a0 s0 ->
-                                                       (* If this appears, you're using Ascii internals. Please don't *)
+                                                         (fun _ ->
+                                                         "#error Str")
+                                                         (fun a0 s0 ->
+                                                         (* If this appears, you're using Ascii internals. Please don't *)
  (fun f c ->
   let n = Char.code c in
   let h i = (n land (1 lsl i)) <> 0 in
   f (h 0) (h 1) (h 2) (h 3) (h 4) (h 5) (h 6) (h 7))
-                                                         (fun b7 b8 b9 b10 b11 b12 b13 b14 ->
-                                                         if b7
-                                                         then if b8
-                                                              then if b9
-                                                                   then 
+                                                           (fun b7 b8 b9 b10 b11 b12 b13 b14 ->
+                                                           if b7
+                                                           then if b8
+                                                                then 
+                                                                  if b9
+                                                                  then 
                                                                     if b10
                                                                     then 
                                                                     if b11
@@ -158331,26 +158383,29 @@ let rec pi_cpp ss rs g scr it rest =
                                                                     "#error Str"
                                                                     else 
                                                                     "#error Str"
-                                                                   else 
+                                                                  else 
                                                                     "#error Str"
-                                                              else "#error Str"
-                                                         else "#error Str")
-                                                         a0)
-                                                       s)
-                                          else "#error Str"
-                                     else "#error Str"
-                                else "#error Str")
-            a)
-          op) ((^) nl (rest g scr))
-   | _ -> rest g scr)
+                                                                else 
+                                                                  "#error Str"
+                                                           else "#error Str")
+                                                           a0)
+                                                         s)
+                                            else "#error Str"
+                                       else "#error Str"
+                                  else "#error Str")
+              a)
+            op) ((^) nl (rest g scr))
+     | _ -> rest g scr)
+  in pi_cpp0
 
 (** val print_cpp_block :
-    sdecl list -> string -> env -> string list -> item list -> string **)
+    sdecl list -> string -> string -> env -> string list -> item list ->
+    string **)
 
-let rec print_cpp_block ss rs g scr = function
+let rec print_cpp_block ss rs fa g scr = function
 | [] -> ""
 | x :: r ->
-  pi_cpp ss rs g scr x (fun g' scr' -> print_cpp_block ss rs g' scr' r)
+  pi_cpp ss rs fa g scr x (fun g' scr' -> print_cpp_block ss rs fa g' scr' r)
 
 (** val fn_tail : fn -> string **)
 
@@ -158372,6 +158427,31 @@ let fn_tail h =
      | _ -> "")
   | _ -> ""
 
+(** val stop_cpp : fn -> string **)
+
+let stop_cpp h =
+  match h.fn_kind with
+  | FRoot ->
+    (match h.fn_ret with
+     | AExp e ->
+       (match e with
+        | XNum z0 ->
+          ((fun f0 fp fn z -> let s = Zbig.sign z in if s = 0 then f0 () else if s > 0 then fp z else fn (Zbig.neg z))
+             (fun _ -> "return;")
+             (fun p ->
+             (fun f2p1 f2p f1 p -> if Zbig.equal p Zbig.one then f1 () else
+      let q = Zbig.shift_right p 1 in if Zbig.is_even p then f2p q else f2p1 q)
+               (fun _ -> "return;")
+               (fun _ -> "return;")
+               (fun _ -> "std::abort();")
+               p)
+             (fun _ -> "return;")
+             z0)
+        | _ -> "return;")
+     | _ -> "return;")
+  | FBool -> "return false;"
+  | _ -> "std::abort();"
+
 (** val print_fn_in :
     env -> sdecl list -> string option -> string -> fn -> string **)
 
@@ -158386,8 +158466,8 @@ let print_fn_in g0 ss this head h =
                 (match h.fn_kind with
                  | FBool -> "return false;"
                  | FPtrT _ -> "return nullptr;"
-                 | _ -> "return;") (app (fn_env ss this h) g0) [] h.fn_body)
-              ((^) (fn_tail h) ((^) "}" nl)))))))
+                 | _ -> "return;") (stop_cpp h) (app (fn_env ss this h) g0)
+                [] h.fn_body) ((^) (fn_tail h) ((^) "}" nl)))))))
 
 (** val print_fn_as :
     sdecl list -> string option -> string -> fn -> string **)
@@ -159577,13 +159657,13 @@ let pdecl a =
 
 (** val fail_branch : string -> string -> string **)
 
-let fail_branch ret dr =
-  (^) "if nondet_fail() {" ((^) nl ((^) dr ((^) ret ((^) nl ((^) "}" nl)))))
+let fail_branch fa dr =
+  (^) "if nondet_fail() {" ((^) nl ((^) dr ((^) fa ((^) nl ((^) "}" nl)))))
 
 (** val maybe_fail : string -> string -> string **)
 
-let maybe_fail ret dr =
-  if (=) dr "" then "" else fail_branch ret dr
+let maybe_fail fa dr =
+  if (=) dr "" then "" else fail_branch fa dr
 
 (** val local_text :
     sdecl list -> gtab -> fn list -> string -> string -> arg list -> string **)
@@ -159657,10 +159737,10 @@ let local_text ss a fs s x args =
           else "")
 
 (** val pi_goose :
-    sdecl list -> gtab -> string -> string list -> fn list -> ety list ->
-    string -> string -> item -> string **)
+    sdecl list -> gtab -> string -> string -> string list -> fn list -> ety
+    list -> string -> string -> item -> string **)
 
-let pi_goose ss a ret structs fs used =
+let pi_goose ss a ret fa structs fs used =
   let var_t = fun x ->
     match assoc a x with
     | Some g -> (match g with
@@ -159789,7 +159869,7 @@ let pi_goose ss a ret structs fs used =
            ((^) (pt ss a fs (var_t x) e)
              ((^) ";" ((^) nl ((^) "print(" ((^) (gv x) ((^) ");" nl)))))))
      | IRead x ->
-       (^) (maybe_fail ret dr)
+       (^) (maybe_fail fa dr)
          ((^) (gv x)
            ((^) " = "
              ((^) (nondet (var_t x))
@@ -159806,7 +159886,7 @@ let pi_goose ss a ret structs fs used =
                ((^) " <= 2147483647) {"
                  ((^) nl
                    ((^) dr
-                     ((^) ret
+                     ((^) fa
                        ((^) nl
                          ((^) "}"
                            ((^) nl
@@ -159827,10 +159907,10 @@ let pi_goose ss a ret structs fs used =
                       | _ -> gv o)
          | None -> gv o
        in
-       (^) (maybe_fail ret dr)
+       (^) (maybe_fail fa dr)
          (pdecl a p t ((^) arr ((^) ".push(" ((^) (ginit ss a fs t es) ")"))))
      | IPush (o, es) ->
-       (^) (maybe_fail ret dr)
+       (^) (maybe_fail fa dr)
          ((^) (gv o)
            ((^) ".push(" ((^) (ginit ss a fs (buf_t o) es) ((^) ");" nl))))
      | IPtrAddr (t, p, o, i) ->
@@ -160163,7 +160243,7 @@ let pi_goose ss a ret structs fs used =
            | DBool ->
              (^) "if !"
                ((^) ct
-                 ((^) " {" ((^) nl ((^) dr ((^) ret ((^) nl ((^) "}" nl)))))))
+                 ((^) " {" ((^) nl ((^) dr ((^) fa ((^) nl ((^) "}" nl)))))))
            | DNone -> (^) ct ((^) ";" nl)
            | DVar (t, x) ->
              (^) "var "
@@ -160207,14 +160287,14 @@ let pi_goose ss a ret structs fs used =
                                ((^) (gv x) ((^) "__rv" (string_of_nat site)))
                                false)))))))))
         | None -> "")
-     | IFail -> (^) dr ((^) ret nl)
+     | IFail -> (^) dr ((^) fa nl)
      | IDivCk (m, x, a0, b) ->
        (^) "if ("
          ((^) (gv b)
            ((^) " <= (0)) {"
              ((^) nl
                ((^) dr
-                 ((^) ret
+                 ((^) fa
                    ((^) nl
                      ((^) "}"
                        ((^) nl
@@ -160263,7 +160343,7 @@ let pi_goose ss a ret structs fs used =
        (^) "if nondet_fail() {"
          ((^) nl
            ((^) dr
-             ((^) ret
+             ((^) fa
                ((^) nl
                  ((^) "}"
                    ((^) nl
@@ -160277,9 +160357,11 @@ let pi_goose ss a ret structs fs used =
                          ds)
                        (concat_map (fun o ->
                          (^) (gv o)
-                           ((^) " = nondet_i();"
-                             ((^) nl
-                               ((^) "print(" ((^) (gv o) ((^) ");" nl))))))
+                           ((^) " = "
+                             ((^) (nondet (var_t o))
+                               ((^) ";"
+                                 ((^) nl
+                                   ((^) "print(" ((^) (gv o) ((^) ");" nl))))))))
                          os))))))))
      | IRet a0 ->
        (^) dr
@@ -160336,7 +160418,7 @@ let pi_goose ss a ret structs fs used =
              ((^) " >= 0 && "
                ((^) k ((^) " < " ((^) (gv o) ((^) ".len);" nl))))))
        in
-       (^) (maybe_fail ret dr)
+       (^) (maybe_fail fa dr)
          ((^) "var "
            ((^) k
              ((^) ": i64 = 0;"
@@ -160635,20 +160717,21 @@ let pi_goose ss a ret structs fs used =
   in pi_goose0
 
 (** val print_goose_block :
-    sdecl list -> gtab -> string -> string list -> fn list -> ety list ->
-    string -> item list -> string **)
+    sdecl list -> gtab -> string -> string -> string list -> fn list -> ety
+    list -> string -> item list -> string **)
 
-let rec print_goose_block ss a ret structs fs used dr = function
+let rec print_goose_block ss a ret fa structs fs used dr = function
 | [] -> ""
 | y :: r ->
   (match y with
    | ILocal (s, x, _) ->
      let here = drop_call ss s x in
-     (^) (pi_goose ss a ret structs fs used dr "" y)
-       ((^) (print_goose_block ss a ret structs fs used ((^) here dr) r) here)
+     (^) (pi_goose ss a ret fa structs fs used dr "" y)
+       ((^) (print_goose_block ss a ret fa structs fs used ((^) here dr) r)
+         here)
    | _ ->
-     (^) (pi_goose ss a ret structs fs used dr "" y)
-       (print_goose_block ss a ret structs fs used dr r))
+     (^) (pi_goose ss a ret fa structs fs used dr "" y)
+       (print_goose_block ss a ret fa structs fs used dr r))
 
 (** val gparam : sdecl list -> param -> string list **)
 
@@ -160794,6 +160877,13 @@ let plain_structs ss =
   map (fun s -> s.sd_name)
     (filter (fun d -> plain (sfuel ss) ss d.sd_name) ss)
 
+(** val stop_goose : fkind -> string **)
+
+let stop_goose = function
+| FRoot -> "return;"
+| FBool -> "return false;"
+| _ -> (^) "abort(" ((^) quote ((^) "stop" ((^) quote ");")))
+
 (** val print_goose_fn_as :
     string -> file -> string option -> string -> fn -> string **)
 
@@ -160842,9 +160932,9 @@ let print_goose_fn_as ck f this gname h =
               ((^) " {"
                 ((^) nl
                   ((^)
-                    (print_goose_block ss a r (plain_structs ss) f.fl_fns
-                      (flat_map makes_item body) "" body)
-                    ((^) (gtail_obj ss h) ((^) "}" nl))))))))))
+                    (print_goose_block ss a r (stop_goose h.fn_kind)
+                      (plain_structs ss) f.fl_fns (flat_map makes_item body)
+                      "" body) ((^) (gtail_obj ss h) ((^) "}" nl))))))))))
 
 (** val print_goose_obj : string -> file -> sdecl -> string **)
 
