@@ -648,7 +648,7 @@ ESC_PLACE = ("topstack::Escape<T> is allowed only as a local variable, declared 
              "Escape. Pass or copy the T* it holds instead (`T* q = e;`)")
 
 def ctype(t, esc=False) -> str:
-    s = t.get_canonical().spelling.replace("(anonymous namespace)::", "").replace(" ", "").replace("struct", "")
+    s = re.sub(r"\bstruct ", "", t.get_canonical().spelling).replace("(anonymous namespace)::", "").replace(" ", "")
     if (m := ESC.fullmatch(s)) is not None: s = m[1] + "*"     # V49: an Escape<T> holds a T*
     s = RESTRICT_BUF.sub(r"\1", s)     # V31: astcmp E20 decides where `__restrict` is allowed
     for k, v in TPARAMS.items():
@@ -680,7 +680,7 @@ def sinst_norm(m) -> str:
             out.append(a); key.append(f"(type {a})")
         elif k == "type" and a.startswith("(lambdaat"):                                   # V41: a lambda variable's type
             at = [v for kk, v in LAM_AT.items()                                           # spelled as ctype spells it
-                  if kk.replace("(anonymous namespace)::", "").replace(" ", "").replace("struct", "") == a]
+                  if re.sub(r"\bstruct ", "", kk).replace("(anonymous namespace)::", "").replace(" ", "") == a]
             if len(at) != 1 or len(at[0]) != 1: return m[0]
             h = f"{at[0][0][0]}${at[0][0][1]}"
             out.append(h); key.append(f"(lam {h})")
@@ -2577,7 +2577,7 @@ def bool_predicates(cert, cert_structs) -> set:
     return preds
 
 def ret_kind(rt: str, called_void: bool, pred: bool = False) -> str:
-    rt = rt.replace(" ", "").replace("struct", "")
+    rt = re.sub(r"\bstruct ", "", rt).replace(" ", "")
     if rt == "void": return "void" if called_void else "root"
     if rt == "bool": return "(val bool)" if pred else "helper"
     if rt in ("int", "char"): return rt
@@ -3042,7 +3042,7 @@ def certified_sets(fns, structs, include, *, require_named=False, island_spans=(
                 if x.kind == K.TYPE_REF:
                     if any(begin <= x.location.offset < end for begin, end in island_spans):
                         continue
-                    n = x.spelling.replace("struct ", "").replace("class ", "").replace("(anonymous namespace)::", "")
+                    n = re.sub(r"\b(?:struct|class) ", "", x.spelling).replace("(anonymous namespace)::", "")
                     if n in sts and n not in cert_s: cert_s.add(n); named.add(n); changed = True
     # A struct only named by certified code (it may be used by an island) is certified
     # only if it is in the subset; otherwise it stays ordinary.

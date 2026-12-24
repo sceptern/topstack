@@ -421,6 +421,7 @@ def escape_news(path, flags):
         if callers <= {ROOT}: continue
         body = _body(f)
         if body is None or "Scope" in _txt(src, body): continue
+        if f.spelling in callers: continue             # V73: recursive: its nodes belong to the root's Scope, as they are
         stmts = _kids(body)
         for i, st in enumerate(stmts):
             if st.kind != K.DECL_STMT: continue
@@ -540,7 +541,7 @@ def heap_init(path, flags):
 
 # ---------------------------------------------------------------- bool_helpers
 
-ORDINARY = re.compile(r"\b(std::)?(cout|cerr|cin|printf|puts|scanf|getline|assert)\b|\bstd::|\.push\(|\.put\(")
+ORDINARY = re.compile(r"\b(std::)?(cout|cerr|cin|printf|puts|scanf|getline|assert)\b|\b(?:s?rand|s?random|[sl]rand48|fprintf|fputs|fputc|putchar|fflush|fopen|fclose|fgets|fread|fwrite|[fs]scanf|gettimeofday|clock|time)\s*\(|\bstd::|\.push\(|\.put\(")
 
 
 def bool_helpers(path, flags):
@@ -560,10 +561,13 @@ def bool_helpers(path, flags):
         for n in void - conv:
             if any(c.referenced.spelling in conv for c in calls[n]): conv.add(n); changed = True
     if not conv: return 0
-    # declarations ahead of the definition would no longer match
-    for c, _ in _walk(tu.cursor):
-        if c.kind == K.FUNCTION_DECL and not c.is_definition() and _mine(c, path) and c.spelling in conv: return 0
     edits = []
+    # declarations ahead of the definition change with it (V73; they used to stop the pass)
+    for c, _ in _walk(tu.cursor):
+        if c.kind == K.FUNCTION_DECL and not c.is_definition() and _mine(c, path) and c.spelling in conv:
+            v = next((t for t in c.get_tokens() if t.spelling == "void"), None)
+            if v is None: return 0
+            edits.append((v.extent.start.offset, v.extent.end.offset, "bool"))
     allf = _fns(tu, path)
     for f in allf:
         body = _body(f)
@@ -700,10 +704,11 @@ def _case_parts(sw):
         cur[1].append(st)
     if cur is not None: arms.append(cur)
     out = []
-    for labels, sts in arms:
+    for i, (labels, sts) in enumerate(arms):
         if not sts: return None
         last = sts[-1]
-        if last.kind not in (K.BREAK_STMT, K.RETURN_STMT): return None
+        end = last.kind in (K.BREAK_STMT, K.RETURN_STMT)
+        if not end and i + 1 < len(arms): return None              # V73: the last arm may just end
         for x in sts:
             for y, par in _walk(x):
                 if y.kind == K.BREAK_STMT and y != last:
@@ -711,7 +716,7 @@ def _case_parts(sw):
                     inner = [q for q, _ in _walk(x) if q.kind in (K.WHILE_STMT, K.FOR_STMT, K.CXX_FOR_RANGE_STMT, K.DO_STMT, K.SWITCH_STMT)
                              and q.extent.start.offset < y.extent.start.offset < q.extent.end.offset]
                     if not inner: return None
-        out.append((labels, sts if last.kind == K.RETURN_STMT else sts[:-1]))
+        out.append((labels, sts[:-1] if last.kind == K.BREAK_STMT else sts))
     if sum(1 for l, _ in out if any(q is None for q in l)) > 1: return None
     return out
 
@@ -733,7 +738,8 @@ def switch_if(path, flags):
         ind = re.match(rb"[ \t]*", src[ls:]).group(0).decode()
         pre = ""
         if not simple:
-            pre = f"auto topstack_sw = {ct};\n{ind}"; ct = "topstack_sw"
+            n = _tmp("sw"); k0 = cond.type.get_canonical()
+            pre = f"{k0.spelling if k0.kind in _SCALARS else 'auto'} {n} = {ct};\n{ind}"; ct = n
         dflt = next((p for p in parts if any(q is None for q in p[0])), None)
         if dflt is not None and len(dflt[0]) > 1:      # default shares an arm with cases
             parts = [p for p in parts if p is not dflt]; dflt = ([None], dflt[1])
@@ -966,13 +972,19 @@ def unique_locals(path, flags):
         if f.kind not in (K.FUNCTION_DECL, K.CXX_METHOD) or not f.is_definition() or not _mine(f, path): continue
         seen = {k.spelling: 1 for k in _kids(f) if k.kind == K.PARM_DECL}
         ren = {}
-        loops = set()
+        up = {x.hash: p for x, p in _walk(f)}
+        plain = set(seen) | {x.spelling for x, p in _walk(f) if x.kind == K.VAR_DECL and not (
+            p is not None and p.kind == K.DECL_STMT and up.get(p.hash) is not None and up[p.hash].kind == K.FOR_STMT)}
         for x, par in _walk(f):
             if x.kind == K.VAR_DECL:
                 # a for loop's own counter may repeat in sibling loops
                 if par is not None and par.kind == K.DECL_STMT:
                     gp = next((g for g, _ in _walk(f) if par in list(g.get_children())), None)
-                    if gp is not None and gp.kind == K.FOR_STMT: continue
+                    if gp is not None and gp.kind == K.FOR_STMT:
+                        if x.spelling not in plain: continue
+                        nn = f"{x.spelling}_loop"                  # V73: a counter with the name of another local
+                        while re.search(rb"\b" + nn.encode() + rb"\b", src) and nn not in ren.values(): nn += "_"
+                        ren[x.hash] = nn; edits.append((x.location.offset, x.location.offset + len(x.spelling), nn)); continue
                 k = seen.get(x.spelling, 0)
                 if k:
                     nn = f"{x.spelling}_{k + 1}"
@@ -1181,7 +1193,7 @@ def split_decls(path, flags):
             if any(v.type.kind in (cl.TypeKind.CONSTANTARRAY, cl.TypeKind.INCOMPLETEARRAY) for v in vs): continue
             # `int op, data;` with no initializer stays: the verifier takes it as it is, and a
             # later `cin >> op` must stay next to its declaration
-            if not any(src[v.location.offset + len(v.spelling.encode()):v.extent.end.offset].strip() for v in vs): continue
+            if not any(v.type.get_canonical().kind == cl.TypeKind.POINTER or src[v.location.offset + len(v.spelling.encode()):v.extent.end.offset].strip() for v in vs): continue
             ls = src.rfind(b"\n", 0, x.extent.start.offset) + 1
             ind = re.match(rb"[ \t]*", src[ls:]).group(0).decode()
             parts = []
@@ -2766,8 +2778,26 @@ def main_split(path, flags):
     pset = {q.hash for q in ps}
     def uses_args(x):
         return any(y.kind == K.DECL_REF_EXPR and y.referenced is not None and y.referenced.hash in pset for y, _ in _walk(x))
+    if stmts and re.fullmatch(r"exit\s*\(\s*(0|EXIT_SUCCESS)\s*\)", _txt(src, stmts[-1]).strip().rstrip(";").strip()):    # V73
+        _apply(path, src, [(stmts[-1].extent.start.offset, stmts[-1].extent.end.offset, "return 0")])
+        return main_split(path, flags) or 1
     last = max((i for i, st in enumerate(stmts) if uses_args(st)), default=-1)
     if last < 0 or last == len(stmts) - 1: return 0
+    # V73: a local declared up here that only the rest uses is declared there
+    moved = []
+    def names_of(x): return {y.referenced.hash for y, _ in _walk(x) if y.kind == K.DECL_REF_EXPR and y.referenced is not None}
+    for i, st in enumerate(stmts[:last + 1]):
+        vs = _kids(st)
+        if st.kind != K.DECL_STMT or len(vs) != 1 or vs[0].kind != K.VAR_DECL: continue
+        if any(vs[0].hash in names_of(o) for o in stmts[:last + 1] if o != st) or not any(vs[0].hash in names_of(o) for o in stmts[last + 1:]): continue
+        if any(y.kind in (K.CALL_EXPR, K.DECL_REF_EXPR) and (y.referenced is None or y.referenced.kind != K.CONSTRUCTOR) for y, _ in _walk(vs[0])): continue
+        moved.append(st)
+    if moved:
+        at = src.rfind(b"\n", 0, stmts[last + 1].extent.start.offset) + 1; ind = _indent_at(src, stmts[last + 1].extent.start.offset)
+        ed = [(at, at, "".join(ind + src[st.extent.start.offset:_semi_end(src, st.extent.end.offset)].decode() + "\n" for st in moved))]
+        ed += [(st.extent.start.offset, _semi_end(src, st.extent.end.offset), "") for st in moved]
+        _apply(path, src, ed)
+        return main_split(path, flags) or 1
     while True:                                  # a pointer the first part sets (a message's argv[1]) stays there, with its uses
         ptrs = {x.hash for st in stmts[:last + 1] for x, _ in _walk(st) if x.kind == K.VAR_DECL and x.type.get_canonical().kind == cl.TypeKind.POINTER}
         more = max((i for i, st in enumerate(stmts) if i > last and any(
@@ -3818,8 +3848,11 @@ def rec_calls(path, flags):
                 p = parent.get(x.hash)
                 while p is not None and p.kind == K.UNEXPOSED_EXPR: p = parent.get(p.hash)
                 # already a whole initializer, assignment right side or return value: leave it
-                if p is None or p.kind in (K.VAR_DECL, K.RETURN_STMT, K.COMPOUND_STMT) or \
-                        (p.kind == K.BINARY_OPERATOR and [t.spelling for t in p.get_tokens()][len(list(_kids(p)[0].get_tokens())):][:1] == ["="]):
+                own = next((f for f in fns if f.extent.start.offset <= x.extent.start.offset < f.extent.end.offset), None)
+                # V73: `return f(...)` of another function's recursion is read into a local too
+                if p is None or p.kind in (K.VAR_DECL, K.COMPOUND_STMT) or p.kind == K.RETURN_STMT and (own is None or own.canonical.hash in rec or own.spelling == "main") or \
+                        (p.kind == K.BINARY_OPERATOR and [t.spelling for t in p.get_tokens()][len(list(_kids(p)[0].get_tokens())):][:1] == ["="]
+                         and _strip(_kids(p)[0]).kind != K.MEMBER_REF_EXPR):         # V73: `p->f = rec(...)` is not one
                     continue
                 if _conditional_part(x, scan, parent): continue
                 if any(h.extent.start.offset <= x.extent.start.offset < h.extent.end.offset for h in hits): continue

@@ -286,7 +286,11 @@ class Swap:
         missing = [h for h in HEADERS if h not in text]
         if missing:
             lines = text.split("\n")
-            at = max((i for i, l in enumerate(lines) if l.startswith("#include")), default=-1)
+            # after the last #include of the file's head: one further down may come after code that needs them (V73)
+            end = len(lines)
+            for i, l in enumerate(re.sub(r'//[^\n]*|/\*.*?\*/', lambda m: re.sub(r"[^\n]", " ", m[0]), text, flags=re.S).split("\n")):
+                if l.strip() and not l.lstrip().startswith("#") and not (i and lines[i - 1].endswith("\\")): end = i; break
+            at = max((i for i, l in enumerate(lines) if l.startswith("#include") and i < end), default=-1)
             lines[at + 1:at + 1] = missing
             text = "\n".join(lines)
         return text
@@ -337,6 +341,7 @@ def hoist_print_args(path: Path, flags):
     src = path.read_bytes()
     edits = []          # (offset, text) inserts and (start, end, text) replaces
     n = 0
+    switches = {next(reversed(list(x.get_children()))).hash for x, _ in walk(tu.cursor) if x.kind == K.SWITCH_STMT}
     for c, parent in walk(tu.cursor):
         if c.kind != K.CALL_EXPR or c.spelling not in PRINTS or not in_main(c, path.resolve()): continue
         if parent is None or parent.kind != K.COMPOUND_STMT: continue
@@ -344,6 +349,9 @@ def hoist_print_args(path: Path, flags):
         first = 1 if c.spelling == "printf" else (2 if c.spelling == "fprintf" else 0)
         ls = src.rfind(b"\n", 0, c.extent.start.offset) + 1
         indent = re.match(rb"[ \t]*", src[ls:]).group(0).decode()
+        # V73: after what stands before it on its line; and in a block of its own among a switch's cases
+        at, own = c.extent.start.offset, parent.hash in switches
+        alone = not src[ls:at].strip() and not own; before = len(edits)
         for a in args[first:]:
             x = a
             while x.kind == K.UNEXPOSED_EXPR and len(list(x.get_children())) == 1: x = next(x.get_children())
@@ -352,8 +360,11 @@ def hoist_print_args(path: Path, flags):
             ty = a.type.get_canonical().spelling.replace("const ", "")
             name = f"shown{n}"; n += 1
             text = src[a.extent.start.offset:a.extent.end.offset].decode()
-            edits.append((ls, ls, f"{indent}{ty} {name} = {text};\n"))
+            edits.append((ls, ls, f"{indent}{ty} {name} = {text};\n") if alone else (at, at, f"{ty} {name} = {text}; "))
             edits.append((a.extent.start.offset, a.extent.end.offset, name))
+        if own and len(edits) > before:
+            e = src.find(b";", c.extent.end.offset) + 1
+            edits.insert(before, (at, at, "{ ")); edits.append((e, e, " }"))
     order = {id(x): i for i, x in enumerate(edits)}
     for s, e, t in sorted(edits, key=lambda x: (x[0], x[1], order[id(x)]), reverse=True):
         src = src[:s] + t.encode() + src[e:]
@@ -1062,6 +1073,24 @@ def main():
     src = Path(a.file)
     out = src if a.in_place else Path(a.output)
 
+    if a.auto_certify:                         # V73: OpenMP and old C first, both on the output file
+        import old_c
+        was = src.read_bytes(); t = was.decode(errors="replace"); one = old_c.one_thread(t)
+        if one != t:
+            print("  OpenMP removed: the converted program runs in one thread")
+            out.write_text(one); src = out
+        if old_c.errors(src, flags) and old_c.to_cpp(src, tmp := out.with_name(out.stem + "_cxx.cpp"), flags):
+            out.write_text(tmp.read_text()); src = out
+            print("  C brought to C++")
+        out.with_name(out.stem + "_cxx.cpp").unlink(missing_ok=True)
+        if re.search(rb"\b[mc]alloc\s*\(", src.read_bytes()):
+            if src != out: out.write_bytes(src.read_bytes())
+            import certify_rewrites, array_rewrites                    # (the malloc may be in a macro)
+            t = out.read_bytes(); array_rewrites.own_macros(out, flags)
+            if old_c.errors(out, flags): out.write_bytes(t)
+            k = old_c.nodes(out, flags)
+            if k: src = out; print(f"  {k} malloc and free of single structs became new and delete")
+        if src == out and not a.in_place and old_c.errors(src, flags): src = Path(a.file)
     sw = Swap(src, flags)
     if sw.errors:
         print(f"{src}: does not parse; nothing changed")

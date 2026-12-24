@@ -382,7 +382,7 @@ def static_locals(path, flags):
         init = [k for k in _kids(v) if k.kind != K.TYPE_REF]
         if init and any(x.kind in (K.DECL_REF_EXPR, K.CALL_EXPR) for x, _ in _walk(init[-1])): continue
         f = u.fn(v)
-        if f is None or f.kind != K.FUNCTION_DECL: continue
+        if f is None or f.kind != K.FUNCTION_DECL or f.spelling.startswith("topstack_"): continue
         nm = fresh(u.src, v.spelling + "_")
         at = _line_start(u.src, f.extent.start.offset)
         edits.append((at, at, f"static {v.type.get_canonical().spelling} {nm} = {u.text(init[-1]) if init else '0'};\n\n"))
@@ -2723,7 +2723,7 @@ def install(passes):
     passes.insert(at("doc_comments"), ("typedef_structs", cr_.typedef_structs))
     passes.insert(at("main_split"), ("main_files", cr_.main_files))
     i = at("main_root") + 1
-    passes[i:i] = [("main_globals", cr_.main_globals), ("scanf_blocks", cr_.scanf_blocks), ("exit_returns", cr_.exit_returns), ("struct_mallocs", cr_.struct_mallocs)]
+    passes[i:i] = [("setup_globals", cr_.setup_globals), ("main_globals", cr_.main_globals), ("scanf_blocks", cr_.scanf_blocks), ("exit_returns", cr_.exit_returns), ("struct_mallocs", cr_.struct_mallocs)]
     passes.insert(at("static_globals") + 1, ("global_inits", cr_.global_inits))
     passes.insert(at("open_conditions"), ("math_args", cr_.math_args))
     passes.insert(at("cout_args") + 1, ("file_tests", cr_.file_tests))
@@ -2734,4 +2734,23 @@ def install(passes):
     passes.insert(at("casts") + 1, ("sizeof_values", cr_.sizeof_values))
     passes.insert(0, ("old_spellings", sm.old_spellings))                                          # V71
     passes.append(("failed_alloc", sm.failed_alloc))
+    passes.insert(at("typedef_structs"), ("one_decl", cr_.one_decl))                               # V73
+    passes.insert(at("one_decl"), ("split_globals", cr_.split_globals))
+    passes.insert(at("typedef_structs") + 1, ("enum_ints", cr_.enum_ints))
+    passes.insert(at("one_decl"), ("unused_functions", cr_.unused_functions))
+    passes.insert(at("post_inc"), ("inner_assigns", cr_.inner_assigns)); passes.insert(at("limit_macros"), ("named_numbers", cr_.named_numbers))
+    passes.insert(at("main_globals") + 1, ("root_floats", cr_.root_floats))
+    passes.insert(at("typedef_structs") + 1, ("malloc_sizes", cr_.malloc_sizes))
+    passes.insert(at("typedef_structs") + 1, ("out_params", cr_.out_params))
+    passes.insert(at("typedef_structs") + 1, ("plain_typedefs", cr_.plain_typedefs))
+    passes.insert(at("enum_ints") + 1, ("zero_pointers", cr_.zero_pointers))
+    passes.insert(at("switch") + 1, ("end_returns", cr_.end_returns))
+    passes.insert(at("split_decls") + 1, ("plain_blocks", cr_.plain_blocks))
+    passes.insert(at("plain_blocks") + 1, ("local_fields", cr_.local_fields))
+    i = at("static_locals") + 1
+    passes[i:i] = [("byte_vars", cr_.byte_vars), ("shift_counts", cr_.shift_counts), ("bool_ints", cr_.bool_ints)]
+    passes.insert(at("init_scalars") + 1, ("sink_decls", cr_.sink_decls))
+    passes.insert(at("rec_calls"), ("rec_loops", cr_.rec_loops))
+    passes.insert(at("pointer_tests") + 1, ("cond_calls", cr_.cond_calls))
+    passes.insert(at("null_flip"), ("same_casts", cr_.same_casts))
     return passes

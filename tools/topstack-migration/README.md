@@ -164,6 +164,22 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
   returns 1. Before, it ended early with exit code 0.
 - (V71) Old spellings: `register`, `return(x)`, `.5`, lines of stars. A message that prints `argv[1]`
   stays in `main` with the test it belongs to.
+- (V73) **Old C** (`old_c.py`): a file that does not parse as C++ and holds nothing that is C++ already
+  is brought to C++ first: K&R definitions, a missing `int`, `new` or `class` as a name, the program's
+  own declarations of library functions, calls before a declaration, `void*` without a cast. `sqrt` and
+  `abs` of a float keep what they compute in C. If the result does not parse, nothing is changed.
+- (V73) **`malloc(sizeof(Node))`** is `new Node()`, and `free` of one is `delete`, for a struct the program
+  only ever allocates one at a time.
+- (V73) **OpenMP goes**, with a line that says so: the checked code runs in one thread, and does what the
+  program does when it is built without `-fopenmp`. A program that uses more of OpenMP than thread
+  counts, `omp_get_wtime` and pragmas is left alone.
+- (V73) **Functions that nothing calls are dropped**, and named, in a file that has `main`. One that shares its
+  name with another function, a library's among them, stays.
+- (V73) **More C forms** (`c_rewrites.py`): enums as int constants, results through pointers (`long* n` to
+  `long& n`), file-scope settings that a helper of `main` reads from `argv`, float arguments of the
+  root, `malloc` sizes such as `sizeof(long) * n` for ints, null tests after a `malloc`, blocks of
+  their own, `1 << n` as `1 << (n & 31)`, a `(a > b) ^ c`, local structs used by field, typedefs of structs.
+- (V73) A function that prints becomes a `bool` one even when it has a prototype.
 
 Not converted: arrays of `std::complex` or of structs with methods, constructors or fields that are
 not numbers, and `std::sort` with a comparison of the program's own (other than `std::greater`); vectors whose rows differ in

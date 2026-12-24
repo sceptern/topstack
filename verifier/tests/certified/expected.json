@@ -226,6 +226,12 @@
  "c155_loops_keep_facts.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
+ "c156_shift_beside_pointers.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c157_struct_in_name.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c15_spellings.cpp -fwrapv": {
   "result": "CERTIFIED"
  },
@@ -1654,9 +1660,19 @@
   "line": 14,
   "result": "NOT_CERTIFIED"
  },
+ "n309_shift_mask_too_wide.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a shift count must be a literal from 0 to 31, or `(k & 31)`",
+  "line": 10,
+  "result": "NOT_CERTIFIED"
+ },
  "n30_dtor_follows_pointer.cpp -fwrapv": {
   "result": "NOT_CERTIFIED",
   "root": "CHECK_FAIL"
+ },
+ "n310_shift_unmasked.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a shift count must be a literal from 0 to 31, or `(k & 31)`",
+  "line": 10,
+  "result": "NOT_CERTIFIED"
  },
  "n31_literal_unchecked_index.cpp -fwrapv": {
   "detail": "cannot show that `i` is between 0 and 3",

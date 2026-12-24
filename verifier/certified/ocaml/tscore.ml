@@ -163679,6 +163679,14 @@ let rec safe h ops d = function
   (&&) (safe h ops d a)
     (match b with
      | EConst c -> (&&) (Z.leb Zbig.zero c) (Z.ltb c w)
+     | EBits (o, n0, b0) ->
+       (match o with
+        | BAnd ->
+          (match b0 with
+           | EConst c ->
+             (&&) (safe h ops d n0) ((&&) (Z.leb Zbig.zero c) (Z.ltb c w))
+           | _ -> false)
+        | _ -> false)
      | _ -> false)
 | EFl (_, a, b) -> (&&) (safe h ops d a) (safe h ops d b)
 | EIdx (_, _) -> false
