@@ -2734,6 +2734,9 @@ def install(passes):
     passes.insert(at("casts") + 1, ("sizeof_values", cr_.sizeof_values))
     passes.insert(0, ("old_spellings", sm.old_spellings))                                          # V71
     passes.append(("failed_alloc", sm.failed_alloc))
+    import idioms as idm                                                                          # V74
+    passes.insert(at("brace_all") + 1, ("pointer_choices", idm.pointer_choices)); passes.insert(at("brace_all") + 1, ("plain_queues", idm.plain_queues)); passes.insert(at("call_args"), ("call_fields", idm.call_fields))
+    passes.insert(at("vector_bufs"), ("heap_queues", idm.heap_queues)); passes.insert(at("heap_queues"), ("queue_reads", idm.queue_reads))
     passes.insert(at("typedef_structs"), ("one_decl", cr_.one_decl))                               # V73
     passes.insert(at("one_decl"), ("split_globals", cr_.split_globals))
     passes.insert(at("typedef_structs") + 1, ("enum_ints", cr_.enum_ints))

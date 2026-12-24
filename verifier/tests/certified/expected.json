@@ -232,7 +232,16 @@
  "c157_struct_in_name.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
+ "c158_split_huffman.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c159_split_lru_cache.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c15_spellings.cpp -fwrapv": {
+  "result": "CERTIFIED"
+ },
+ "c160_heap_front.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
  "c16_mixed_ordinary.cpp -fwrapv": {
@@ -1672,6 +1681,46 @@
  "n310_shift_unmasked.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "a shift count must be a literal from 0 to 31, or `(k & 31)`",
   "line": 10,
+  "result": "NOT_CERTIFIED"
+ },
+ "n311_split_index_past.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `c + 3` is below `h.size()` here; test it f",
+  "line": 40,
+  "result": "NOT_CERTIFIED"
+ },
+ "n312_split_null.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot follow the pointers from here on (`p` or `q`): a poin",
+  "line": 46,
+  "result": "NOT_CERTIFIED"
+ },
+ "n313_split_map_index.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `at` is below `entries.size()` here; test i",
+  "line": 24,
+  "result": "NOT_CERTIFIED"
+ },
+ "n314_split_null_link.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot follow the pointers from here on (`ring`): a pointer ",
+  "line": 54,
+  "result": "NOT_CERTIFIED"
+ },
+ "n315_split_divisor.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`up` ends before the function does, so pointers to what it h",
+  "line": 17,
+  "result": "NOT_CERTIFIED"
+ },
+ "n316_split_dangling.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "Goose: storing a reference rooted at own, which does not out",
+  "line": 7,
+  "result": "NOT_CERTIFIED"
+ },
+ "n317_split_repointed_field.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot follow the pointers from here on (`e.head`): a pointe",
+  "line": 18,
+  "result": "NOT_CERTIFIED"
+ },
+ "n318_heap_front_null.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that every pointer followed here is not null (`a",
+  "line": 32,
   "result": "NOT_CERTIFIED"
  },
  "n31_literal_unchecked_index.cpp -fwrapv": {

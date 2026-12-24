@@ -480,6 +480,9 @@ let () =
       let dds0 = if strict then ds else desugar_file (with_any_div f0) in
       let f = match ds, dds0 with Some f', _ | None, Some f' -> f' | None, None -> f0 in
       write_file (Filename.concat outdir "mirror.goose") (print_goose f);
+      (* V74: the same without [checkfree]: Goose then vouches for the pointers only *)
+      (match split_file f0 with
+       | Some fs -> write_file (Filename.concat outdir "mirror_idx.goose") (idx_mirror fs) | None -> ());
       (* V67: a divisor the static rule does not cover: then only the direct proof counts *)
       let ok = strict || check_file_div f0 in
       print_endline (if strict then "CHECK_OK" else if ok then "CHECK_DIRECT" else "CHECK_FAIL");
@@ -744,6 +747,33 @@ not named by a make_index result; or a RecordBuf both marked and edited" in
                 | r2 when List.for_all snd r2 -> r2 | r2 -> if r1 = [] then r2 else r1)
               else r1 in
       List.iter (fun (n, ok) -> Printf.printf "DIRECT\t%s\t%d\n%!" n (if ok then 1 else 0)) r
+  | _ :: "split" :: prog :: [] ->
+      (* V74 (certified_sound_split): Goose has accepted the mirror without [checkfree]; the indexes,
+         with the pointers taken for granted. Only for a file [split_file] accepts. *)
+      let f0 = file (parse (read_file prog)) in
+      (match split_file f0 with
+       | Some f' -> List.iter (fun h -> if h.fn_kind = FRoot then begin
+           let p = elab_root f' h in let fl = flags_of p in
+           let shows way time = match Search.search way true fl p (Sys.time () +. time) with
+             | Some ([], hint) -> split_root_given fl hint f' h
+             | _ -> false in
+           let ok = shows Search.quick (budget *. 0.15) || shows Search.careful (budget *. 0.5) || shows Search.thorough (budget *. 0.15) in
+           Printf.printf "DIRECT\t%s\t%d\n%!" h.fn_name (if ok then 1 else 0) end) f'.fl_fns
+       | None -> ())
+  | _ :: "openidx" :: prog :: [] ->
+      (* untrusted: the indexes the bounds prover could not show in a file whose pointers Goose vouches for *)
+      let sx = parse (read_file prog) in
+      let f0 = file sx in
+      let with_mark = if check_file f0 then Some (fun f -> f) else if check_file (with_any_null f0) then Some with_any_null else None in
+      marking := true;
+      (match (match with_mark with Some w -> desugar_file (w (file sx)) | None -> None) with
+       | Some f' -> List.iter (fun h -> if h.fn_kind = FRoot then begin
+           let ns = Array.of_list (names f' h) and p = elab_root f' h in
+           let l = match Search.search Search.careful true (flags_of p) p (Sys.time () +. budget *. 0.8) with
+             | Some (l, _) -> l | None -> bounds_fails_pt p in
+           List.iter (fun x -> Printf.printf "OPEN\t%s\t%s\t%d\t%s\n%!" h.fn_name (Zbig.to_string x.f_line) x.f_kind
+               (if x.f_own < Array.length ns then ns.(x.f_own) else "")) (List.sort_uniq compare l) end) f'.fl_fns
+       | None -> ())
   | _ :: "fails" :: prog :: [] ->
       (* untrusted: what the bounds prover could not show, with source lines *)
       marking := true;

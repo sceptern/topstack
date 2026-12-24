@@ -1253,6 +1253,8 @@ val is_region : env -> string -> bool
 
 val is_direct : env -> bool
 
+val is_maynull : env -> bool
+
 val ptr_tag : env -> string -> ((bool * bool) * ety) option
 
 val is_rg : string -> bool
@@ -1328,6 +1330,12 @@ val any_div_name : string
 val any_div : fn list -> bool
 
 val with_any_div : file -> file
+
+val any_null_name : string
+
+val any_null : fn list -> bool
+
+val with_any_null : file -> file
 
 val ty : sdecl list -> fn list -> env -> sx -> ety option
 
@@ -2383,11 +2391,14 @@ val gtail_obj : sdecl list -> fn -> string
 
 val plain_structs : sdecl list -> string list
 
-val print_goose_fn_as : file -> string option -> string -> fn -> string
+val print_goose_fn_as :
+  string -> file -> string option -> string -> fn -> string
 
-val print_goose_obj : file -> sdecl -> string
+val print_goose_obj : string -> file -> sdecl -> string
 
-val print_goose_body : file -> string
+val print_goose_body : string -> file -> string
+
+val print_goose_ck : string -> file -> string
 
 val print_goose : file -> string
 
@@ -2826,6 +2837,10 @@ val group :
   hints0 -> oname list -> know -> oname -> int -> bool -> int option list ->
   int -> stmt -> (pvar list * stmt) option
 
+val op2_eqb : aop -> aop -> bool
+
+val ieq : expr -> expr -> bool
+
 val loads : hints0 -> expr -> int -> stmt -> pvar list option
 
 val nulls : stmt -> pvar list option
@@ -2942,3 +2957,9 @@ val arena_root : file -> fn -> bool
 val direct_root_check : file -> fn -> bool
 
 val direct_root_given : bool -> int list -> hint -> file -> fn -> bool
+
+val idx_mirror : file -> string
+
+val split_root_given : int list -> hint -> file -> fn -> bool
+
+val split_file : file -> file option

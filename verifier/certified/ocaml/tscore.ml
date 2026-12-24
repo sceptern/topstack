@@ -8257,6 +8257,13 @@ let is_direct g =
   | Some _ -> true
   | None -> false
 
+(** val is_maynull : env -> bool **)
+
+let is_maynull g =
+  match lookup_tag g "%maynull" with
+  | Some _ -> true
+  | None -> false
+
 (** val ptr_tag : env -> string -> ((bool * bool) * ety) option **)
 
 let ptr_tag g p =
@@ -8264,7 +8271,9 @@ let ptr_tag g p =
   | Some t0 ->
     (match t0 with
      | TPtr (nn0, ro, t) ->
-       if is_direct g then Some ((true, false), t) else Some ((nn0, ro), t)
+       if is_direct g
+       then Some ((true, false), t)
+       else if is_maynull g then Some ((true, ro), t) else Some ((nn0, ro), t)
      | _ -> None)
   | None -> None
 
@@ -9171,6 +9180,24 @@ let with_any_div f =
   { fl_structs = f.fl_structs; fl_fns =
     (app f.fl_fns ({ fn_name = any_div_name; fn_kind = FVoid; fn_params = [];
       fn_body = []; fn_ret = ANull } :: [])); fl_tmpls = f.fl_tmpls;
+    fl_globals = f.fl_globals; fl_stmpls = f.fl_stmpls }
+
+(** val any_null_name : string **)
+
+let any_null_name =
+  "$maynull"
+
+(** val any_null : fn list -> bool **)
+
+let any_null fs =
+  existsb (fun h -> (=) h.fn_name any_null_name) fs
+
+(** val with_any_null : file -> file **)
+
+let with_any_null f =
+  { fl_structs = f.fl_structs; fl_fns =
+    (app f.fl_fns ({ fn_name = any_null_name; fn_kind = FVoid; fn_params =
+      []; fn_body = []; fn_ret = ANull } :: [])); fl_tmpls = f.fl_tmpls;
     fl_globals = f.fl_globals; fl_stmpls = f.fl_stmpls }
 
 (** val ty : sdecl list -> fn list -> env -> sx -> ety option **)
@@ -12734,8 +12761,10 @@ let chk_fn ss fs this h =
        else true))
     (chk_k ss fs (fkind_nofail h.fn_kind)
       (app (fn_env ss this h)
-        (if any_div fs then ("%direct", TLoop) :: [] else [])) h.fn_body
-      (ret_ok ss fs h))
+        (if any_div fs
+         then ("%direct", TLoop) :: []
+         else if any_null fs then ("%maynull", TLoop) :: [] else []))
+      h.fn_body (ret_ok ss fs h))
 
 (** val field_lit_ok : ety -> sx -> bool **)
 
@@ -160766,9 +160795,9 @@ let plain_structs ss =
     (filter (fun d -> plain (sfuel ss) ss d.sd_name) ss)
 
 (** val print_goose_fn_as :
-    file -> string option -> string -> fn -> string **)
+    string -> file -> string option -> string -> fn -> string **)
 
-let print_goose_fn_as f this gname h =
+let print_goose_fn_as ck f this gname h =
   let ss = f.fl_structs in
   let body =
     app h.fn_body (match h.fn_kind with
@@ -160803,8 +160832,8 @@ let print_goose_fn_as f this gname h =
     (if match this with
         | Some s -> mrecursive (methods_of ss s) h
         | None -> recursive f.fl_fns None h
-     then "checkfree recursive fn "
-     else "checkfree fn ")
+     then (^) ck "recursive fn "
+     else (^) ck "fn ")
     ((^) gname
       ((^) "("
         ((^) (sepj ps)
@@ -160817,9 +160846,9 @@ let print_goose_fn_as f this gname h =
                       (flat_map makes_item body) "" body)
                     ((^) (gtail_obj ss h) ((^) "}" nl))))))))))
 
-(** val print_goose_obj : file -> sdecl -> string **)
+(** val print_goose_obj : string -> file -> sdecl -> string **)
 
-let print_goose_obj f d =
+let print_goose_obj ck f d =
   let ss = f.fl_structs in
   let s = d.sd_name in
   let thisps = gparam ss (PStruct (s, "this")) in
@@ -160846,7 +160875,7 @@ let print_goose_obj f d =
      then (match d.sd_ctor with
            | Some c ->
              (^)
-               (print_goose_fn_as f (Some s)
+               (print_goose_fn_as ck f (Some s)
                  ((^) "h_" ((^) (gsan s) "__ctor")) c)
                ((^) "checkfree fn h_"
                  ((^) (gsan s)
@@ -160876,7 +160905,7 @@ let print_goose_obj f d =
        then (^)
               (match d.sd_dtor with
                | Some b ->
-                 print_goose_fn_as f (Some s)
+                 print_goose_fn_as ck f (Some s)
                    ((^) "h_" ((^) (gsan s) "__dtor")) (dtor_fn b)
                | None -> "")
               ((^) "checkfree fn h_"
@@ -160896,13 +160925,13 @@ let print_goose_obj f d =
                              | None -> "") ((^) member_drops ((^) "}" nl)))))))))
        else "")
       (concat_map (fun m ->
-        print_goose_fn_as f (Some s)
+        print_goose_fn_as ck f (Some s)
           ((^) "h_" ((^) (gsan s) ((^) "__" (gsan m.fn_name)))) m)
         d.sd_methods))
 
-(** val print_goose_body : file -> string **)
+(** val print_goose_body : string -> file -> string **)
 
-let print_goose_body f =
+let print_goose_body ck f =
   let ss = f.fl_structs in
   let roots =
     filter (fun h -> match h.fn_kind with
@@ -160934,10 +160963,10 @@ let print_goose_body f =
                                 (concat_map (fun d -> rv_decl ss d.sd_name)
                                   (filter (fun d ->
                                     vplain (sfuel ss) ss d.sd_name) ss))
-                                ((^) (concat_map (print_goose_obj f) ss)
+                                ((^) (concat_map (print_goose_obj ck f) ss)
                                   ((^)
                                     (concat_map (fun h ->
-                                      print_goose_fn_as f None
+                                      print_goose_fn_as ck f None
                                         ((^)
                                           (match h.fn_kind with
                                            | FRoot -> "f_"
@@ -160960,13 +160989,18 @@ let print_goose_body f =
                                                     ((^) ");" nl))))) roots)
                                           ((^) "}" nl))))))))))))))))))))
 
-(** val print_goose : file -> string **)
+(** val print_goose_ck : string -> file -> string **)
 
-let print_goose f =
-  let body = print_goose_body f in
+let print_goose_ck ck f =
+  let body = print_goose_body ck f in
   (match index 0 "rem(" body with
    | Some _ -> (^) "import std;" ((^) nl body)
    | None -> body)
+
+(** val print_goose : file -> string **)
+
+let print_goose =
+  print_goose_ck "checkfree "
 
 (** val sx_wrap : sx -> bool **)
 
@@ -164315,6 +164349,53 @@ let rec group h ops d o t node l j s =
         | _ -> None)
      | _ -> None)
 
+(** val op2_eqb : aop -> aop -> bool **)
+
+let op2_eqb a b =
+  match a with
+  | AAdd -> (match b with
+             | AAdd -> true
+             | _ -> false)
+  | ASub -> (match b with
+             | ASub -> true
+             | _ -> false)
+  | AMul -> (match b with
+             | AMul -> true
+             | _ -> false)
+
+(** val ieq : expr -> expr -> bool **)
+
+let rec ieq a b =
+  match a with
+  | EConst x -> (match b with
+                 | EConst y -> Z.eqb x y
+                 | _ -> false)
+  | EVar x -> (match b with
+               | EVar y -> (=) x y
+               | _ -> false)
+  | EWrap (o, a1, a2) ->
+    (match b with
+     | EWrap (o', b1, b2) ->
+       (&&) ((&&) (op2_eqb o o') (ieq a1 b1)) (ieq a2 b2)
+     | _ -> false)
+  | ELin (k, m, a1) ->
+    (match b with
+     | ELin (k', m', b1) -> (&&) ((&&) (Z.eqb k k') (Z.eqb m m')) (ieq a1 b1)
+     | _ -> false)
+  | EQuot (r, a1, a2) ->
+    (match b with
+     | EQuot (r', b1, b2) -> (&&) ((&&) (eqb r r') (ieq a1 b1)) (ieq a2 b2)
+     | _ -> false)
+  | EBin (o, a1, a2) ->
+    (match b with
+     | EBin (o', b1, b2) -> (&&) ((&&) (op2_eqb o o') (ieq a1 b1)) (ieq a2 b2)
+     | _ -> false)
+  | EMod (k, m, a1) ->
+    (match b with
+     | EMod (k', m', b1) -> (&&) ((&&) (Z.eqb k k') (Z.eqb m m')) (ieq a1 b1)
+     | _ -> false)
+  | _ -> false
+
 (** val loads : hints0 -> expr -> int -> stmt -> pvar list option **)
 
 let rec loads h src t = function
@@ -164345,31 +164426,9 @@ let rec loads h src t = function
                             | SSkip -> true
                             | _ -> negb ((=) q y))
                        | _ -> false)
-                    | EIndex (o, i0) ->
-                      (match i0 with
-                       | EVar i ->
-                         (match src with
-                          | EIndex (o', i1) ->
-                            (match i1 with
-                             | EVar i' -> (&&) ((=) o o') ((=) i i')
-                             | _ -> false)
-                          | _ -> false)
-                       | ELin (k, m, e1) ->
-                         (match e1 with
-                          | EVar i ->
-                            (match src with
-                             | EIndex (o', i1) ->
-                               (match i1 with
-                                | ELin (k', m', e2) ->
-                                  (match e2 with
-                                   | EVar i' ->
-                                     (&&)
-                                       ((&&) ((&&) ((=) o o') (Z.eqb k k'))
-                                         (Z.eqb m m')) ((=) i i')
-                                   | _ -> false)
-                                | _ -> false)
-                             | _ -> false)
-                          | _ -> false)
+                    | EIndex (o, i) ->
+                      (match src with
+                       | EIndex (o', i') -> (&&) ((=) o o') (ieq i i')
                        | _ -> false)
                     | _ -> false)
               then option_map (fun x -> q :: x) (loads h src t r)
@@ -165372,3 +165431,24 @@ let direct_root_given pt0 fl h f root =
     (&&) (if pt0 then arena_root f root else true)
       (bounds_check pt0 fl h (elab_root f root))
   | _ -> true
+
+(** val idx_mirror : file -> string **)
+
+let idx_mirror =
+  print_goose_ck ""
+
+(** val split_root_given : int list -> hint -> file -> fn -> bool **)
+
+let split_root_given fl h f root =
+  match root.fn_kind with
+  | FRoot -> bounds_check true fl h (elab_root f root)
+  | _ -> true
+
+(** val split_file : file -> file option **)
+
+let split_file f =
+  if check_file f
+  then desugar_file f
+  else if check_file (with_any_null f)
+       then desugar_file (with_any_null f)
+       else None

@@ -387,6 +387,7 @@ def _zero(t):
     if t.kind == cl.TypeKind.POINTER: return "nullptr"
     if t.kind == cl.TypeKind.BOOL: return "false"
     if t.kind == cl.TypeKind.RECORD: return "{}"
+    if t.kind == cl.TypeKind.CHAR_S: return "'\\0'"
     return "0"
 
 
@@ -1743,20 +1744,28 @@ def _ctor_spec(ct, src):
     if body is None: return None
     # a body that only sets fields from the parameters (`data = d; link = NULL;`) counts too
     sets = {}
-    for st in _kids(body):
-        e = _strip(st)
-        if e.kind != K.BINARY_OPERATOR: return None
+    def value(r):                                   # the text of what r is, fields set before it replaced by theirs
+        r0 = _strip(r)
+        if r0.kind == K.BINARY_OPERATOR and [t.spelling for t in r0.get_tokens()][len(list(_kids(r0)[0].get_tokens())):][:1] == ["="]:
+            return store(r0)                        # `left = right = NULL` (V74)
+        if r0.kind == K.MEMBER_REF_EXPR and r0.spelling in sets and [t.spelling for t in r0.get_tokens()] in ([r0.spelling], ["this", "->", r0.spelling]):
+            return sets[r0.spelling]
+        for y, _ in _walk(r):
+            if y.kind in (K.MEMBER_REF_EXPR, K.CALL_EXPR, K.CXX_THIS_EXPR): return None
+            if y.kind == K.DECL_REF_EXPR and (y.referenced is None or y.referenced.kind != K.PARM_DECL): return None
+        return _txt(src, r).strip()
+    def store(e):
         ks = _kids(e)
         if len(ks) != 2 or [t.spelling for t in e.get_tokens()][len(list(ks[0].get_tokens())):][:1] != ["="]: return None
         l = _strip(ks[0])
         if l.kind != K.MEMBER_REF_EXPR or l.referenced is None or l.referenced.kind != K.FIELD_DECL: return None
-        lt = [t.spelling for t in l.get_tokens()]
-        if lt not in ([l.spelling], ["this", "->", l.spelling]): return None
-        if l.spelling in sets: return None
-        for y, _ in _walk(ks[1]):
-            if y.kind in (K.MEMBER_REF_EXPR, K.CALL_EXPR, K.CXX_THIS_EXPR): return None
-            if y.kind == K.DECL_REF_EXPR and (y.referenced is None or y.referenced.kind != K.PARM_DECL): return None
-        sets[l.spelling] = _txt(src, ks[1]).strip()
+        if [t.spelling for t in l.get_tokens()] not in ([l.spelling], ["this", "->", l.spelling]) or l.spelling in sets: return None
+        v = value(ks[1])
+        if v is not None: sets[l.spelling] = v
+        return v
+    for st in _kids(body):
+        e = _strip(st)
+        if e.kind != K.BINARY_OPERATOR or store(e) is None: return None
     if not _kids(body) and src[body.extent.start.offset:body.extent.end.offset].decode().strip("{} \t\n"): return None
     p0 = text.find("(")
     if p0 < 0: return None
@@ -1800,6 +1809,15 @@ def _subst(expr, args):
 
 
 def ctor_aggregate(path, flags):
+    """V74: where the braces would narrow (`Node{freq[i]}` of an unsigned field), the arguments are
+    first converted to the constructor's own parameter types, as its call does."""
+    before = path.read_bytes(); n = _ctor_aggregate(path, flags, False)
+    if n and _parse(path, flags)[1]:
+        path.write_bytes(before); n = _ctor_aggregate(path, flags, True)
+    return n
+
+
+def _ctor_aggregate(path, flags, cast):
     tu, errs = _parse(path, flags)
     if errs: return 0
     src = path.read_bytes(); edits = []
@@ -1817,10 +1835,13 @@ def ctor_aggregate(path, flags):
         if any(s is None for s in specs): continue
         if any(set(s[1]) - {f.spelling for f in fields} for s in specs): continue
         name = c.spelling
+        ptypes = [[q.type.get_canonical() for q in ct.get_arguments()] for ct in ctors]
 
         def build(args_txt):
-            args = _split_top(args_txt) if args_txt.strip() else []
-            for params, inits in specs:
+            args0 = _split_top(args_txt) if args_txt.strip() else []
+            for (params, inits), pts in zip(specs, ptypes):
+                args = [f"static_cast<{t.spelling}>({x})" if cast and t.kind in _SCALARS and not re.fullmatch(r"-?\d+|'[^']+'", x.strip()) else x
+                        for x, t in zip(args0, pts)] + args0[len(pts):]
                 need = sum(1 for _, d in params if d is None)
                 if not (need <= len(args) <= len(params)): continue
                 vals = {p: (args[i] if i < len(args) else d) for i, (p, d) in enumerate(params)}

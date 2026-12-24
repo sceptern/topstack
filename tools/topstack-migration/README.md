@@ -180,6 +180,12 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
   root, `malloc` sizes such as `sizeof(long) * n` for ints, null tests after a `malloc`, blocks of
   their own, `1 << n` as `1 << (n & 31)`, a `(a > b) ^ c`, local structs used by field, typedefs of structs.
 - (V73) A function that prints becomes a `bool` one even when it has a prototype.
+- (V74) **Containers in their TopStack form** (`idioms.py`): a local `std::priority_queue` of numbers or of
+  pointers to the program's structs becomes a `GrowBuf` kept as a heap, moved exactly as libstdc++ moves
+  it, so equal elements come out in the same order. A `std::deque` or `std::list` of pointers used only
+  as a queue is treated as a `std::queue`.
+- (V74) Constructors that set their fields in the body (`left = right = NULL; this->x = x;`), pointers
+  returned from `?:`, and `f(a)->field` inside a printing statement.
 
 Not converted: arrays of `std::complex` or of structs with methods, constructors or fields that are
 not numbers, and `std::sort` with a comparison of the program's own (other than `std::greater`); vectors whose rows differ in

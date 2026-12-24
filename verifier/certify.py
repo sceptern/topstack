@@ -3208,10 +3208,10 @@ def tscert_lines(mode: str, src: Path) -> list:
         return (out.decode() if isinstance(out, bytes) else out).splitlines()
     return p.stdout.splitlines() if p.returncode == 0 else []
 
-def bounds_proof(src: Path) -> dict:
+def bounds_proof(src: Path, how="direct") -> dict:
     """V67: {root: proved} by the checks proved in DirectSafety.v and Bounds.v (extracted from
     Coq). Out of time or memory proves nothing."""
-    return {l.split("\t")[1]: l.split("\t")[2] == "1" for l in tscert_lines("direct", src)
+    return {l.split("\t")[1]: l.split("\t")[2] == "1" for l in tscert_lines(how, src)
             if re.fullmatch(r"DIRECT\t[^\t]*\t[01]", l)}
 
 def pointer_reports(lines, path: Path, tu) -> list:
@@ -3253,11 +3253,11 @@ def pointer_reports(lines, path: Path, tu) -> list:
         out.append({"line": ln, "function": owner.get(ln, path.name), "kind": "pointer", "expr": ps[-1] if ps else "", "test": test, "detail": msg})
     return out
 
-def open_accesses(src: Path, path: Path, tu, direct_only=True) -> list:
+def open_accesses(src: Path, path: Path, tu, direct_only=True, how="fails") -> list:
     """V67 (untrusted, advisory): every index and division the bounds prover could not show,
     with its source line and a test that would settle it."""
     found, hints, ptrs = {}, [], []
-    for l in tscert_lines("fails", src):
+    for l in tscert_lines(how, src):
         f = l.split("\t")
         if len(f) == 3 and f[0] == "PTR": ptrs.append(int(f[2]))
         if len(f) == 7 and f[0] == "HINT": hints.append(f[1:])
@@ -3996,13 +3996,32 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
                     # the check above, and a Goose proof is enough.
                     direct.update(bounds_proof(src))
                     rep["proof"] = {unmangle(r): "direct" if d else "goose" for r, d in direct.items()}
+                # TRUSTED (V74, certified_sound_split): Goose accepts the mirror without `checkfree`, in
+                # which an index out of range only stops the program: that covers the pointers. The
+                # bounds prover then has to show every index, in every root.
+                gi = None
+                if not goose_ok and direct and not all(direct.values()) and (wd / "mirror_idx.goose").is_file():
+                    gi = subprocess.run([goose, "check", str(wd / "mirror_idx.goose"), "--color", "never"],
+                                        capture_output=True, text=True, timeout=120)
+                    if gi.returncode == 0:
+                        both = bounds_proof(src, "split")
+                        if both and set(both) == set(direct) and all(both.values()):
+                            direct = both
+                            rep["proof"] = {unmangle(r): "split" for r in direct}
                 if goose_ok or (direct and all(direct.values())):
                     rep["claims"] = mirror_claims(rep["mirror"])     # V29: untrusted report
                     rep["slot_checks"] = slot_checks(tu, path)
                 if not goose_ok and not (direct and all(direct.values())):
                     rep["proof"] = {}
-                    opened = open_accesses(src, path, tu, only_direct)
+                    # V74: with the pointers settled, only the indexes are open; and where Goose refuses the
+                    # pointers, its words are better than "cannot follow"
+                    opened = open_accesses(src, path, tu, False, "openidx") if gi is not None and gi.returncode == 0 else []
+                    opened = opened or open_accesses(src, path, tu, only_direct)
                     fn_name, line, detail = goose_where(g, rep["mirror"], path, entries)
+                    if gi is not None and gi.returncode != 0 and opened and all("cannot follow" in o["detail"] for o in opened):
+                        fi, li, di = goose_where(gi, (wd / "mirror_idx.goose").read_text(), path, entries)
+                        if li and not re.search(r"index may be out of range|bounds", di):
+                            opened = [{"function": unmangle(fi) or path.name, "line": li, "detail": unmangle(di)}]
                     if g.returncode == 0 or only_direct:                              # V68: Goose was not asked about it
                         if not opened: detail = "the direct proof could not follow this file (its pointers, indexes or divisions)"
                     if not opened or (not only_direct and g.returncode != 0 and not re.search(r"index may be out of range|divi|bounds", detail)):
@@ -4157,6 +4176,7 @@ def main():
         for root, how in sorted(r.get("proof", {}).items()):
             print(f"  {root}: proved by " + {"goose+direct": "Goose and the direct Coq check",
                                               "direct": "the direct Coq check (no Goose assumption)",
+                                              "split": "Goose (pointers) and the bounds check proved in Coq (indexes)",
                                               "goose": "Goose"}[how])
         if r["result"] == "CERTIFIED":
             for fn, c in sorted(r.get("claims", {}).items()):

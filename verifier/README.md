@@ -13,6 +13,8 @@ It works by **translation validation**:
 4. Each root (a top-level checked function) is proved one of two ways: [Goose](https://github.com/aardappel/goose)
    accepts a mirror of the file (`certified_sound`), or the root passes a check proved
    directly in Coq (`certified_sound_direct`, no Goose assumption).
+   (V74) A file that needs both, such as a buffer of pointers with computed indexes, can split the
+   work: Goose proves the pointers and the Coq bounds check the indexes (`certified_sound_split`).
 
 Either way, the root never faults in the TopStack model, for every input.
 
@@ -151,6 +153,10 @@ A file is **CERTIFIED** when all of these hold:
    checker): a small one-buffer check, then (V67) the bounds prover of `Bounds.v`. A file that
    divides by something other than a variable tested with `if (d > 0)` needs the direct check
    of every root. The report's `proof` field says which: `goose`, `direct` or `goose+direct`.
+   (V74) If neither covers the file alone, Goose reads the same mirror without `checkfree`, so it may
+   leave index checks open, and the bounds check must then prove every index and divisor of every
+   root: `split`. Nothing is added to the program. The rule that a followed pointer is known to be
+   non-null is left to Goose there; the other rules of the Coq checker stay.
    The report's `claims` field (untrusted, read from the Goose mirror) lists for each certified
    function what was checked: memory safe with no bounds checks (`checkfree`), how many early
    stops (`nondet_fail`) and asserts it has, whether it recurses, and whether it always finishes
