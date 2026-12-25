@@ -290,7 +290,7 @@ class Strs:
             return
         if c.spelling == "to_string":
             args = args or list(c.get_arguments())
-            if args[0].type.get_canonical().kind in (cl.TypeKind.DOUBLE, cl.TypeKind.FLOAT, cl.TypeKind.LONGDOUBLE, cl.TypeKind.ULONGLONG, cl.TypeKind.ULONG):
+            if not args or args[0].type.get_canonical().kind in (cl.TypeKind.DOUBLE, cl.TypeKind.FLOAT, cl.TypeKind.LONGDOUBLE, cl.TypeKind.ULONGLONG, cl.TypeKind.ULONG):
                 self.no(c, "to_string of this type")
             t = self.name("num")
             self.before(c, f"{STR} {t}; {t}.append_int({self.u.text(args[0])});")

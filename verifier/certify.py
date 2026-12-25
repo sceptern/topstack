@@ -1045,6 +1045,12 @@ class Parser:
             return f"(chr {ord(lit[1])})"
         if k == K.UNARY_OPERATOR:
             op = ts(c)[0]
+            if op == "!=":                                                   # V78: `p->f != nullptr`, f an OptRef (C++20 calls its operator== and negates)
+                q = strip(ks[0]); xs = list(q.get_arguments()) if q.kind == K.CALL_EXPR and q.spelling == "operator==" else []
+                m = strip(xs[0]) if len(xs) == 2 else None; lk = link_ty(ctype(m.type).replace("const ", "")) if m is not None else None
+                if lk and lk[1] == "opt" and m.kind == K.MEMBER_REF_EXPR and deep(xs[1]).kind == K.CXX_NULL_PTR_LITERAL_EXPR:
+                    kd, b, path = self.chain(m)
+                    if kd == "arrow": return f"(notnullf {b} {path})"
             if op == "-" and strip(ks[0]).kind == K.INTEGER_LITERAL:
                 return self.num(strip(ks[0]), "-")
             if op == "-" and strip(ks[0]).kind == K.FLOATING_LITERAL:

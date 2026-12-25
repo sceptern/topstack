@@ -622,7 +622,11 @@ def end_returns(path, flags):
             if x.kind == K.COMPOUND_STMT: return bool(_kids(x)) and ends(_kids(x)[-1])
             return x.kind == K.RETURN_STMT or x.kind == K.IF_STMT and len(_kids(x)) == 3 and ends(_kids(x)[1]) and ends(_kids(x)[2])
         if not ks or ends(ks[-1]): continue
-        o = _body(f).extent.end.offset - 1
+        o = _body(f).extent.end.offset - 1; c = ks[-1]
+        while c.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR) and len(_kids(c)) == 1: c = _kids(c)[0]
+        if c.kind == K.CALL_EXPR and c.referenced is not None and c.referenced.canonical.hash == f.canonical.hash:      # V78: `search(p->next, v); }`: the return was forgotten
+            print(f"  {f.spelling} ends in a call of itself whose result it does not return: it is returned now, which is what it does as compiled without this")
+            edits.append((c.extent.start.offset, c.extent.start.offset, "return ")); continue
         edits.append((o, o, f"    return {zero(t)};\n"))
     if edits: _apply(path, src, edits)
     return len(edits)

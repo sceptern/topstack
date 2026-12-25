@@ -2798,7 +2798,7 @@ val bounds_ok_pt : stmt -> bool
 
 type hints0 = { ks : (int -> int option list);
                 tp : (pvar -> (int * int) option); tv : (var -> int option);
-                ot : (oname -> int option) }
+                ot : (oname -> int option); rg : (int -> oname option) }
 
 type atm =
 | AP0 of pvar
@@ -2941,6 +2941,10 @@ val trim_tv :
 val infer_tv : hints0 -> stmt -> hints0
 
 val node_owners : hints0 -> stmt -> oname list
+
+val has_link : stmt -> bool
+
+val made_in : hints0 -> stmt -> (int * oname) list
 
 val infer_ot : hints0 -> stmt -> hints0
 

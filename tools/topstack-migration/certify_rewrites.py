@@ -396,7 +396,7 @@ def _zero(t):
     t = t.get_canonical()
     if t.kind == cl.TypeKind.POINTER: return "nullptr"
     if t.kind == cl.TypeKind.BOOL: return "false"
-    if t.kind == cl.TypeKind.RECORD: return "{}"
+    if t.kind in (cl.TypeKind.RECORD, cl.TypeKind.CONSTANTARRAY): return "{}"
     if t.kind == cl.TypeKind.CHAR_S: return "'\\0'"
     return "0"
 
@@ -411,7 +411,29 @@ def _reads_only_params(e):
 
 def _field_default(fd, src):
     ks = [k for k in _kids(fd) if k.kind not in (K.TYPE_REF, K.TEMPLATE_REF, K.NAMESPACE_REF)]
+    if fd.type.get_canonical().kind == cl.TypeKind.CONSTANTARRAY: ks = [k for k in ks if k.kind == K.INIT_LIST_EXPR]      # (V78: `int a[40]` has its 40 there)
     return _txt(src, ks[-1]) if ks and _txt(src, ks[-1]).replace(" ", "") != "{}" else _zero(fd.type)
+
+
+_MAKES = re.compile(rb"\bheap_new\s*<|\bmake\s*<|\bEscape\s*<|\bStr\b|\bScope\b")
+
+
+def _makes_more(tu, path, src, body, calls_only=False):
+    """True when a Scope around `body` would own something besides one heap_new written in it: a second one, one in a loop,
+    or one a function called here makes (or that function's own calls)."""
+    own = _MAKES.findall(re.sub(rb"//[^\n]*|/\*.*?\*/", b"", src[body.extent.start.offset:body.extent.end.offset], flags=re.S))
+    if len(own) > 1 and not calls_only: return True
+    defs = {f.canonical.hash: f for f in _fns(tu, path)}; todo, seen = [body], set()
+    while todo:
+        for x, _ in _walk(todo.pop()):
+            if x.kind != K.CALL_EXPR or x.referenced is None: continue
+            h = x.referenced.canonical.hash
+            if h in seen or h not in defs: continue
+            seen.add(h); b = _body(defs[h])
+            if b is None: continue
+            if _MAKES.search(src[b.extent.start.offset:b.extent.end.offset]): return True
+            todo.append(b)
+    return False
 
 
 def escape_news(path, flags):
@@ -433,6 +455,7 @@ def escape_news(path, flags):
         body = _body(f)
         if body is None or "Scope" in _txt(src, body): continue
         if f.spelling in callers: continue             # V73: recursive: its nodes belong to the root's Scope, as they are
+        if _makes_more(tu, path, src, body): continue  # V78: the new Scope would own, and free, whatever else is made here
         stmts = _kids(body)
         for i, st in enumerate(stmts):
             if st.kind != K.DECL_STMT: continue
@@ -1094,7 +1117,7 @@ def inline_value(path, flags):
         args = list(call.get_arguments())
         if len(args) != len(ps): continue
         if any(q.type.kind == cl.TypeKind.LVALUEREFERENCE for q in ps): continue
-        subst = {}; decls = []
+        subst = {}; decls = []; plain = True
         pre = h.spelling + "_"
         for q, a in zip(ps, args):
             at = _strip(a)
@@ -1635,7 +1658,9 @@ def _apply_passes(path, flags, good):
     ok = good()
     for name, fn in array_rewrites.install(list(PASSES)):
         before = path.read_bytes()
-        k = fn(path, flags)
+        try: k = fn(path, flags)
+        except (AttributeError, IndexError, KeyError, StopIteration, TypeError, UnboundLocalError, ValueError) as e:       # V78: one rule that fails leaves the text to the others
+            path.write_bytes(before); done.append((name + " failed (" + type(e).__name__ + "):", 1)); continue
         if k and ok and not good():
             if array_rewrites.DEBUG: array_rewrites.refused(path, before, flags, name)
             path.write_bytes(before)
@@ -2010,7 +2035,7 @@ def helper_escape(path, flags):
         callers = {(_enclosing_fn(fns, x).spelling if _enclosing_fn(fns, x) else None) for x in _calls_to(tu, path, f)}
         # the objects keep their lifetime only when every call is made from the root, whose
         # Scope owns them both before and after
-        if not callers or callers != {ROOT}: continue
+        if not callers or callers != {ROOT} or _makes_more(tu, path, src, body, True): continue
         decls = []
         ok = True
         for call in _heap_calls(body):
@@ -4427,6 +4452,8 @@ def lib_calls(path, flags):
                 # the local is the checked code's; the library call that sets it is ordinary code
                 pre.append(f"int {n} = 0;\n{ind}{n} = static_cast<int>({_txt(src, h)});")
                 edits.append((h.extent.start.offset, h.extent.end.offset, n))
+            if len(hits) == 1 and scan is st and _strip(st).hash == hits[0].hash:       # V78: `getchar();` whose result nobody reads
+                edits[-1] = (st.extent.start.offset, _semi_end(src, st.extent.end.offset), ("\n" + ind).join(pre)); continue
             edits.append((st.extent.start.offset, st.extent.start.offset, ("\n" + ind).join(pre) + "\n" + ind))
     if edits: _apply(path, src, edits)
     return len(edits)
@@ -4547,7 +4574,7 @@ def _decl_type_text(tu, path, name, near):
                 if v.kind in (K.VAR_DECL, K.PARM_DECL) and v.spelling == name:
                     return v.type.spelling
     last = re.split(r"\.|->", name)[-1]                    # V75: a field, or a buffer at file scope
-    ts = {v.type.spelling for v, p in _walk(tu.cursor) if v.spelling == last and _mine(v, path) and (v.kind == K.FIELD_DECL and last != name or v.kind == K.VAR_DECL and last == name and p.kind in (K.TRANSLATION_UNIT, K.NAMESPACE))}
+    ts = {v.type.spelling for v, p in _walk(tu.cursor) if v.spelling == last and _mine(v, path) and (v.kind == K.FIELD_DECL or v.kind == K.VAR_DECL and last == name and p.kind in (K.TRANSLATION_UNIT, K.NAMESPACE))}
     return ts.pop() if len(ts) == 1 else None
 
 

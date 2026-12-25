@@ -221,10 +221,32 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
   at the end of a recursive insert becomes `return node(x);`; `new T()` is written with its values; a one-line print template is
   written out where it is called.
 
-Not converted: arrays of `std::complex` or of structs with methods, constructors or fields that are
-not numbers, and `std::sort` with a comparison of the program's own (other than `std::greater`); rows that
-grow in turns; pointer arithmetic on arrays (`a + k` handed on); iterators kept in variables across changes,
-`splice`; exceptions; most templates; virtual functions.
+- (V78) **Every function has a role** (`shapes.roles`): makes, frees, relinks, searches or walks nodes, sorts, a grid, graph rows, a stack or
+  queue, fills or reads an array, text. The roles are printed first, and at the end how many functions of each are certified (`by shape:`).
+- (V78) **`make` or `heap_new` is chosen for each node type**: a type nothing frees one at a time comes from `make` whatever the program does
+  with its other types.
+- (V78) **Links of 2 bytes** (`small_links.py`): the pointers between nodes that come from `make` become `topstack::OptRef16`. This is the very
+  last step, on a certified file, and it is undone unless the file certifies again. Locals and parameters stay plain pointers.
+- (V78) **A second form, chosen by the reason for a refusal** (`second_forms.py`): tried once, kept only if less is refused.
+- (V78) **More container forms**: smart-pointer nodes (`smart_nodes.py`), `std::stack`, `queue` and `deque` of values (`adaptors.py`), `std::sort` and
+  `stable_sort` with ties in the same order (`sorts.py`), the common algorithms with a lambda (`algos.py`), rows that grow in turns and bucket tables
+  (`links_rows.py`), objects with methods kept in a vector and static members (`objects.py`), `Node** table` in a class (`everyday2.py`).
+- (V78) **A table of child pointers in each node** (a trie; `kid_tables.py`) becomes a list of the children there are: a read follows no index.
+- (V78) **C strings and C structs**: `char b[100]` with `strlen`, `strcpy`, `strcat`, `strcmp`, `puts` and `%s` (`c_strings.py`); a struct that owns an
+  array from `malloc`, `realloc` or `calloc`, or a matrix of rows, results through `int** out`, `{.a = 1}` (`c_forms.py`).
+- (V78) **Numbers read out of strings** (`numbers_in_text.py`): `std::stoi`, `stol`, `stoll`. Text that is not a number stops the program, as the
+  exception nobody catches does.
+- (V78) **More of `std::string`** (`string_ops.py`): `insert`, `erase`, `assign`, `starts_with`, `ends_with`, reversed and repeated strings, `s + c`,
+  `to_string` of an unsigned number, `replace`, `sort`, `transform` with `toupper`, iterators; `std::cin >> s` and `std::getline(std::cin, s)` read with
+  `std::getchar`, which shares `std::cin`'s input; so does `std::cin >> ch`. A read that fails leaves `std::cin` failed, as before. One use it had no form for used to leave every string of the file alone.
+- (V78) `*(p + i)`, `*(h->a + i)`, `(p->next)->prev`, `scanf("%d", a + i)`; `int length(node** head)` that only reads; `using integer = unsigned long;`;
+  a `throw` in a program that catches nothing is `std::abort()`.
+- (V78) `TOPSTACK_CONVERT_MEMORY=5000` limits the tool to that many MB: a file of deep templates (`std::variant` of itself) can want more than 5 GB.
+- (V78) A rule that fails is skipped; it used to end the conversion. A function whose last statement is a call of itself with the `return` forgotten
+  returns that call, and the tool says so.
+
+Not converted: arrays of `std::complex`; iterators kept in variables across changes, `splice`; pointer arithmetic on arrays (`a + k`
+handed on); exceptions; most templates; virtual functions; `std::map` with a comparison of its own.
 
 Every rewrite keeps the program's behaviour, except that a failed `push` or an added null test
 stops where the original would run out of memory or crash. The tool still adds null tests for

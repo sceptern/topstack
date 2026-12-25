@@ -713,8 +713,9 @@ def _wide_bound(u, c):
 def _swapper(u, f):
     """V75: `void swap(int& a, int& b) { int t = a; a = b; b = t; }`, whatever its name."""
     ps = list(f.get_arguments()); b = _kids(_body(f)) if _body(f) is not None else []
-    if len(ps) != 2 or len(b) != 3 or not all(q.type.kind == TK.LVALUEREFERENCE and _scalar(q.type.get_pointee()) for q in ps): return False
+    if len(ps) != 2 or len(b) not in (3, 4) or not all(q.type.kind == TK.LVALUEREFERENCE and _scalar(q.type.get_pointee()) for q in ps): return False
     t = re.sub(r"\s+", "", u.src[b[0].extent.start.offset:_body(f).extent.end.offset - 1].decode(errors="replace"))
+    t = re.sub(r"^[a-z]+?(\w+);\1=", r"int\1=", t)                      # V78: `int t; t = a;`
     x, y = ps[0].spelling, ps[1].spelling
     return any(re.fullmatch(rf"\w+?(\w+)={p};{p}={q};{q}=(\w+);", t) and re.search(rf"={q};{q}=(\w+);$", t)[1] in re.match(rf"(\w+)={p};", t)[1] for p, q in ((x, y), (y, x)))
 
@@ -1181,6 +1182,24 @@ def _angle_end(src, o):
 _ARRAYISH = re.compile(r"\bnew\b|\bstd\s*::|\[|\bvector\b|\bcout\b|\bassert\b|\*")
 
 
+def _template_copies(u, c, name, insts):
+    src = u.src; lo, hi = c.extent.start.offset, _semi_end(src, c.extent.end.offset); body = src[lo:hi].decode()
+    if any(x.semantic_parent is not None and x.semantic_parent.hash == c.hash and x.lexical_parent is not None and x.lexical_parent.hash != c.hash for x, _ in _walk(u.tu.cursor)): return None
+    norm = lambda t: re.sub(r"\s", "", t).replace("std::basic_string<char>", "std::string").replace("std::", "")
+    key_ = {tuple(norm(x) for x in i): f"{name}_{k}" for k, i in enumerate(insts, 1)}
+    if any(f"{n}".encode() in src for n in key_.values()): return None
+    ed = [(lo, hi, "\n".join(re.sub(rf"\b{name}\b", n, body) for n in key_.values()))]
+    code = re.sub(rb'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', lambda m: b" " * len(m[0]), src, flags=re.S)
+    for m in re.finditer(rb"\b" + name.encode() + rb"\b", code):
+        if lo <= m.start() < hi: continue
+        e = _angle_end(src, m.end())
+        if e == m.end(): return None
+        a = tuple(norm(x) for x in cr._split_top(src[m.end():e].decode().strip()[1:-1]))
+        if a not in key_: return None
+        ed.append((m.start(), m.end(), key_[a]))
+    return sorted(ed)
+
+
 def write_instances(path, flags):
     """A function template that works on arrays, or a class template, used with at most four
     different argument lists becomes one ordinary function (or class) per list, `f_1`, `f_2` when
@@ -1194,7 +1213,7 @@ def write_instances(path, flags):
         for c in u.templates:
             if c.kind == K.CLASS_TEMPLATE_PARTIAL_SPECIALIZATION or b"..." in src[c.extent.start.offset:c.extent.end.offset].split(b"{")[0]: return done
             ps = _tparams(c); head = _after_head(u, c)
-            if not ps or head is None or not (_ARRAYISH.search(u.text(c)) or re.search(r"\b(begin|end|first|last)\b|[Ii]ter", u.text(c))): continue
+            if not ps or head is None or not (EVERY_FILE[0] or _ARRAYISH.search(u.text(c)) or re.search(r"\b(begin|end|first|last)\b|[Ii]ter", u.text(c))): continue
             if any(o.hash != c.hash and o.spelling == c.spelling for o in u.templates): continue
             edits, name = [], c.spelling
             if c.kind == K.FUNCTION_TEMPLATE:
@@ -1234,6 +1253,14 @@ def write_instances(path, flags):
                     if d is None or d.kind not in (K.STRUCT_DECL, K.CLASS_DECL) or d.spelling != name or d.location.offset != c.location.offset: continue
                     a = tuple(ty.get_template_argument_type(i).get_canonical().spelling for i in range(ty.get_num_template_arguments()))
                     if a and all(a) and a not in insts and not set(ps) & set(re.findall(r"\w+", " ".join(a))) and "type-parameter" not in " ".join(a): insts.append(a)
+                # V78: another template that uses this one goes first: what it will use it with is not written yet
+                if any(o.hash != c.hash and re.search(rf"\b{name}\s*<", u.text(o)) for o in u.templates): continue
+                if 2 <= len(insts) <= 4 and all(len(i) == len(ps) for i in insts):       # V78: one copy of the template for each, which the next rounds write out
+                    ed = _template_copies(u, c, name, insts)
+                    if ed:
+                        _apply(path, src, ed)
+                        if _parse(path, flags)[1]: path.write_bytes(old); continue
+                        step = True; done += 1; break
                 if len(insts) != 1 or len(insts[0]) != len(ps): continue
                 m = dict(zip(ps, insts[0]))
                 outs = [x for x, p in _walk(u.tu.cursor) if x.semantic_parent is not None and x.semantic_parent.hash == c.hash
@@ -1762,9 +1789,10 @@ def pairs(path, flags):
     u = Unit(path, flags)
     if u.errs: return 0
     src = u.src.decode("latin-1")
-    pat = r"std::pair\s*<\s*([\w ]+?)\s*,\s*([\w ]+?)\s*>"
+    pat = r"(?<![\w:])(?:std::)?pair\s*<\s*([\w ]+?)\s*,\s*([\w ]+?)\s*>"
+    src0 = src; src = re.sub(r"(?<![\w:])pair(?=\s*<)", "std::pair", src); src = re.sub(r"(?<![\w:.])make_pair(?=\s*\()", "std::make_pair", src) if "using namespace std" in src else src      # V78
     kinds = {re.sub(r"\s+", " ", m.group(0)): (m.group(1), m.group(2)) for m in re.finditer(pat, src)}
-    if not kinds or not re.search(r"std::vector\s*<\s*" + pat + r"|new\s+" + pat, src): return 0
+    if not kinds: return 0
     if re.search(r"\b(tie|get\s*<|map\s*<|priority_queue|set\s*<|less\s*<|greater\s*<)", src): return 0
     ok = {"int", "long", "long long", "double", "float", "char", "bool", "unsigned", "unsigned int", "short", "std::size_t", "size_t", "int32_t", "int64_t"}
     if any(a not in ok or b not in ok for a, b in kinds.values()): return 0
@@ -1772,11 +1800,22 @@ def pairs(path, flags):
     for a, b in kinds.values(): names[(a, b)] = "topstack_pair_" + "_".join(x.replace("std::", "").replace(" ", "_") for x in (a, b))
     new = re.sub(pat, lambda m: names[(m.group(1), m.group(2))], src)
     if "make_pair" in new:
-        if len(names) != 1: return 0
+        # V78: a returned one is of the function's type
+        f = {}
+        for x in u.fns:
+            m = re.fullmatch(pat, " ".join(x.result_type.spelling.split()).replace("unsigned int", "unsigned"))
+            if m and (m[1], m[2]) in names:
+                for r, _ in _walk(_body(x)):
+                    if r.kind == K.RETURN_STMT and "make_pair" in u.text(r): f.setdefault(re.sub(r"\s", "", u.text(r)), names[(m[1], m[2])])
+        for r, n in f.items():
+            for m in reversed(list(re.finditer(r"return\s*\(?\s*std::make_pair\s*\(", new))):
+                e = cr._match_paren(new, m.end() - 1)
+                if re.sub(r"\s", "", new[m.start():e]) .replace("std::", "") == r.replace("std::", ""): new = new[:m.start()] + "return " + n + "{" + new[m.end():e - 1] + "}" + new[e:]
+        if "make_pair" in new and len(names) != 1: return 0
         nm = next(iter(names.values()))
         while (m := re.search(r"std::make_pair\s*\(", new)):
             e = cr._match_paren(new, m.end() - 1); new = new[:m.start()] + nm + "{" + new[m.end():e - 1] + "}" + new[e:]
-    if "std::pair" in new: return 0
+    if re.search(r"\bpair\s*<", new): return 0
     # std::sort needs the order std::pair has, until vectors_to_bufs replaces the sort
     less = lambda n: (f"{_LESS}static bool operator<(const {n}& a, const {n}& b) {{ return a.first < b.first || (!(b.first < a.first) && a.second < b.second); }}\n"
                       if "std::sort" in src else "")
@@ -2445,7 +2484,7 @@ def _heavy(u):
     out = set()
     for f in u.fns:
         if any(_vec_of(a.type) or _svec(a.type) for a in f.get_arguments()) or _needs_bool(u, f): out.add(f.canonical.hash)
-        if any(a.type.kind == TK.LVALUEREFERENCE for a in f.get_arguments()): out.add(f.canonical.hash)
+        if any(a.type.kind == TK.LVALUEREFERENCE or a.type.get_canonical().kind == TK.RECORD and _plain_struct(a.type) for a in f.get_arguments()): out.add(f.canonical.hash)     # V78: or a struct
         for x, _ in _walk(_body(f)):
             if x.kind == K.WHILE_STMT or x.kind == K.CXX_THIS_EXPR: out.add(f.canonical.hash)
             if x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.canonical.hash == f.canonical.hash: out.add(f.canonical.hash)
@@ -2470,9 +2509,12 @@ def _heavy_calls(u, heavy, lib=False):
             and (c.referenced.canonical.hash in heavy or lib and _is_lib(u, c) and not _math(u, c)) and u.fn(c) is not None]
 
 
+EVERY_FILE = [False]                 # V78: second_forms turns these passes on in a file they leave alone
+
+
 def _uses_array(u):
     """The file works on arrays or vectors of numbers: these passes leave other files alone."""
-    return any(c.kind in (K.VAR_DECL, K.PARM_DECL, K.FIELD_DECL) and _mine(c, u.path) and (_vec_of(c.type) or _svec(c.type)) for c, _ in _walk(u.tu.cursor))
+    return EVERY_FILE[0] or any(c.kind in (K.VAR_DECL, K.PARM_DECL, K.FIELD_DECL) and _mine(c, u.path) and (_vec_of(c.type) or _svec(c.type)) for c, _ in _walk(u.tu.cursor))
 
 
 def open_conditions(path, flags, heavy=None):
@@ -2654,6 +2696,15 @@ def install(passes):
     passes.insert(0, ("line_ends", sm.line_ends))
     passes.insert(at("flat_namespaces") + 1, ("overloads", sm.overloads))
     passes.insert(at("ref_ptr_params"), ("ptr_ptr_params", sm.ptr_ptr_params))
+    import links                                                                                   # V78
+    passes.insert(at("ptr_ptr_params"), ("link_pointers", links.link_pointers))
+    import text_fields, struct_values
+    passes[at("struct_uses"):at("struct_uses")] = [("struct_arrays", struct_values.struct_arrays), ("struct_values", struct_values.struct_values), ("const_struct_params", struct_values.const_struct_params)]
+    passes[at("cout_args"):at("cout_args")] = [("range_values", text_fields.range_values), ("str_fields", text_fields.str_fields)]
+    passes.insert(at("cout_args"), ("str_inits", text_fields.str_inits))
+    passes.insert(at("cout_args"), ("small_steps", sm.small_steps))
+    passes.insert(0, ("plain_escapes", text_fields.plain_escapes))
+    passes += [("literal_defaults", text_fields.literal_defaults), ("fields_first", text_fields.fields_first)]
     passes.insert(at("rec_calls"), ("rec_ptr_params", sm.rec_ptr_params))
     passes.insert(at("ptr_ternary"), ("pointer_tests", sm.pointer_tests))
     passes.insert(at("lib_calls"), ("abs_values", sm.abs_values))
@@ -2708,4 +2759,42 @@ def install(passes):
     passes.insert(at("anon_objects"), ("plain_class_names", cf.plain_class_names)); passes.insert(at("anon_objects"), ("plain_methods", cf.plain_methods))
     passes.insert(at("vectors_to_bufs") + 1, ("small_tables_back", pe.small_tables_back)); passes.insert(at("size_loops"), ("called_ranges", ev.called_ranges)); passes.insert(at("flat_matrices") + 1, ("row_vectors", rw.row_vectors)); passes.insert(at("row_vectors") + 1, ("index_calls", ev.index_calls)); passes.insert(at("row_vectors") + 1, ("vector_copies", vf.vector_copies)); passes.insert(at("size_loops"), ("pushed_text", ev.pushed_text))
     passes.insert(at("null_flip"), ("same_casts", cr_.same_casts))
+    import adaptors
+    passes.insert(at("lists_as_vectors"), ("adaptors", adaptors.adaptors))
+    import constants
+    passes[0:0] = [("digit_marks", constants.digit_marks), ("const_globals", constants.const_globals), ("nested_structs", text_fields.nested_structs)]
+    import sorts
+    import algos, links_rows, string_forms
+    passes.insert(at("const_globals") + 1 if any(p[0] == "const_globals" for p in passes) else 0, ("string_forms", string_forms.string_forms))
+    passes[at("adaptors") + 1:at("adaptors") + 1] = [("sorts", sorts.sorts), ("algos", algos.algos), ("link_rows", links_rows.link_rows)]
+    import objects
+    i = at("inline_members") + 1
+    passes[i:i] = [("lone_virtuals", objects.lone_virtuals), ("static_members", objects.static_members), ("plain_objects", objects.plain_objects), ("element_refs", objects.element_refs)]
+    import links
+    passes.insert(at("ptr_ptr_params"), ("valued_ref_params", links.valued_ref_params))
+    import everyday2 as e2
+    passes[0:0] = [(f.__name__, f) for f in (e2.remade_params, e2.uncaught, e2.shown_ranges, e2.assign_ifs, e2.inner_using, e2.tagged_aliases, e2.using_names, e2.plain_parens, e2.star_index, e2.new_vectors, e2.list_vectors)]
+    import c_strings
+    passes[6:6] = [("letter_math", c_strings.letter_math), ("c_strings", c_strings.c_strings)]
+    import kid_tables
+    passes[6:6] = [("kid_tables", kid_tables.kid_tables)]
+    passes.insert(at("hoist_calls"), ("hoist_gets", kid_tables.hoist_gets))
+    import numbers_in_text as nt
+    passes.insert(at("string_forms"), ("text_numbers", nt.text_numbers))
+    passes.insert(at("brace_all") + 1, ("string_choices", nt.string_choices))
+    import c_forms
+    passes[0:0] = [("scalar_aliases", c_forms.scalar_aliases), ("named_inits", c_forms.named_inits), ("out_arrays", c_forms.out_arrays)]
+    passes.insert(at("owner_refs"), ("split_decls", cr.split_decls))
+    passes.insert(at("owner_refs"), ("struct_matrices", c_forms.struct_matrices))
+    passes.insert(at("owner_refs"), ("struct_buffers", c_forms.struct_buffers))
+    passes.insert(at("struct_buffers"), ("owner_refs", ow.owner_refs))             # before it too: a `malloc` tested for null is easier to read than a vector
+    passes.insert(at("ptr_ptr_params"), ("read_heads", c_forms.read_heads))
+    passes.insert(at("struct_buffers") + 2, ("split_objects", c_forms.split_objects))
+    passes.insert(at("strs"), ("brace_strings", e2.brace_strings))
+    passes.insert(at("strs"), ("field_deletes", e2.field_deletes))
+    import string_ops
+    passes.insert(at("text_numbers"), ("string_iterators", string_ops.string_iterators))
+    passes.insert(at("text_numbers"), ("string_ops", string_ops.string_ops))
+    passes.insert(at("text_numbers"), ("read_chars", string_ops.read_chars))
+    passes.insert(at("static_locals"), ("returned_texts", string_ops.returned_texts))
     return passes

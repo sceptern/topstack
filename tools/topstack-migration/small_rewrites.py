@@ -62,6 +62,16 @@ def _set_last(f, q):
     return True
 
 
+def _with_outs(src, st, blk, outs, ps):
+    """`p = e; done = true; return;` as `done = true; return e;`: what follows p's assignment and sets a number the caller reads."""
+    e = _txt(src, _kids(st)[1]); keep = ""
+    for s in _kids(blk):
+        if s.extent.start.offset <= st.extent.start.offset or s.kind == K.RETURN_STMT: continue
+        if any(re.search(rf"\b{re.escape(o)}\b", _txt(src, s)) for o in outs): keep += _txt(src, s).rstrip(";") + "; "
+    if keep and any(re.search(rf"\b{re.escape(o)}\b", e) for o in outs): keep = f"{_ty(ps[0].type)}; "          # (does not compile: the pass is undone)
+    return f"{keep}return {e};"
+
+
 def ref_field_args(path, flags):
     """`void f(T*& p, ...)` whose calls hand it a variable or a field `q->g`: as ref_ptr_params, and
     `f(q->g, x);` becomes `q->g = f(q->g, x);`. Only when p is the function's only way to memory (no
@@ -73,7 +83,8 @@ def ref_field_args(path, flags):
         if h.spelling in ("main", ROOT) or h.result_type.kind != TK.VOID: continue
         ps = list(h.get_arguments())
         refs = [i for i, q in enumerate(ps) if q.type.kind == TK.LVALUEREFERENCE and q.type.get_pointee().get_canonical().kind == TK.POINTER]
-        if len(refs) != 1 or any(i != refs[0] and q.type.get_canonical().kind in (TK.POINTER, TK.LVALUEREFERENCE, TK.RVALUEREFERENCE)
+        outs = [i for i, q in enumerate(ps) if q.type.kind == TK.LVALUEREFERENCE and q.type.get_canonical().get_pointee().kind in (TK.BOOL, TK.INT, TK.UINT, TK.LONG, TK.ULONG, TK.LONGLONG, TK.ULONGLONG, TK.CHAR_S, TK.FLOAT, TK.DOUBLE)]
+        if len(refs) != 1 or any(i != refs[0] and i not in outs and q.type.get_canonical().kind in (TK.POINTER, TK.LVALUEREFERENCE, TK.RVALUEREFERENCE)
                                  for i, q in enumerate(ps)): continue
         k = refs[0]; q = ps[k]; body = _body(h)
         if any(y.kind == K.DECL_REF_EXPR and y.referenced is not None and y.referenced.kind == K.VAR_DECL and y.referenced.semantic_parent is not None
@@ -92,6 +103,9 @@ def ref_field_args(path, flags):
                     field = True
                 elif a.kind != K.DECL_REF_EXPR or a.referenced is None or a.referenced.semantic_parent is None \
                         or a.referenced.semantic_parent.kind == K.TRANSLATION_UNIT: ok = False; break
+                # (V78) a number handed back goes to a variable of the caller, which no node can be
+                o = [_strip(z) for i, z in enumerate(x.get_arguments()) if i in outs]
+                if any(z.kind != K.DECL_REF_EXPR or z.referenced is None or z.referenced.kind not in (K.VAR_DECL, K.PARM_DECL) or z.referenced.semantic_parent is None or z.referenced.semantic_parent.kind in (K.TRANSLATION_UNIT, K.NAMESPACE) for z in o): ok = False; break
                 others = [y for i, z in enumerate(x.get_arguments()) if i != k for y, _ in _walk(z)]
                 if any(y.kind in (K.CALL_EXPR, K.UNARY_OPERATOR, K.COMPOUND_ASSIGNMENT_OPERATOR) for y in others): ok = False; break
                 sites.append((x, _txt(src, a)))
@@ -109,7 +123,7 @@ def ref_field_args(path, flags):
             if blk.kind != K.COMPOUND_STMT: continue
             for st in _kids(blk):
                 if _op(st) == "=" and _strip(_kids(st)[0]).kind == K.DECL_REF_EXPR and _strip(_kids(st)[0]).referenced.hash == q.hash:
-                    cuts.append((st.extent.start.offset, _semi_end(src, _kids(blk)[-1].extent.end.offset), f"return {_txt(src, _kids(st)[1])};", blk)); break
+                    cuts.append((st.extent.start.offset, _semi_end(src, _kids(blk)[-1].extent.end.offset), _with_outs(src, st, blk, [ps[i].spelling for i in outs], ps), blk)); break
         for r, _ in _walk(body):
             if r.kind == K.RETURN_STMT and not _in_lambda(r) and not any(a <= r.extent.start.offset < b for a, b, _, _ in cuts):
                 edits.append((r.extent.start.offset, _semi_end(src, r.extent.end.offset), f"return {q.spelling};"))
@@ -448,5 +462,32 @@ def main_code_back(path, flags):
         if x.kind == K.RETURN_STMT and not _in_lambda(x) and re.fullmatch(r"return\s+0", _txt(src, x).strip()): edits.append((x.extent.start.offset, x.extent.end.offset, "return std::atoi(topstack_code())"))
     ks = _kids(_body(m))
     if not ks or ks[-1].kind != K.RETURN_STMT: edits.append((m.extent.end.offset - 1, m.extent.end.offset - 1, "    return std::atoi(topstack_code());\n"))
+    if edits: _apply(path, src, edits)
+    return len(edits)
+
+
+# ---------------------------------------------------------------- small_steps
+def small_steps(path, flags):
+    """V78: `c++;` and `c += k;` of a char or a short say the conversion back that C++ makes: `c = static_cast<unsigned char>(c + 1);`."""
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    small = {TK.UCHAR: "unsigned char", TK.SCHAR: "signed char", TK.CHAR_S: "char", TK.CHAR_U: "char", TK.SHORT: "short", TK.USHORT: "unsigned short"}
+    for blk, stmts in _stmt_lists(tu, path):
+        for st in stmts:
+            s = _strip(st)
+            if s.kind not in (K.UNARY_OPERATOR, K.COMPOUND_ASSIGNMENT_OPERATOR): continue
+            x = _strip(_kids(s)[0]); T = small.get(x.type.get_canonical().kind)
+            if T is None or x.kind != K.DECL_REF_EXPR: continue
+            t = _txt(src, s).strip(); n = _txt(src, x)
+            if s.kind == K.UNARY_OPERATOR:
+                m = re.fullmatch(rf"(?:(\+\+|--)\s*{n}|{n}\s*(\+\+|--))", t)
+                if not m: continue
+                e = f"{n} {(m[1] or m[2])[0]} 1"
+            else:
+                m = re.fullmatch(rf"{n}\s*([-+*/%&|^]|<<|>>)=\s*(.+)", t, re.S)
+                if not m or _kids(s)[1].type.get_canonical().kind in (TK.FLOAT, TK.DOUBLE): continue
+                e = f"{n} {m[1]} ({m[2]})"
+            edits.append((s.extent.start.offset, s.extent.end.offset, f"{n} = static_cast<{T}>({e})"))
     if edits: _apply(path, src, edits)
     return len(edits)

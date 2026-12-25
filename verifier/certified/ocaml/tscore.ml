@@ -7635,33 +7635,45 @@ let alloc_elem ss k n0 =
                      | _ -> ex ss k n0 (snd ke))
                   | None -> ex ss k n0 (snd ke)))))
            (combine (seq 0 (length es)) es))
-         (flat_map (fun kp ->
-           let k0 = fst kp in
-           (match nth_error lks k0 with
-            | Some b ->
-              if b
-              then (match nth_error es k0 with
-                    | Some e ->
-                      (match e with
-                       | XPtrOf q ->
-                         (SAlloc ((snd kp), (id o), (EConst
-                           Zbig.zero))) :: ((SLinkStore ((snd kp),
-                           (id (first_ptr q)))) :: [])
-                       | _ ->
-                         if is_self e
-                         then (match dst with
-                               | [] -> SStop :: []
-                               | p0 :: _ ->
-                                 (SAlloc ((snd kp), (id o), (EConst
-                                   Zbig.zero))) :: ((SLinkStore ((snd kp),
-                                   p0)) :: []))
-                         else (SAlloc ((snd kp), (id o), (EVar
-                                (tmp k0)))) :: [])
-                    | None ->
-                      (SAlloc ((snd kp), (id o), (EVar (tmp k0)))) :: [])
-              else (SAlloc ((snd kp), (id o), (EVar (tmp k0)))) :: []
-            | None -> (SAlloc ((snd kp), (id o), (EVar (tmp k0)))) :: []))
-           (combine (seq 0 (length dst)) dst)))
+         (app
+           (map (fun kp ->
+             let k0 = fst kp in
+             (match nth_error lks k0 with
+              | Some b ->
+                if b
+                then (match nth_error es k0 with
+                      | Some e ->
+                        (match e with
+                         | XPtrOf _ ->
+                           SAlloc ((snd kp), (id o), (EConst Zbig.zero))
+                         | _ ->
+                           if is_self e
+                           then SAlloc ((snd kp), (id o), (EConst Zbig.zero))
+                           else SAlloc ((snd kp), (id o), (EVar (tmp k0))))
+                      | None -> SAlloc ((snd kp), (id o), (EVar (tmp k0))))
+                else SAlloc ((snd kp), (id o), (EVar (tmp k0)))
+              | None -> SAlloc ((snd kp), (id o), (EVar (tmp k0)))))
+             (combine (seq 0 (length dst)) dst))
+           (flat_map (fun kp ->
+             let k0 = fst kp in
+             (match nth_error lks k0 with
+              | Some b ->
+                if b
+                then (match nth_error es k0 with
+                      | Some e ->
+                        (match e with
+                         | XPtrOf q ->
+                           (SLinkStore ((snd kp), (id (first_ptr q)))) :: []
+                         | _ ->
+                           if is_self e
+                           then (match dst with
+                                 | [] -> SStop :: []
+                                 | p0 :: _ ->
+                                   (SLinkStore ((snd kp), p0)) :: [])
+                           else [])
+                      | None -> [])
+                else []
+              | None -> [])) (combine (seq 0 (length dst)) dst))))
 
 (** val wide_ty : ety -> bool **)
 
@@ -9385,8 +9397,9 @@ let ty ss fs =
                 | Some p2 ->
                   let (_, l) = p2 in
                   (match l with
+                   | LS _ -> None
                    | LP _ -> Some TyBool
-                   | _ -> None)
+                   | LL (_, opt, _) -> if opt then Some TyBool else None)
                 | None -> None)
           else None
         | None -> None)
@@ -163729,7 +163742,7 @@ let bounds_ok_pt p =
 
 type hints0 = { ks : (int -> int option list);
                 tp : (pvar -> (int * int) option); tv : (var -> int option);
-                ot : (oname -> int option) }
+                ot : (oname -> int option); rg : (int -> oname option) }
 
 type atm =
 | AP0 of pvar
@@ -163928,7 +163941,13 @@ let rec safe h ops d = function
 | EArith (_, a, b) -> (&&) (safe h ops d a) (safe h ops d b)
 | EWrap (_, a, b) -> (&&) (safe h ops d a) (safe h ops d b)
 | ELin (_, _, a) -> safe h ops d a
-| EQuot (_, a, b) -> (&&) (safe h ops d a) (lit_ok0 b)
+| EQuot (_, a, b) ->
+  (&&) (safe h ops d a)
+    ((||) (lit_ok0 b)
+      (match cev d b with
+       | Some c ->
+         (&&) (negb (Z.eqb c Zbig.zero)) (negb (Z.eqb c (Zbig.neg Zbig.one)))
+       | None -> false))
 | EFits (_, a, b) -> (&&) (safe h ops d a) (safe h ops d b)
 | EBin (_, a, b) -> (&&) (safe h ops d a) (safe h ops d b)
 | EMod (_, _, a) -> safe h ops d a
@@ -164986,7 +165005,6 @@ let rec an0 h n0 cx tl0 ops ds s =
     | [] -> Some []
     | _ :: _ ->
       (match s with
-       | SSkip -> Some ds
        | SSeq (a, b) ->
          (match a with
           | SAlloc (p, o, _) ->
@@ -165001,7 +165019,11 @@ let rec an0 h n0 cx tl0 ops ds s =
             let node = match h.ot o with
                        | Some _ -> false
                        | None -> true in
-            if (&&) (memo ops o) (Nat.ltb 0 (sz h t))
+            if (&&) ((&&) (memo ops o) (Nat.ltb 0 (sz h t)))
+                 ((||) (negb node)
+                   (match h.rg t with
+                    | Some o' -> (=) o o'
+                    | None -> true))
             then (match each ds (fun d ->
                           match group h ops d o t node (h.ks t) 0 s with
                           | Some p0 ->
@@ -165134,6 +165156,7 @@ let rec an0 h n0 cx tl0 ops ds s =
                  else None
                | None ->
                  if tl0 then an0 h n1 cx true (o :: ops) ds b else None)
+       | SAlloc (_, _, _) -> None
        | SAddr (p, o, i) ->
          (match h.tp p with
           | Some _ -> None
@@ -165203,7 +165226,6 @@ let rec an0 h n0 cx tl0 ops ds s =
             then Some ds
             else None
           | None -> None)
-       | SIsland _ -> Some ds
        | SStop -> Some []
        | SInputOr (x, b) ->
          (match h.tv x with
@@ -165229,6 +165251,27 @@ let rec an0 h n0 cx tl0 ops ds s =
                (fun _ -> None)
                n2)
           | None -> None)
+       | SLinkStore (p, q) ->
+         (match h.tp p with
+          | Some p0 ->
+            let (t, j) = p0 in
+            if (&&)
+                 (match h.tp q with
+                  | Some p1 ->
+                    let (t', _) = p1 in
+                    (match h.rg t with
+                     | Some a ->
+                       (match h.rg t' with
+                        | Some b -> (=) a b
+                        | None -> false)
+                     | None -> false)
+                  | None -> false)
+                 (forallb (fun d ->
+                   (&&) (nn d p)
+                     (fits_kind h ops d (kind_at h t j) (EPtrVal q))) ds)
+            then Some ds
+            else None
+          | None -> None)
        | SCallF (fr, args, res0, dst, b) ->
          if (&&) (forallb (args_ok0 h ops args) ds) (res_typed h res0 dst)
          then (match an0 h n1 (Some (((fr, res0), b), ops)) false ops
@@ -165250,7 +165293,7 @@ let rec an0 h n0 cx tl0 ops ds s =
             then Some (map (after_call fr args dst b) ds)
             else None
           | None -> None)
-       | _ -> None))
+       | _ -> Some ds))
     n0
 
 (** val size0 : stmt -> int **)
@@ -165322,7 +165365,7 @@ let grow_tv h l t =
 
 let with_tv h t =
   { ks = h.ks; tp = h.tp; tv = (fun x ->
-    option_map snd (find (fun y -> (=) (fst y) x) t)); ot = h.ot }
+    option_map snd (find (fun y -> (=) (fst y) x) t)); ot = h.ot; rg = h.rg }
 
 (** val trim_tv :
     hints0 -> (var * expr) list -> (var * int) list -> (var * int) list **)
@@ -165379,12 +165422,42 @@ let rec node_owners h = function
 | SCallF (_, _, _, _, b) -> node_owners h b
 | _ -> []
 
+(** val has_link : stmt -> bool **)
+
+let rec has_link = function
+| SSeq (a, b) -> (||) (has_link a) (has_link b)
+| SIf (_, a, b) -> (||) (has_link a) (has_link b)
+| SWhile (_, b) -> has_link b
+| SOwner (_, _, _, b) -> has_link b
+| SInputOr (_, b) -> has_link b
+| SLinkStore (_, _) -> true
+| SCallF (_, _, _, _, b) -> has_link b
+| _ -> false
+
+(** val made_in : hints0 -> stmt -> (int * oname) list **)
+
+let rec made_in h = function
+| SSeq (a, b) -> app (made_in h a) (made_in h b)
+| SIf (_, a, b) -> app (made_in h a) (made_in h b)
+| SWhile (_, b) -> made_in h b
+| SOwner (_, _, _, b) -> made_in h b
+| SAlloc (p, o, _) ->
+  (match h.tp p with
+   | Some p0 -> let (t, _) = p0 in (t, o) :: []
+   | None -> [])
+| SInputOr (_, b) -> made_in h b
+| SCallF (_, _, _, _, b) -> made_in h b
+| _ -> []
+
 (** val infer_ot : hints0 -> stmt -> hints0 **)
 
 let infer_ot h p =
   let ns = node_owners h p in
   { ks = h.ks; tp = h.tp; tv = h.tv; ot = (fun o ->
-  if existsb ((=) o) ns then None else h.ot o) }
+  if existsb ((=) o) ns then None else h.ot o); rg = (fun t ->
+  if has_link p
+  then option_map snd (find (fun y -> (=) (fst y) t) (made_in h p))
+  else None) }
 
 (** val arena_ok : hints0 -> stmt -> bool **)
 
@@ -165597,8 +165670,9 @@ let ty_leaves ss c =
     | Some d ->
       map (fun pl ->
         match snd pl with
+        | LS _ -> None
         | LP t -> Some (ty_code0 ss t)
-        | _ -> None) (lvs ss (TyStruct d.sd_name))
+        | LL (_, _, t) -> Some (ty_code0 ss t)) (lvs ss (TyStruct d.sd_name))
     | None -> [])
     c
 
@@ -165627,7 +165701,7 @@ let arena_hints f rt =
   { ks = (ty_leaves ss); tp = (find1 ptrs); tv = (fun _ -> None); ot =
   (fun o -> Some (match find1 bufs o with
                   | Some c -> c
-                  | None -> 0)) }
+                  | None -> 0)); rg = (fun _ -> None) }
 
 (** val arena_root : file -> fn -> bool **)
 

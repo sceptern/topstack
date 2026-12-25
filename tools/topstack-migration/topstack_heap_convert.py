@@ -31,7 +31,7 @@ anyway, and the check is run again. Each removal is reported: memory then comes 
 the Scope's brace rather than at the delete.
 """
 from __future__ import annotations
-import argparse, functools, gc, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, atexit, functools, gc, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 from clang import cindex as cl
 
@@ -57,13 +57,44 @@ def system_includes(cxx="c++"):
 _PARSED = {}
 
 
+_PCH, _PCH_DIR = [], None
+
+
+def header_cache(text, args):
+    """V78: the options that load the file's own `#include <...>` lines precompiled, which is most of the time a parse takes. A cache made for some of
+    the file's headers serves it; one made for headers it does not name never does. None for a file that has a macro, a #pragma or an #if in front of an include."""
+    global _PCH_DIR
+    if os.environ.get("TOPSTACK_NO_HEADER_CACHE"): return []
+    t = re.sub(r"//[^\n]*|/\*.*?\*/", "", text.decode(errors="replace"), flags=re.S)
+    d = re.findall(r"^[ \t]*#[ \t]*(\w+)[ \t]*(.*)$", t, re.M); last = max((i for i, (w, _) in enumerate(d) if w == "include"), default=-1)
+    if last < 0 or any(w != "include" for w, _ in d[:last]): return []
+    inc = list(dict.fromkeys(x.strip() for w, x in d[:last + 1] if x.startswith("<") and x.strip().endswith(">")))
+    if not any(x in ("<iostream>", "<vector>", "<string>", "<map>", "<algorithm>", "<sstream>", "<functional>", "<regex>", "<memory>") or "topstack/" in x for x in inc): return []
+    base = tuple(a for a in args)
+    for have, b, f in _PCH:
+        if b == base and have <= set(inc) and len(inc) - len(have) <= 3: return ["-Xclang", "-include-pch", "-Xclang", f] if f else []
+    if _PCH_DIR is None:
+        _PCH_DIR = tempfile.mkdtemp(prefix="topstack_pch"); atexit.register(shutil.rmtree, _PCH_DIR, True)
+    h = Path(_PCH_DIR) / f"h{len(_PCH)}.hpp"; f = str(h.with_suffix(".pch"))
+    h.write_text("".join(f"#include {x}\n" for x in inc))
+    try:
+        tu = cl.Index.create().parse(str(h), args=["-xc++-header", *args], options=0)
+        if any(x.severity >= cl.Diagnostic.Error for x in tu.diagnostics): f = ""
+        else: tu.save(f)
+    except (cl.TranslationUnitLoadError, cl.TranslationUnitSaveError): f = ""
+    _PCH.append((set(inc), base, f))
+    return ["-Xclang", "-include-pch", "-Xclang", f] if f else []
+
+
 def parse(path: Path, flags):
     """Parses a file; a file parsed before with the same text and flags gives the same tree (most
     passes change nothing, so the next pass would parse the same text again)."""
     args = list(flags) + system_includes()
     key = (str(path), Path(path).read_bytes(), tuple(args))
     if key not in _PARSED:
-        tu = cl.Index.create().parse(str(path), args=args, options=cl.TranslationUnit.PARSE_PRECOMPILED_PREAMBLE)
+        pre = header_cache(key[1], args)
+        try: tu = cl.Index.create().parse(str(path), args=[*pre, *args], options=0 if pre else cl.TranslationUnit.PARSE_PRECOMPILED_PREAMBLE)
+        except cl.TranslationUnitLoadError: tu = cl.Index.create().parse(str(path), args=args)
         errs = [d for d in tu.diagnostics if d.severity >= cl.Diagnostic.Error]
         while len(_PARSED) >= 2: _PARSED.pop(next(iter(_PARSED)))
         gc.collect()          # a dropped tree is held by cycles, and can be 100 MB
@@ -357,7 +388,9 @@ def hoist_print_args(path: Path, flags):
             while x.kind == K.UNEXPOSED_EXPR and len(list(x.get_children())) == 1: x = next(x.get_children())
             if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.kind in (K.VAR_DECL, K.PARM_DECL): continue
             if x.kind in (K.INTEGER_LITERAL, K.STRING_LITERAL, K.CHARACTER_LITERAL, K.FLOATING_LITERAL): continue
-            ty = a.type.get_canonical().spelling.replace("const ", "")
+            if x.kind == K.CALL_EXPR and x.spelling == "c_str" and "." in src[a.extent.start.offset:a.extent.end.offset].decode(): continue      # (V78: printed as a string)
+            ty = a.type.get_canonical().spelling
+            ty = re.sub(r"\*\s*const$", "*", ty) if "*" in ty else ty.replace("const ", "")          # (V78: `const char *` stays one)
             name = f"shown{n}"; n += 1
             text = src[a.extent.start.offset:a.extent.end.offset].decode()
             edits.append((ls, ls, f"{indent}{ty} {name} = {text};\n") if alone else (at, at, f"{ty} {name} = {text}; "))
@@ -393,7 +426,8 @@ def run_verify(args, path, vflags):
     for m in re.finditer(r"^\s+(\S+) line (\d+): ([A-Z_]+) - (.*)$", out, re.M):
         if (int(m.group(2)), m.group(1)) not in seen: problems.append((int(m.group(2)), m.group(1), m.group(3), m.group(4)))
     if not problems and re.search(r": NOT_CERTIFIED\s*$", out, re.M):
-        problems.append((0, "(file)", "FILE", "the verifier did not certify the file"))
+        said = re.findall(r"^\s+problem: (.*)$", out, re.M)              # V78: what it said, when it names no line
+        problems += [(0, "(file)", "FILE", x) for x in said] or [(0, "(file)", "FILE", "the verifier did not certify the file")]
     certified = [l.strip() for l in out.splitlines() if re.match(r"\s+\S.* line \d+: CERTIFIED$", l)]
     return problems, certified, out
 
@@ -402,7 +436,7 @@ def scope_before(tu, path, line):
     """The heap_delete call on `line`, if a topstack::Scope is declared before it in a
     block that holds it, within the same function."""
     for c, _ in walk(tu.cursor):
-        if c.kind not in (K.FUNCTION_DECL, K.CXX_METHOD, K.FUNCTION_TEMPLATE) or not in_main(c, path): continue
+        if c.kind not in (K.FUNCTION_DECL, K.CXX_METHOD, K.FUNCTION_TEMPLATE, K.DESTRUCTOR, K.CONSTRUCTOR) or not in_main(c, path): continue
         if not (c.extent.start.line <= line <= c.extent.end.line): continue
         call = None; chain = []
 
@@ -1036,7 +1070,7 @@ def drop_delete(path: Path, flags, line, root_ok=False):
     if call is None and root_ok: call = root_scope_call(tu, path.resolve(), line)
     if call is None: return None, None
     fn = next(c for c, _ in walk(tu.cursor)
-              if c.kind in (K.FUNCTION_DECL, K.CXX_METHOD, K.FUNCTION_TEMPLATE) and in_main(c, path.resolve())
+              if c.kind in (K.FUNCTION_DECL, K.CXX_METHOD, K.FUNCTION_TEMPLATE, K.DESTRUCTOR, K.CONSTRUCTOR) and in_main(c, path.resolve())
               and c.extent.start.offset <= call.extent.start.offset <= c.extent.end.offset)
     u = use_after(fn, call)
     if u is not None: return "bug", u
@@ -1056,6 +1090,9 @@ def drop_delete(path: Path, flags, line, root_ok=False):
 
 
 def main():
+    if os.environ.get("TOPSTACK_CONVERT_MEMORY"):                       # V78: in MB; a program of deep templates can want more than there is
+        import resource
+        resource.setrlimit(resource.RLIMIT_AS, (int(os.environ["TOPSTACK_CONVERT_MEMORY"]) << 20,) * 2)
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     argv = sys.argv[1:]
     flags = []
@@ -1093,22 +1130,28 @@ def main():
             print("  OpenMP removed: the converted program runs in one thread")
             out.write_text(one); src = out
         import arenas, shapes                 # V77: what the program looks like, and an arena of its own
-        t, macs = arenas.macros(src.read_text(errors="replace"))
-        rows = shapes.report(src, flags) if not old_c.errors(src, flags) else []
-        plain = src
-        if macs: out.write_text(t); src = out
-        if old_c.errors(src, flags) and old_c.to_cpp(src, tmp := out.with_name(out.stem + "_cxx.cpp"), flags):
-            out.write_text(tmp.read_text()); src = out
-            print("  C brought to C++")
-        out.with_name(out.stem + "_cxx.cpp").unlink(missing_ok=True)
-        if not old_c.errors(src, flags):
-            if not rows: rows = shapes.report(src, flags)
-            shapes.show(rows)
-            if macs or any(s == "arena" for _, _, s, _ in rows):
-                if src != out: out.write_bytes(src.read_bytes())
-                k, names = arenas.lower(out, flags, macs)
-                if k: src = out; print(f"  {k} allocation(s) from the arena {', '.join(names)} became ordinary ones: the Scope takes its place")
-        elif macs: src = plain                                 # (it did not become C++: the original's errors are the ones to show)
+        first, plain = src.read_bytes(), src
+        for own in (True, False):              # V78: without its macros if the arena they allocate from has to stay
+            t, macs = arenas.macros(first.decode(errors="replace")) if own else (first.decode(errors="replace"), 0)
+            rows = shapes.report(src, flags) if not old_c.errors(src, flags) else []
+            if macs: out.write_text(t); src = out
+            isc = old_c.errors(src, flags) and old_c.to_cpp(src, tmp := out.with_name(out.stem + "_cxx.cpp"), flags)
+            if isc: out.write_text(tmp.read_text()); src = out
+            out.with_name(out.stem + "_cxx.cpp").unlink(missing_ok=True); k = 0
+            if not old_c.errors(src, flags):
+                if not rows: rows = shapes.report(src, flags)
+                if macs or any(s == "arena" for _, _, s, _ in rows):
+                    if src != out: out.write_bytes(src.read_bytes())
+                    k, names = arenas.lower(out, flags, macs)
+                    if k: src = out
+            if k or not macs: break
+            if plain == out: out.write_bytes(first)
+            src = plain
+        if isc: print("  C brought to C++")
+        got = shapes.roles(src, flags) if not old_c.errors(src, flags) else {}
+        if rows: shapes.show(rows if k or not any(s == "arena" for _, _, s, _ in rows) else [(w, n, s, "stays (the program looks inside it)" if s == "arena" else d) for w, n, s, d in rows])
+        shapes.show_roles(got)
+        if k: print(f"  {k} allocation(s) from the arena {', '.join(names)} became ordinary ones: the Scope takes its place")
         if re.search(rb"\b[mc]alloc\s*\(", src.read_bytes()):
             if src != out: out.write_bytes(src.read_bytes())
             import certify_rewrites, array_rewrites                    # (the malloc may be in a macro)
@@ -1120,6 +1163,10 @@ def main():
             t2 = re.sub(r"(=\s*|\breturn\s+)\(\s*(new\s+[\w:]+(?:\(\))?|\([\w: ]+\*+\s*\)\s*[mc]alloc\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))\s*\)(\s*;)", r"\1\2\3", t)
             if t2 != t and src == out: out.write_text(t2)
         if src == out and not a.in_place and old_c.errors(src, flags): src = Path(a.file)
+    if a.auto_certify and re.search(rb"\b(?:unique_ptr|shared_ptr)\s*<", src.read_bytes()):         # V78
+        import smart_nodes
+        if src != out: out.write_bytes(src.read_bytes())
+        if k := smart_nodes.smart_nodes(out, flags): src = out; print(f"  {k} unique_ptr and shared_ptr became plain pointers: the Scope owns the nodes")
     sw = Swap(src, flags)
     if sw.errors:
         print(f"{src}: does not parse; nothing changed")
@@ -1145,6 +1192,8 @@ def main():
         print(f"  check by hand: the new on line(s) {', '.join(map(str, sw.unsure))} was left as written and its "
               "result goes somewhere this tool can't follow; a converted heap_delete of it would abort")
     if a.hoist_print_args:
+        import everyday2
+        everyday2.shown_choices(out, flags)                # (before each printed value gets a variable of its own)
         k = hoist_print_args(out, flags)
         if k: print(f"  copied {k} printed value(s) into locals")
     if a.auto_certify:
@@ -1176,7 +1225,7 @@ def main():
     if not a.verify: return 1 if uaf else 0
     if not a.include: ap.error("--verify needs --include")
     vflags = a.verifier_flags.split()
-    rounds = 16 if a.auto_certify else 8
+    rounds = 16 if a.auto_certify else 8; tried = set()
     until = time.monotonic() + float(os.environ.get("TOPSTACK_CONVERT_SECONDS", "600"))      # V77: no new round after this
     for rnd in range(rounds):
         if rnd and time.monotonic() > until and rnd < rounds - 1:
@@ -1212,6 +1261,10 @@ def main():
                             print(f"  dropped the heap_delete at line {line} in {fn}: the Scope above frees the object at its brace")
                             dropped += 1
                         break
+        if a.auto_certify and rnd < rounds - 1:                    # V78: a second form, for the reasons the verifier gives, kept if it helps
+            import second_forms
+            what = second_forms.attempt(out, flags, problems, tried, lambda: run_verify(a, out, vflags)[:2])
+            if what: print(f"  {what}"); continue
         if a.auto_certify and rnd < rounds - 1:
             for line, fn, kind, msg in sorted(problems):          # the first use first: its test settles the later ones
                 m = re.match(r"`([\w.]+)` may be null here", msg)
@@ -1305,12 +1358,25 @@ def main():
             uaf = find_uaf(out, flags)
             continue
         if a.auto_certify and certified and not problems and not uaf:       # V77: nodes nothing frees go on the Scope's stack
-            import shapes
-            heap = out.read_bytes(); k = shapes.place_nodes(out, flags)
-            if k:
-                p2, c2, _ = run_verify(a, out, vflags)
-                if p2 or not c2: out.write_bytes(heap)
-                else: certified = c2; print(f"  {k} heap_new became make: nothing frees these objects before their Scope")
+            import shapes, small_links
+            def still(limit=None):                                            # certified as it is now?
+                was = os.environ.get("TOPSTACK_PROOF_SECONDS")
+                if limit: os.environ["TOPSTACK_PROOF_SECONDS"] = limit
+                try: p2, c2, _ = run_verify(a, out, vflags)
+                finally:
+                    if limit and was is None: del os.environ["TOPSTACK_PROOF_SECONDS"]
+                    elif limit: os.environ["TOPSTACK_PROOF_SECONDS"] = was
+                return c2 if c2 and not p2 else None
+            heap = out.read_bytes(); k = shapes.place_nodes(out, flags); made = out.read_bytes()
+            # V78: last, small links for the pointers between them; both at once first, a verification being the slow part
+            n = small_links.small_links(out, flags) if b"topstack::make<" in made else 0
+            c2 = still("60") if n else None
+            if c2 is None:
+                n = 0; out.write_bytes(made); c2 = still() if k else certified
+                if c2 is None: k = 0; out.write_bytes(heap); c2 = certified
+            certified = c2
+            if k: print(f"  {k} heap_new became make: nothing frees these objects before their Scope")
+            if n: print(f"  {n} pointer field(s) became OptRef16, 2 bytes each instead of 8")
         opened = []
         if not any(kind == "NOT_PROVED" for _, _, kind, _ in problems):
             for c in certified: print("  verifier:", c)
@@ -1322,6 +1388,7 @@ def main():
         if opened:
             print("  not certified: nothing was added to the program for these lines. Each needs a test of yours, or a fix:")
             for line, fn, msg in opened: print(f"    line {line} in {fn}: not proved: {msg}")
+        if a.auto_certify: shapes.show_result(got, certified, problems)
         return 0 if not problems and not uaf else 1
     return 1
 

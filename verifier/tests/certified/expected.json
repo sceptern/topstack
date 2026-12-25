@@ -283,6 +283,12 @@
  "c172_build_tree_from_array.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
+ "c173_small_links.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c174_known_divisor.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c17_jumps_or.cpp -fwrapv": {
   "result": "CERTIFIED"
  },
@@ -1822,6 +1828,30 @@
  "n32_sizeof_comparison.cpp -fwrapv": {
   "result": "NOT_CERTIFIED",
   "root": "CHECK_FAIL"
+ },
+ "n330_known_divisor_zero.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`h` ends before the function does, so pointers to what it holds could outlive it: declare it in the function's",
+  "line": 14,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n331_link_into_inner_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "Goose: storing a reference rooted at Scope in, which does not outlive the destination (\u00a79.2)",
+  "line": 7,
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
+ "n332_link_between_stacks.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "Goose: a relative reference must point within the same root as its location (\u00a73.9); this reference is rooted a",
+  "line": 8,
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
+ "n333_link_followed_unchecked.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that every pointer followed here is not null (`a`, `c`); test it first, as in `if (c != nullptr)`",
+  "line": 10,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
  },
  "n33_void_helper_returns.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "only leaves this function",

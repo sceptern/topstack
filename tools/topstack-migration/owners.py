@@ -116,6 +116,7 @@ def _owner(u, path, S):
             ks = _kids(x); t = test(ks[0])
             if t is None and maker(x) and len(ks) == 2 and fresh_array_test(ks[0]): t = False
             if t is not None:
+                tested.update(y.spelling for y, _ in _walk(ks[0]) if y.kind == K.DECL_REF_EXPR)
                 live = ks[1] if t else ks[2] if len(ks) > 2 else None
                 lo, hi = x.extent.start.offset, _semi_end(src, x.extent.end.offset)
                 if live is None: edits.append((lo, hi, "" if p is not None and p.kind == K.COMPOUND_STMT else ";")); cut(x); return
@@ -124,6 +125,7 @@ def _owner(u, path, S):
                     if nid(k) != nid(live): cut(k)
                 edits.append((lo, a, "")); edits.append((b, max(hi, b), "")); visit(live, x); return
         t = test(x) if x.kind in (K.BINARY_OPERATOR, K.UNARY_OPERATOR) else None
+        if t is not None: tested.update(y.spelling for y, _ in _walk(x) if y.kind == K.DECL_REF_EXPR)
         if t is not None: edits.append((x.extent.start.offset, x.extent.end.offset, "true" if t else "false")); cut(x); return
         if x.kind == K.DECL_STMT and any(k.hash in ptrs for k in _kids(x)):
             ds = _kids(x)
@@ -132,9 +134,8 @@ def _owner(u, path, S):
             lo, hi = _whole(u, x); m = makes(i[-1]) if i else None; own = maker(x)
             if i and m is None and not _null(u, i[-1]): raise Refuse(f"`{v.spelling}` points at another object")
             if m: made.setdefault(v.hash, []).append(m)
-            if own: t = "" if m is None or m[0] == "new" else None
+            if own: t = "" if m is None or m[0] == "new" else f"{call(m[1], v.spelling)};"            # V78: a maker that has another one make it
             else: t = f"{name} {v.spelling};" + (f"\n{_indent_at(src, lo)}{call(m[1], v.spelling)};" if m and m[0] == "call" else "")
-            if t is None: raise Refuse("made by another maker")
             if m and m[0] == "new" and re.search(r"\w", re.sub(r"^[^(]*\(|\)\s*$", "", u.text(m[1]).split(">", 1)[-1])) and not re.fullmatch(r".*\(\s*\)|.*\(\s*\w+\s*\{\s*\}\s*\)", u.text(m[1]), re.S): raise Refuse("made with values")
             edits.append((lo, hi, t)); cut(x)
             if m and m[0] == "call": [visit(a, m[1]) for a in ()]
@@ -156,6 +157,8 @@ def _owner(u, path, S):
                     raise Refuse("freed inside an expression")
                 edits.append((*_whole(u, x), "")); cut(x); return
         if x.kind == K.RETURN_STMT and maker(x) and not _in_lambda(x):
+            if _kids(x) and _null(u, _kids(x)[0]):              # V78: no object: a caller that does not ask would follow a null pointer next
+                nulls.add(u.fn(x).canonical.hash); edits.append((*_whole(u, x), "std::abort();")); cut(x); return
             if not _kids(x) or not isp(_kids(x)[0]) or isp(_kids(x)[0]).referenced.kind != K.VAR_DECL: raise Refuse("a maker gives back something else")
             names.setdefault(u.fn(x).canonical.hash, set()).add(isp(_kids(x)[0]).referenced.hash)
             last = nid(x) == nid(_kids(_body(u.fn(x)))[-1]); edits.append((*_whole(u, x), "" if last else "return;")); cut(x); return
@@ -179,15 +182,25 @@ def _owner(u, path, S):
         if x.kind == K.DECL_REF_EXPR and x.referenced is not None and (x.referenced.hash in ptrs or x.referenced.canonical.hash in makers): raise Refuse(f"use of `{x.spelling}` at line {x.location.line}")
         if x.kind == K.UNARY_OPERATOR and u.text(x).startswith("&") and _kids(x) and _kids(x)[0].type.get_canonical().get_declaration().canonical.hash == S.canonical.hash: raise Refuse("its address is taken")
         for k in _kids(x): visit(k, x)
-    names = {}
+    names = {}; callers = {}; nulls = set(); tested = set()
     def call(c, v):
-        a = [z for z in c.get_arguments()]
-        if any(isp(y) for z in a for y, _ in _walk(z)): raise Refuse("a maker takes one")
-        t = u.text(c); i = t.index("(")
+        a = [z for z in c.get_arguments()]; t = u.text(c); base = c.extent.start.offset; es = []
+        for z in a:                                              # V78: `mul(a, b)`, `create(a->rows)`: the objects are references by then
+            if isp(z): continue
+            for y, q in _walk(z):
+                if y.kind != K.DECL_REF_EXPR or not isp(y): continue
+                g = re.match(rb"\s*->\s*", src[y.extent.end.offset:])
+                if not g: raise Refuse("a maker takes one")
+                es.append((y.extent.end.offset - base, y.extent.end.offset - base + g.end()))
+        b = t.encode()
+        for x0, x1 in sorted(set(es), reverse=True): b = b[:x0] + b"." + b[x1:]
+        t = b.decode(); i = t.index("("); callers.setdefault(c.referenced.canonical.hash, set()).add(v)
         return f"{t[:i + 1]}{v}{', ' if a else ''}{t[i + 1:]}"
     for f in u.fns: visit(_body(f), f)
     for h, vs in made.items():
         if len(vs) > 1: raise Refuse("made more than once")
+    for h in nulls:
+        if callers.get(h, set()) & tested: raise Refuse("a maker may give back null, and a caller asks")
     for h in makers:
         if len(names.get(h, ())) != 1: raise Refuse("a maker gives back different objects")
     # one made in a loop or a branch would be another object each time; a declaration there is fine, an assignment is not
