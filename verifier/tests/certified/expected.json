@@ -2173,5 +2173,13 @@
  "n99_missing_handler.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "problem": "static assertion failed",
   "result": "NOT_CERTIFIED"
+ },
+ "c175_constant_limit.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "n334_constant_limit_too_far.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `length` is below `26` here",
+  "line": 45,
+  "result": "NOT_CERTIFIED"
  }
 }

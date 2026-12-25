@@ -81,6 +81,20 @@ let rec uses s = match s with
   | SWriteIdx (o, i, e) -> AL o :: reads i @ reads e
   | _ -> []
 
+(* the numbers that the tests of a loop, and those inside it, compare with: `while (k < 10)` *)
+let limits c b =
+  let rec nums e = match e with
+    | EConst z -> [z] | ENot a | ELin (_, _, a) | EMod (_, _, a) -> nums a
+    | EAdd (a, b) | EWrap (_, a, b) -> nums a @ nums b | _ -> [] in
+  let rec tests e = match e with
+    | ELt (a, b) -> nums a @ nums b | EAnd (a, b) -> tests a @ tests b | ENot a -> tests a | _ -> [] in
+  let rec within s = match s with
+    | SSeq (a, b) -> within a @ within b
+    | SIf (c, a, b) -> tests c @ within a @ within b
+    | _ -> [] in
+  let all = List.sort_uniq compare (tests c @ within b) in
+  if List.length all <= 8 then all else List.filteri (fun i _ -> i < 8) (List.sort_uniq compare (tests c))
+
 (* what the loop [s] has to know: about the variables in it, and those that the ones it changes are compared with *)
 let own_facts ops s extra d =
   let own = Hashtbl.create 97 in
@@ -150,7 +164,13 @@ let rec an way flags pt cx ops ln ds h path s : anr * hint =
               HL (Some j, cut, hd0 h, hb, HL (None, cut2, hd0 (h2 h), HN, HN)))) in
     let ms = List.filter (notflag flags) (List.map (fun x -> AV x) (mods b) @ List.map (fun x -> AL x) (omods b))
     and bs = List.filter (notflag flags) (eatoms c) @ lens (batoms b) in
-    let seed o d = seeds d o ms bs in
+    (* a counter may end at a limit, or one past it *)
+    let one = Zbig.one and ks = limits c b in
+    let ends d = fmap (fun x -> match x with
+      | AV _ -> List.filter (ent d) (fmap (fun z -> [ge (constl z) (atl x); ge (constl (Zbig.add z one)) (atl x);
+                                                     ge (atl x) (constl z); ge (atl x) (constl (Zbig.sub z one))]) ks)
+      | _ -> []) ms in
+    let seed o d = seeds d o ms bs @ ends d in
     if cx <> None || ds = [] then invariant way path flags run seed ds else
     let pre = norm flags (List.map (own_facts ops s (reads c)) ds) in
     let (r, hint) = reuse way path pre (fun () -> invariant way path flags run seed pre) in

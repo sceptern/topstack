@@ -293,7 +293,8 @@ can only describe rules the checker has.
   elements hold pointers or links cannot be truncated or cleared.
 - **What the bounds prover follows (V67).** Linear relations between int variables and buffer
   lengths, products of two variables (`r * cols + c`), division, remainder and shifts by constants,
-  `&`, wrapping casts, 0/1 flags, `break`, early returns, nested loops and recursive functions that
+  `&`, wrapping casts, 0/1 flags, `break`, early returns, nested loops, counters with a constant limit (V79: `k <= 10`
+  after `while (k < 10) k++;`) and recursive functions that
   grow no buffer of their caller's. It does not follow the values stored in a buffer: an element
   used as an index needs a test (read it into a variable, then test that), and so does a value
   from outside that the program relies on being small enough not to wrap. It proves whole roots
