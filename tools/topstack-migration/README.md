@@ -203,6 +203,23 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
 - (V76) **A null test stops too:** `if (p == nullptr) std::abort();` in front of the first statement that is sure to follow
   `p`, which settles the later uses. Before, each use was put under `if (p != nullptr)`, which skipped it. Where a use depends
   on a condition (`c ? p->x : 0`) nothing is added, and the line is reported.
+- (V77) **The shape of each function and type is worked out first** (`shapes.py`) and printed, one `shape:` line each: arrays, arena,
+  list or tree nodes, a function that follows nodes, a recursive one. The node lines name the TopStack feature that suits them:
+  `make` for nodes that are never freed one at a time, `heap_new` with `heap_delete` for the others, `GrowBuf` for arrays.
+- (V77) **An arena becomes a `Scope`** (`arenas.py`): a type that hands out memory from a block it bumps through and frees at once.
+  Its type, parameters, snapshots, resets and allocation functions go, and `new (a.alloc(sizeof(T))) T{...}`, `(T *)alloc(&a, sizeof(T))`
+  and the usual macros around them become typed allocations. An arena that hands out raw bytes, or whose fill level the program
+  reads or prints, is left alone and the reason is printed.
+- (V77) **Nodes that are never freed one at a time come from `topstack::make`.** This is done last, on a certified file, and kept only if the
+  file certifies again.
+- (V77) **More C** (`old_c.py`): enums and structs written inside a struct or in front of a function's name, `typeof`, `restrict`,
+  `register`, C23's `bool`, `"a"NAME"b"`, `T t = {0};`, a `const` array with no values. In a C program, an enumerator a function names is a constant.
+- (V77) **Every null test a proof asks for is added in the same round**, not one a round, and no new round starts after 10 minutes
+  (`TOPSTACK_CONVERT_SECONDS`). A red-black tree that took over 25 minutes takes 6, and certifies.
+- (V77) `if (!p) return 1;` right after a local's allocation goes: before, it became `if (p.empty())`, which is true for a size of 0.
+- (V77) `return find(p->left, k);` becomes another turn of a loop; `while (p->next && p->next->next)` reads each field once; `root = node(x);`
+  at the end of a recursive insert becomes `return node(x);`; `new T()` is written with its values; a one-line print template is
+  written out where it is called.
 
 Not converted: arrays of `std::complex` or of structs with methods, constructors or fields that are
 not numbers, and `std::sort` with a comparison of the program's own (other than `std::greater`); rows that

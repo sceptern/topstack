@@ -154201,28 +154201,145 @@ let rq_file f =
     fl_fns = (map (rq_fn f.fl_fns None) f.fl_fns); fl_tmpls = f.fl_tmpls;
     fl_globals = f.fl_globals; fl_stmpls = f.fl_stmpls }
 
+(** val mu_make : item -> bool **)
+
+let mu_make = function
+| IPtrMake (_, _, o, _) -> (=) o up_rg
+| _ -> false
+
+(** val mu_del : item -> bool **)
+
+let mu_del = function
+| IHeapDel _ -> true
+| _ -> false
+
+(** val mu_any : (item -> bool) -> item -> bool **)
+
+let rec mu_any q it =
+  let al =
+    let rec al = function
+    | [] -> false
+    | x :: r -> (||) (mu_any q x) (al r)
+    in al
+  in
+  let ah =
+    let rec ah = function
+    | [] -> false
+    | p :: r -> let (_, b) = p in (||) (al b) (ah r)
+    in ah
+  in
+  (||) (q it)
+    (match it with
+     | IIf (_, t, f) -> (||) (al t) (al f)
+     | IFor (_, _, _, b) -> al b
+     | IWhile (_, b) -> al b
+     | IReadOr (_, b) -> al b
+     | IGuard (_, b) -> al b
+     | IRec (_, _, _, _, _, b) -> al b
+     | IForEach (_, _, _, hs, dflt) ->
+       (||) (ah hs) (match dflt with
+                     | Some b -> al b
+                     | None -> false)
+     | IRange (_, _, _, _, b) -> al b
+     | ILam (_, _, _, _, _, b) -> al b
+     | IRecEdit (_, _, _, hs) -> ah hs
+     | IRecReadAt (_, _, _, _, hs, dflt) ->
+       (||) (ah hs) (match dflt with
+                     | Some b -> al b
+                     | None -> false)
+     | _ -> false)
+
+(** val mu_scopes : item -> string list **)
+
+let rec mu_scopes it =
+  let al =
+    let rec al = function
+    | [] -> []
+    | x :: r -> app (mu_scopes x) (al r)
+    in al
+  in
+  (match it with
+   | IScope o -> o :: []
+   | IIf (_, t, f) -> app (al t) (al f)
+   | IFor (_, _, _, b) -> al b
+   | IWhile (_, b) -> al b
+   | IRange (_, _, _, _, b) -> al b
+   | _ -> [])
+
+(** val mu_item : string list -> item -> item **)
+
+let rec mu_item sc it =
+  let al =
+    let rec al = function
+    | [] -> []
+    | x :: r -> (mu_item sc x) :: (al r)
+    in al
+  in
+  (match it with
+   | IPtrMake (t, p, o, es) ->
+     if (||) ((=) o up_rg) (existsb ((=) o) sc)
+     then IHeapNew (t, p, o, es)
+     else it
+   | IIf (c, t, f) -> IIf (c, (al t), (al f))
+   | IFor (k, n0, p, b) -> IFor (k, n0, p, (al b))
+   | IWhile (c, b) -> IWhile (c, (al b))
+   | IRange (t, c, x, o, b) -> IRange (t, c, x, o, (al b))
+   | _ -> it)
+
+(** val mu_fn : fn -> fn **)
+
+let mu_fn h =
+  { fn_name = h.fn_name; fn_kind = h.fn_kind; fn_params = h.fn_params;
+    fn_body = (map (mu_item (flat_map mu_scopes h.fn_body)) h.fn_body);
+    fn_ret = h.fn_ret }
+
+(** val mu_struct : sdecl -> sdecl **)
+
+let mu_struct d =
+  { sd_name = d.sd_name; sd_fields = d.sd_fields; sd_ctor =
+    (option_map mu_fn d.sd_ctor); sd_dtor =
+    (option_map (fun b -> (mu_fn (dtor_fn b)).fn_body) d.sd_dtor);
+    sd_methods = (map mu_fn d.sd_methods) }
+
+(** val mu_file : file -> file option **)
+
+let mu_file f =
+  let bodies = flat_map (fun f0 -> f0.fn_body) (all_fns f) in
+  if negb (existsb (mu_any mu_make) bodies)
+  then Some f
+  else if (||)
+            ((||) (existsb (mu_any mu_del) bodies) (negb (is_nil f.fl_tmpls)))
+            (negb (is_nil f.fl_stmpls))
+       then None
+       else Some { fl_structs = (map mu_struct f.fl_structs); fl_fns =
+              (map mu_fn f.fl_fns); fl_tmpls = f.fl_tmpls; fl_globals =
+              f.fl_globals; fl_stmpls = f.fl_stmpls }
+
 (** val desugar_file : file -> file option **)
 
-let desugar_file f =
-  match match ft_file f with
-        | Some fr -> rg_file fr
-        | None -> None with
-  | Some f00 ->
-    (match hm_file f00 with
-     | Some f0 ->
-       let f1 =
-         if (&&) (any_div f0.fl_fns)
-              (negb
-                (existsb hn_in
-                  (app (map (fun f1 -> f1.fn_body) f0.fl_fns)
-                    (flat_map sd_bodies f0.fl_structs))))
-         then rq_file (rp_file f0)
-         else ue_file (rp_file f0)
-       in
-       (match hn_file f1 with
-        | Some f2 ->
-          (match rd_file f2 with
-           | Some f3 -> desugar_file0 f3
+let desugar_file fm =
+  match mu_file fm with
+  | Some f ->
+    (match match ft_file f with
+           | Some fr -> rg_file fr
+           | None -> None with
+     | Some f00 ->
+       (match hm_file f00 with
+        | Some f0 ->
+          let f1 =
+            if (&&) (any_div f0.fl_fns)
+                 (negb
+                   (existsb hn_in
+                     (app (map (fun f1 -> f1.fn_body) f0.fl_fns)
+                       (flat_map sd_bodies f0.fl_structs))))
+            then rq_file (rp_file f0)
+            else ue_file (rp_file f0)
+          in
+          (match hn_file f1 with
+           | Some f2 ->
+             (match rd_file f2 with
+              | Some f3 -> desugar_file0 f3
+              | None -> None)
            | None -> None)
         | None -> None)
      | None -> None)
@@ -162480,14 +162597,14 @@ let views d xs =
 let join a b =
   let ka = flat_map (keepc b) a in
   let kb = flat_map (keepc a) b in
-  let lost =
+  let lost0 =
     atoms_of
       (app (filter (fun c -> negb (ent b c)) a)
         (filter (fun c -> negb (ent a c)) b))
   in
   let ex0 =
     filter (fun c -> (&&) (ent a c) (ent b c))
-      (app (views a lost) (views b lost))
+      (app (views a lost0) (views b lost0))
   in
   fold_right add0 [] (app ka (app kb ex0))
 
@@ -162627,6 +162744,25 @@ let rec quiet0 l = function
 | SInputOr (_, b) -> quiet0 l b
 | SCallF (_, _, _, _, b) -> quiet0 [] b
 | _ -> true
+
+(** val only : oname list -> oname list -> stmt -> bool **)
+
+let rec only a l = function
+| SSeq (a0, b) -> (&&) (only a l a0) (only a l b)
+| SIf (_, a0, b) -> (&&) (only a l a0) (only a l b)
+| SWhile (_, b) -> only a l b
+| SOwner (o, _, _, b) -> only a (o :: l) b
+| SAlloc (_, o, _) -> memn o l
+| STruncate (o, _) -> memn o l
+| SInputOr (_, b) -> only a l b
+| SCallF (_, _, _, _, b) -> only a a b
+| _ -> true
+
+(** val lost : oname list -> stmt -> oname list **)
+
+let lost ops s =
+  filter (fun o ->
+    let a = filter (fun x -> negb ((=) o x)) ops in negb (only a a s)) ops
 
 (** val eatoms : expr -> atom list **)
 
@@ -162975,7 +163111,7 @@ let call_drop ops fr ps dst b =
     dst) :: (app
               (map (fun x -> AV x)
                 (filter (fun x -> negb (memn x fr)) (app ps (mods b))))
-              (if quiet0 [] b then [] else map (fun x -> AL x) ops))
+              (map (fun x -> AL x) (lost ops b)))
 
 (** val reopens : oname list -> stmt -> bool **)
 
@@ -162995,10 +163131,8 @@ let rec scoped ops = function
 let frame ops s d =
   filter (fun c -> forallb (fun t -> scoped ops (fst t)) (snd (snd c)))
     (drops
-      (app (map (fun x -> AV x) (mods s))
-        (if (&&) (quiet0 [] s) (negb (reopens ops s))
-         then []
-         else map (fun x -> AL x) ops)) d)
+      (app (map (fun x -> AV x) (mods s)) (map (fun x -> AL x) (lost ops s)))
+      d)
 
 (** val framed :
     ctx option -> oname list -> hint -> stmt -> facts list -> facts list ->

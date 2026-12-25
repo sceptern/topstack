@@ -274,6 +274,15 @@
  "c16_mixed_ordinary.cpp -fwrapv": {
   "result": "CERTIFIED"
  },
+ "c170_make_in_helper.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c171_make_list.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c172_build_tree_from_array.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c17_jumps_or.cpp -fwrapv": {
   "result": "CERTIFIED"
  },
@@ -1794,6 +1803,20 @@
  "n326_arena_skip_list_level.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "cannot show that `level` is not negative",
   "line": 46,
+  "result": "NOT_CERTIFIED"
+ },
+ "n327_make_in_loop_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "does not outlive",
+  "line": 10,
+  "result": "NOT_CERTIFIED"
+ },
+ "n328_make_then_heap_delete.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "heap_delete is refused here",
+  "line": 9,
+  "result": "NOT_CERTIFIED"
+ },
+ "n329_recursion_shrinks_buffer.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "cannot show that `1` is below `b.size()`",
   "result": "NOT_CERTIFIED"
  },
  "n32_sizeof_comparison.cpp -fwrapv": {

@@ -1441,8 +1441,10 @@ class Parser:
         while init.kind == K.UNEXPOSED_EXPR and kids(init): init = strip(kids(init)[0])
         t = "".join(ts(init))
         if t.startswith("topstack::make<"):
-            if not self.scopes: raise NotCertifiable("topstack::make without an open Scope")
-            return self.scopes[-1], self.arg_values(init.get_arguments())
+            # V77: in a function or method that opens no Scope the object is on the stack of the caller's innermost Scope
+            # ($up, as for heap_new; Coq's mu_file). A root, constructor or destructor has no caller in the certified code.
+            if not self.scopes and self.kind in ("root", "ctor", "dtor"): raise NotCertifiable("topstack::make without an open Scope")
+            return (self.scopes[-1] if self.scopes else "$up"), self.arg_values(init.get_arguments())
         if init.kind == K.CALL_EXPR and init.spelling in ("make", "push") and not own_method(init):
             mref = strip(kids(init)[0])
             obj = strip(kids(mref)[0]) if kids(mref) else None

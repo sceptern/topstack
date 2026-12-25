@@ -2202,6 +2202,22 @@ val rq_fn : fn list -> fn list option -> fn -> fn
 
 val rq_file : file -> file
 
+val mu_make : item -> bool
+
+val mu_del : item -> bool
+
+val mu_any : (item -> bool) -> item -> bool
+
+val mu_scopes : item -> string list
+
+val mu_item : string list -> item -> item
+
+val mu_fn : fn -> fn
+
+val mu_struct : sdecl -> sdecl
+
+val mu_file : file -> file option
+
 val desugar_file : file -> file option
 
 val nodup_nat : int list -> bool
@@ -2657,6 +2673,10 @@ val mods : stmt -> var list
 val opens : stmt -> oname list
 
 val quiet0 : oname list -> stmt -> bool
+
+val only : oname list -> oname list -> stmt -> bool
+
+val lost : oname list -> stmt -> oname list
 
 val eatoms : expr -> atom list
 

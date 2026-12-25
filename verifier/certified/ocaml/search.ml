@@ -88,7 +88,7 @@ let own_facts ops s extra d =
   List.iter put extra; List.iter put (uses s); List.iter (fun x -> put (AV x)) (mods s);
   let changed = Hashtbl.create 97 in
   List.iter (fun x -> Hashtbl.replace changed (AV x) ()) (mods s);
-  if not (quiet0 [] s) then List.iter (fun o -> put (AL o); Hashtbl.replace changed (AL o) ()) ops;
+  List.iter (fun o -> put (AL o); Hashtbl.replace changed (AL o) ()) (lost ops s);
   let rec inside t a = Hashtbl.mem t a || (match a with AP (b, c) -> inside t b || inside t c | _ -> false) in
   List.iter (fun (_, (_, ts)) -> if List.exists (fun (a, _) -> inside changed a) ts then List.iter (fun (a, _) -> put a) ts) d;
   (* a size that is a product, `n * cols`, is of use only with what is known about `n` and `cols` *)

@@ -991,6 +991,14 @@ def arrays_to_vectors(path, flags):
         if p.kind == K.BINARY_OPERATOR and u.op(p) == "=" and _strip(_kids(p)[0]).hash == c.hash:
             if not u.is_stmt(p) or k in fixed: g.drop(k); continue
             source(k, _kids(p)[1], p, None); continue
+        # V77: a local set once, by an allocation: it is not null, whatever its size (an allocation that fails stops the program)
+        isnull = p.kind == K.BINARY_OPERATOR and u.op(p) == "==" and any(cr._is_null(x) for x in _kids(p)) or p.kind == K.UNARY_OPERATOR and u.text(p).startswith("!")
+        if (isnull or p.kind == K.BINARY_OPERATOR and u.op(p) == "!=" and any(cr._is_null(x) for x in _kids(p))) and _set_once(u, c):
+            q, x = u.up(p), p
+            while q is not None and q.kind in (K.PAREN_EXPR, K.UNEXPOSED_EXPR): q, x = u.up(q), q
+            if isnull and q is not None and q.kind == K.IF_STMT and len(_kids(q)) == 2 and _kids(q)[0].hash == x.hash and u.is_stmt(q): g.edit(k, *_whole(u, q), "")
+            else: g.edit(k, p.extent.start.offset, p.extent.end.offset, "false" if isnull else "true")
+            continue
         if p.kind == K.BINARY_OPERATOR and u.op(p) in ("==", "!=") and any(cr._is_null(x) for x in _kids(p)):
             g.edit(k, p.extent.start.offset, p.extent.end.offset, ("" if u.op(p) == "==" else "!") + f"{nm}.empty()"); continue
         if p.kind == K.UNARY_OPERATOR and u.text(p).startswith("!"):
@@ -1056,6 +1064,20 @@ def _shares_line(u, d):
     """The field is declared together with others (`int *a, *b;`)."""
     p = d.semantic_parent
     return any(k.kind == K.FIELD_DECL and k.hash != d.hash and k.extent.start.offset == d.extent.start.offset for k in _kids(p))
+
+
+def _set_once(u, c):
+    """c names a local whose initializer allocates and that nothing sets, frees or takes the address of before c."""
+    d = c.referenced if c.kind == K.DECL_REF_EXPR else None
+    if d is None or d.kind != K.VAR_DECL or u.fn(d) is None or not _kids(d): return False
+    if not any(x.kind == K.CXX_NEW_EXPR or x.kind == K.CALL_EXPR and x.spelling in ("malloc", "calloc") for x, _ in _walk(_kids(d)[-1])): return False
+    for x, _ in _walk(u.fn(d)):
+        if x.kind != K.DECL_REF_EXPR or x.referenced is None or x.referenced.hash != d.hash: continue
+        q = u.up(x)
+        if q is None or q.kind == K.BINARY_OPERATOR and u.op(q) == "=" and _strip(_kids(q)[0]).hash == x.hash: return False
+        if q.kind == K.UNARY_OPERATOR and u.text(q).startswith("&"): return False
+        if (q.kind == K.CXX_DELETE_EXPR or q.kind == K.CALL_EXPR and q.spelling in ("free", "realloc")) and x.extent.start.offset < c.extent.start.offset: return False
+    return True
 
 
 def _last_use(u, f, c):

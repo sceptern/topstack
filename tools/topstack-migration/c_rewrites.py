@@ -570,6 +570,9 @@ def enum_ints(path, flags):
     # one whose type nothing has is a list of constants already, which ordinary code may name
     used = {x.type.get_canonical().get_declaration().get_usr() for x, _ in _walk(tu.cursor) if x.kind in (K.VAR_DECL, K.PARM_DECL, K.FIELD_DECL) and x.type.get_canonical().kind == TK.ENUM}
     used |= {f.result_type.get_canonical().get_declaration().get_usr() for f in _fns(tu, path) if f.result_type.get_canonical().kind == TK.ENUM}
+    # V77: ... unless a function of a C program names one of them: the checked code reads a constant, not an enumerator
+    import old_c
+    if old_c.brought: used |= {x.referenced.semantic_parent.get_usr() for f in _fns(tu, path) for x, _ in _walk(f) if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.kind == K.ENUM_CONSTANT_DECL}
     es = {u: v for u, v in es.items() if u in used}
     if not es: return 0
     tds = {}

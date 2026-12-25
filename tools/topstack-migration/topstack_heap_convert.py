@@ -31,7 +31,7 @@ anyway, and the check is run again. Each removal is reported: memory then comes 
 the Scope's brace rather than at the delete.
 """
 from __future__ import annotations
-import argparse, functools, gc, re, shutil, subprocess, sys, tempfile
+import argparse, functools, gc, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 from clang import cindex as cl
 
@@ -1092,10 +1092,23 @@ def main():
         if one != t:
             print("  OpenMP removed: the converted program runs in one thread")
             out.write_text(one); src = out
+        import arenas, shapes                 # V77: what the program looks like, and an arena of its own
+        t, macs = arenas.macros(src.read_text(errors="replace"))
+        rows = shapes.report(src, flags) if not old_c.errors(src, flags) else []
+        plain = src
+        if macs: out.write_text(t); src = out
         if old_c.errors(src, flags) and old_c.to_cpp(src, tmp := out.with_name(out.stem + "_cxx.cpp"), flags):
             out.write_text(tmp.read_text()); src = out
             print("  C brought to C++")
         out.with_name(out.stem + "_cxx.cpp").unlink(missing_ok=True)
+        if not old_c.errors(src, flags):
+            if not rows: rows = shapes.report(src, flags)
+            shapes.show(rows)
+            if macs or any(s == "arena" for _, _, s, _ in rows):
+                if src != out: out.write_bytes(src.read_bytes())
+                k, names = arenas.lower(out, flags, macs)
+                if k: src = out; print(f"  {k} allocation(s) from the arena {', '.join(names)} became ordinary ones: the Scope takes its place")
+        elif macs: src = plain                                 # (it did not become C++: the original's errors are the ones to show)
         if re.search(rb"\b[mc]alloc\s*\(", src.read_bytes()):
             if src != out: out.write_bytes(src.read_bytes())
             import certify_rewrites, array_rewrites                    # (the malloc may be in a macro)
@@ -1103,6 +1116,9 @@ def main():
             if old_c.errors(out, flags): out.write_bytes(t)
             k = old_c.nodes(out, flags)
             if k: src = out; print(f"  {k} malloc and free of single structs became new and delete")
+            t = out.read_text(errors="replace")            # (what a macro put in parentheses)
+            t2 = re.sub(r"(=\s*|\breturn\s+)\(\s*(new\s+[\w:]+(?:\(\))?|\([\w: ]+\*+\s*\)\s*[mc]alloc\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))\s*\)(\s*;)", r"\1\2\3", t)
+            if t2 != t and src == out: out.write_text(t2)
         if src == out and not a.in_place and old_c.errors(src, flags): src = Path(a.file)
     sw = Swap(src, flags)
     if sw.errors:
@@ -1161,7 +1177,10 @@ def main():
     if not a.include: ap.error("--verify needs --include")
     vflags = a.verifier_flags.split()
     rounds = 16 if a.auto_certify else 8
+    until = time.monotonic() + float(os.environ.get("TOPSTACK_CONVERT_SECONDS", "600"))      # V77: no new round after this
     for rnd in range(rounds):
+        if rnd and time.monotonic() > until and rnd < rounds - 1:
+            print("  stopped looking for a proof after TOPSTACK_CONVERT_SECONDS (600 unless set)"); rnd = rounds - 1
         problems, certified, raw = run_verify(a, out, vflags)
         if not problems and not certified:
             print("  the verifier gave no result:"); print("\n".join("    " + l for l in raw.splitlines()[-5:]))
@@ -1251,11 +1270,13 @@ def main():
                 if kind == "NOT_PROVED" and re.match(r"cannot (?:show that .*not null here|show that every pointer|follow the pointers)", msg):
                     names = [x for x in re.findall(r"`([\w.]+)`", msg.split(";")[0])]
                     hit = next(((line, x) for x in names if add_null_guard(out, flags, line, x)), None)
-                    hit = hit or next_null_test(out, flags)
-                    if hit:
-                        print(f"  checked {hit[1]} for null at line {hit[0]}: the checker can't see that it is set there")
+                    # V77: every line the proof names gets its test in the same round (a proof is the slow part)
+                    more = [hit] if hit else []
+                    if not more and not dropped and not any("null here" in g or "every pointer" in g for _, _, _, g in problems[problems.index((line, fn, kind, msg)) + 1:]):
+                        while len(more) < 6 and (h := next_null_test(out, flags)): more.append(h)
+                    for h in more:
+                        print(f"  checked {h[1]} for null at line {h[0]}: the checker can't see that it is set there")
                         dropped += 1
-                        break
                     continue
                 # Goose's own refusal names no variable: guard the first pointer Goose sees as optional
                 if kind == "GOOSE_REJECT" and "optional value must be narrowed" in msg:
@@ -1283,6 +1304,13 @@ def main():
             scopes()
             uaf = find_uaf(out, flags)
             continue
+        if a.auto_certify and certified and not problems and not uaf:       # V77: nodes nothing frees go on the Scope's stack
+            import shapes
+            heap = out.read_bytes(); k = shapes.place_nodes(out, flags)
+            if k:
+                p2, c2, _ = run_verify(a, out, vflags)
+                if p2 or not c2: out.write_bytes(heap)
+                else: certified = c2; print(f"  {k} heap_new became make: nothing frees these objects before their Scope")
         opened = []
         if not any(kind == "NOT_PROVED" for _, _, kind, _ in problems):
             for c in certified: print("  verifier:", c)

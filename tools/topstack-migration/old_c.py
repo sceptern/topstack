@@ -19,6 +19,7 @@ from pathlib import Path
 import clang.cindex as cl
 
 K, TK = cl.CursorKind, cl.TypeKind
+C23 = set("bool true false nullptr constexpr thread_local alignas alignof static_assert".split())
 WORDS = ("and and_eq bitand bitor bool catch class compl const_cast constexpr decltype delete dynamic_cast explicit export false friend mutable "
          "namespace new noexcept not not_eq nullptr operator or or_eq private protected public reinterpret_cast requires static_assert "
          "static_cast template this throw true try typeid typename using virtual xor xor_eq concept consteval constinit co_await co_return "
@@ -160,7 +161,11 @@ def heads(t):
 def renames(t):
     c = _code(t); have = set(re.findall(r"[A-Za-z_]\w*", _blank(t))); fs = {f[2] for f in _functions(t)}; m = {}
     for w in have:
-        if w in WORDS and not re.search(rf"#\s*define\s+{w}\b|\btypedef\b[^;]*\b{w}\s*;", _blank(t)): m[w] = w + "_"
+        if w in WORDS:
+            if re.search(rf"#\s*define\s+{w}\b", _blank(t)): continue
+            # V77: C23 has these words too; only a program that gives one a meaning of its own keeps its own
+            if w in C23 and not re.search(rf"\btypedef\b[^;]*\b{w}\s*;|\benum\b[^;{{]*\{{[^}}]*\b{w}\b", c): continue
+            m[w] = w + "_"
         elif w in fs and w in LIBOF: m[w] = "own_" + w
         while w in m and m[w] in have: m[w] += "_"
     b = _blank(t)
@@ -213,6 +218,7 @@ def _wrap(t, r, ty):
 def repair(p, flags):
     """One round over the compiler's errors; how many it could answer."""
     raw = p.read_bytes(); tu = _parse(p, flags); ed, undeclared, inc = [], set(), set()
+    enums = {c.spelling for c in tu.cursor.get_children() if c.kind == K.ENUM_DECL or c.kind == K.TYPEDEF_DECL and c.type.get_canonical().kind == TK.ENUM} - {""}
     for d in tu.diagnostics:
         if d.severity < 3 or d.location.file is None: continue
         own = Path(d.location.file.name) == p; o, s = d.location.offset, d.spelling
@@ -224,7 +230,7 @@ def repair(p, flags):
             continue
         m = re.search(r"(?:assigning to|cannot initialize (?:a variable|a parameter|return object|a member subobject) of type|cannot initialize an array element of type) '([^']+)'(?: \(aka '[^']+'\))? (?:from incompatible type|with an? [lr]value of type) '([^']+)'(?: \(aka '([^']+)'\))?", s)
         rs = [r for r in d.ranges if r.start.file]
-        if m and rs and "(" not in m[1] and ("*" in (m[3] or m[2]) or "*" in m[1]):
+        if m and rs and "(" not in m[1] and ("*" in (m[3] or m[2]) or "*" in m[1] or m[1].replace("enum ", "") in enums):
             r = rs[-1]
             ed += _wrap(raw, r, ("(unsigned long)" if 0 else "") + m[1].replace("const ", "const "))
         elif (m := re.search(r"cast from pointer to smaller type '([^']+)'", s)):
@@ -241,7 +247,18 @@ def repair(p, flags):
                     if ch == b"," and dd == 1: cut.append(k + 1)
                     k += 1
                 for i, c0 in enumerate(cut): c1 = cut[i + 1] - 1 if i + 1 < len(cut) else k - 1; ed += [(c0, c0, "(int)("), (c1, c1, ")")]
-        elif "cannot be narrowed from type" in s:                       # V75: {i, 2.0} with an int i for a double
+        elif "initializer-string for char array is too long" in s:      # V77: char a[4] = "four": no room for the zero, which C allows
+            m = re.match(rb'"(?:[^"\\\n]|\\.)*"(?:\s*"(?:[^"\\\n]|\\.)*")*', raw[o:])
+            if m:
+                q = "".join(z[1:-1] for z in re.findall(r'"(?:[^"\\\n]|\\.)*"', m[0].decode(errors="replace")))
+                cs = re.findall(r"\\x[0-9a-fA-F]+|\\[0-7]{1,3}|\\.|[^\\]", q)
+                if cs and all(ord(z[0]) < 128 for z in cs):
+                    ed.append((o, o + len(m[0]), "{" + ", ".join("'\\''" if z == "'" else f"(char)'{z}'" if len(z) > 2 else f"'{z}'" for z in cs) + "}"))
+        elif re.search(r"must use '(struct|union|enum)' tag to refer to type", s): ed.append((o, o, "struct "))
+        elif "default initialization of an object of const type" in s:   # V77: C fills it with zeros
+            e = re.match(rb"\w+\s*(?:\[[^\]]*\]\s*)*", raw[o:])
+            if e: ed.append((o + len(e[0].rstrip()), o + len(e[0].rstrip()), " = {}"))
+        elif "cannot be narrowed" in s:                       # V75: {i, 2.0} with an int i for a double
             for f in [f for z in [d, *d.children] for f in z.fixits]: ed.append((f.range.start.offset, f.range.end.offset, f.value))
         elif (m := re.search(r"redefinition of '(\w+)'", s)):
             a = max(raw.rfind(c, 0, o) for c in (b";", b"}", b"\n")) + 1; e = raw.find(b";", o)
@@ -355,18 +372,77 @@ def is_c(t):
     return not re.search(r"::|\btemplate\s*<|\bcout\b|\bcin\b|\bnamespace\s+\w+\s*[{;]|\bclass\s+\w+\s*[:{]|\boperator\s*(?:\(\s*\)|\[\s*\]|[-+*/%<>=!&|^~]+)\s*\(|\bnew\s+[A-Za-z_]\w*\s*[;(\[]|\bpublic\s*:", b)
 
 
+def words_c99(t):
+    """V77: `restrict`, `_Bool`, `_Alignof` and `f(int n, char s[static 3])` have other names, or none, in C++."""
+    t = re.sub(r"\btypedef\s+_Bool\s+bool\s*;", "", t)
+    b = _blank(t); b = b if len(b) == len(t) else t; ed = []
+    for x in re.finditer(r"\btypeof\b", b): ed.append((x.start(), x.end(), "__typeof__"))
+    for x in re.finditer(r"\bregister\s+(?=[A-Za-z_])", b): ed.append((x.start(), x.end(), ""))
+    if not re.search(r"\bdefine\s+unreachable\b|\w\s+unreachable\s*\([^)]*\)\s*\{", b):
+        for x in re.finditer(r"\bunreachable\s*\(\s*\)", b): ed.append((x.start(), x.end(), "__builtin_unreachable()"))
+    for x in re.finditer(r"__*(?=[A-Za-z])", b):                       # "a"NAME"b": strings are blanked to underscores
+        e = x.end()
+        if t[e - 1] == '"' and t[x.start()] == '"': ed.append((e, e, " "))
+    for x in re.finditer(r"\b(restrict|_Alignof|_Noreturn|_Static_assert)\b", b):
+        if not re.search(rf"#\s*define\s+{x[1]}\b", b):
+            ed.append((x.start(), x.end(), {"restrict": "", "_Alignof": "alignof", "_Noreturn": "[[noreturn]]", "_Static_assert": "static_assert"}[x[1]]))
+    for x in re.finditer(r"\[\s*static\s+(\w+)\s*\]", b): ed.append((x.start(), x.end(), f"[{x[1]}]"))
+    return _put(t, ed) if ed else t
+
+
+def inner_types(t):
+    """V77: C gives a type and its enumerators that are written inside a struct, or in front of a function's name, the scope of the
+    file. Here they are written there: `struct S { enum { A, B } k; };` is `enum { A, B }; struct S { unsigned int k; };`,
+    `static enum E { A } f(void)` is `enum E { A }; static enum E f(void)`, and `struct { int n; } *p` gets a name, which a cast can say."""
+    n = 0
+    for _ in range(200):
+        b = _code(t); dep = _depths(b); ed = None
+        for x in re.finditer(r"\b(enum|struct|union)\b\s*([A-Za-z_]\w*)?\s*\{", b):
+            e = _close(b, x.end() - 1) + 1; after = b[e:e + 200]; body = t[x.end() - 1:e]; kind, tag = x[1], x[2]
+            if dep[x.start()] == 0:
+                h = re.match(r"[\s*]*[A-Za-z_]\w*\s*\(", after); s0 = max(b.rfind(ch, 0, x.start()) for ch in ";}") + 1
+                if h and re.fullmatch(r"\s*(?:static|extern|inline|\s)*", b[s0:x.start()]):
+                    if not tag: n += 1; tag = f"own_type{n}"
+                    s0 += len(b[s0:x.start()]) - len(b[s0:x.start()].lstrip())
+                    t = t[:s0] + f"{kind} {tag} {body};\n" + t[s0:x.start()] + f"{kind} {tag}" + t[e:]; ed = True; break
+                continue
+            d, k = 0, x.start()                           # the brace around it
+            while k > 0:
+                k -= 1
+                if b[k] == "}": d += 1
+                elif b[k] == "{":
+                    if d == 0: break
+                    d -= 1
+            outer = re.search(r"\b(struct|union)\b\s*(?:[A-Za-z_]\w*\s*)?$", b[:k])
+            if kind == "enum" and outer:
+                top = next((i for i in range(k, -1, -1) if dep[i] == 0 and b[i] == "{"), k)
+                if not re.search(r"\b(struct|union)\b\s*(?:[A-Za-z_]\w*\s*)?$", b[:top]): continue
+                s0 = max(b.rfind(ch, 0, top) for ch in ";}") + 1; s0 += len(b[s0:top]) - len(b[s0:top].lstrip())
+                own = f"enum {tag}" if tag else "int" if "-" in body else "unsigned int"
+                t = t[:s0] + f"{'enum ' + tag if tag else 'enum'} {body};\n" + t[s0:x.start()] + own + t[e:]; ed = True; break
+            if kind != "enum" and not tag and re.match(r"\s*\*", after) and not re.search(r"\btypedef\s*$", b[:x.start()]) and not outer:
+                n += 1; i = x.start() + len(kind); t = t[:i] + f" own_type{n}" + t[i:]; ed = True; break
+        if not ed: return t
+    return t
+
+
+brought = []                      # what to_cpp wrote in this run: the program is C
+
+
 def to_cpp(src, out, flags):
     """Writes the C program src to out as C++. False, and nothing usable, if it did not work."""
     t = Path(src).read_text(errors="replace")
     if not is_c(t) or re.search(r"\bsizeof\s*\(?\s*'", t): return False
-    t = settle_ifs(t, flags); t = renames(t); t = heads(t); t = declarations(t)
+    t = words_c99(t)
+    t = settle_ifs(t, flags); t = inner_types(t); t = renames(t); t = _put(t, [(x.start(), x.end(), "bool") for x in re.finditer(r"\b_Bool\b", _blank(t))]); t = heads(t); t = declarations(t)
     out = Path(out); out.write_text(t)
     for _ in range(8):
         if not errors(out, flags): break
         if not repair(out, flags): return False
     if errors(out, flags): return False
     c_math(out, flags); tag_names(out, flags)
-    return not errors(out, flags)
+    if errors(out, flags): return False
+    brought.append(str(out)); return True
 
 
 if __name__ == "__main__":
