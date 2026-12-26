@@ -615,10 +615,13 @@ topstack::update_all(accounts, requests.size(),
     [](Account& a, int amount) { if (a.balance + amount >= 0) a.balance += amount; });
 ```
 
-- **The work is split for you.** The calling thread starts alone and wakes the others only if
-  there is work left after about 20 microseconds. The rest is cut into 16 pieces a thread, and
-  whoever is free takes the next, so one slow element holds nobody up. Pieces end on
-  cache-line edges, so two threads never write to one line.
+- **The work is split for you.** If the other threads are asleep, the calling thread starts
+  alone and wakes them only if it expects 100 microseconds of work or more to be left after
+  the first 20: waking them can take that long. If they are
+  still awake from a loop just before, all start at once. The work is cut into up to 64 pieces
+  a thread. Each thread takes its own share first and then helps with what is left of the
+  others', so one slow element holds nobody up. Pieces end on cache-line edges, so two threads
+  don't write to one line, except where there are few elements or each takes long.
 - **Threads** start at the first call that needs them, stay, and sleep between calls.
   `set_parallel_threads(n)` or `TOPSTACK_THREADS=n` sets how many. A parallel call inside a
   task runs on that task's thread.

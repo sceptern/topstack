@@ -123,6 +123,15 @@ public:
         for (int s = 0; left_.load(std::memory_order_acquire); ++s) { if (s < kSpins) pause(); else std::this_thread::yield(); }
     }
 
+    // The threads are still looking for work after the round before, so a round costs next to nothing to start. busy is held.
+    bool awake(unsigned n) const { return round_.load(std::memory_order_relaxed) && team_.size() + 1 >= n && !asleep_.load(std::memory_order_relaxed); }
+
+    // How far each thread's share of a round has been taken, a cache line each. busy is held.
+    struct alignas(64) Taken { std::atomic<std::uint32_t> next{0}; };
+    Taken taken[256];
+
+    std::chrono::steady_clock::time_point ended{};         // when the last parallel_for or parallel_sum was done. busy is held.
+
     std::mutex busy;
 
     ~Workers() {
@@ -186,9 +195,11 @@ std::size_t alone(std::size_t n, std::chrono::nanoseconds& took, const F& some) 
 
 // Pieces 0 to n-1, each run once by whichever thread is free: more pieces than threads, so a slow one holds nobody up.
 // Own is what surrounds a piece: Scope, if nothing a piece makes may stay, or HeapOnly.
-template <class Own, class F>
+// Shares: every thread has a share of neighbouring pieces and takes those first, then what is left of the others' shares.
+template <class Own, bool Shares = false, class F>
 void pieces(std::size_t n, unsigned threads, const F& f) {
-    struct Shared { const F& f; std::size_t n; Frames* to; alignas(64) std::atomic<std::size_t> next{0}; } s{f, n, nullptr};
+    struct Shared { const F& f; std::size_t n; Frames* to; unsigned threads; Workers::Taken* taken; alignas(64) std::atomic<std::size_t> next{0}; } s{f, n, nullptr, threads, Workers::get().taken};
+    if constexpr (Shares) for (unsigned t = 0; t < threads; ++t) s.taken[t].next.store(0, std::memory_order_relaxed);
     if constexpr (std::is_same_v<Own, HeapOnly>) { s.to = &Frames::mine(); s.to->open(threads); }
     Workers::get().run([](void* p, unsigned t) noexcept {
         Shared& s = *static_cast<Shared*>(p);
@@ -197,7 +208,14 @@ void pieces(std::size_t n, unsigned threads, const F& f) {
         const std::size_t notes = t && s.to ? s.to->of(t)->note_count() : 0;
         const int lent = t && s.to ? lent_here() : 0;
         if (t && s.to) topstack::detail::plain_cache = s.to->of(t);        // make goes to the caller's frame for this worker
-        for (std::size_t k; (k = s.next.fetch_add(1, std::memory_order_relaxed)) < s.n;) { Own own; s.f(k); }
+        if constexpr (Shares) {
+            for (unsigned j = 0, o = t; j < s.threads; ++j, o = o + 1 < s.threads ? o + 1 : 0) {
+                const std::size_t first = s.n * o / s.threads, many = s.n * (o + 1) / s.threads - first;
+                std::atomic<std::uint32_t>& next = s.taken[o].next;
+                if (j && next.load(std::memory_order_relaxed) >= many) continue;
+                for (std::size_t k; (k = next.fetch_add(1, std::memory_order_relaxed)) < many;) { Own own; s.f(first + k); }
+            }
+        } else for (std::size_t k; (k = s.next.fetch_add(1, std::memory_order_relaxed)) < s.n;) { Own own; s.f(k); }
         if (t && s.to) {
 #if defined(TOPSTACK_PREFAULT) && defined(__linux__)
             os::Prefaulter::drain_this_thread();
@@ -224,26 +242,52 @@ struct Hold {
 
 inline constexpr std::size_t kLine = 64;
 
-// Runs step(from, to) over 0 to n. The calling thread starts alone, and the others are woken only if there is work left after some
-// 20 microseconds: a short loop costs what an ordinary one does. Elements are cut at `lead` plus a multiple of `unit`, the edges of
-// cache lines: the empty gap between two channels, so that two threads never write to one line. Where one element takes long that
-// doesn't matter, and single elements are handed out.
+// Runs step(from, to) over 0 to n. Where the other threads are asleep, the calling thread starts alone and wakes them only if, after
+// some 20 microseconds, there still looks to be work for 100 more: a short loop costs what an ordinary one does. Where they are awake from
+// a loop just before, all start at once. Elements are cut at `lead` plus a multiple of `unit`, the edges of cache lines: the empty gap
+// between two channels, so that two threads never write to one line. Where one element takes long, or there are few, single elements are
+// handed out.
 template <class Own, class F>
 void spread(std::size_t n, std::size_t lead, std::size_t unit, const F& step) {
     if (!n) return;
     Hold h;
     if (h.threads == 1) { Own own; step(std::size_t(0), n); return; }
-    std::chrono::nanoseconds took;
-    std::size_t k = 1;
-    const std::size_t at = alone<Own>(n, took, [&](std::size_t from) { const std::size_t to = k < n - from ? from + k : n; k *= 2; step(from, to); return to; });
-    if (at >= n) return;
-    if (at && std::size_t(took.count()) / at * unit > 5000) { unit = 1; lead = 0; }
-    // The first piece starts at `at`, inside a line only this thread has written; the others start on an edge.
+    using Clock = std::chrono::steady_clock;
+    struct Ends { ~Ends() { Workers::get().ended = Clock::now(); } } ends;
+    const std::size_t threads = h.threads;
+    std::size_t at = 0;
+    if (!Workers::get().awake(h.threads)) {
+        // Loops one right after another: the others stay awake once they are, so waking them pays sooner.
+        const double worth = Clock::now() - Workers::get().ended < std::chrono::microseconds(50) ? 20000 : 100000;
+        std::chrono::nanoseconds took;
+        // Never much at once: the elements to come may take far longer than those before them.
+        std::size_t k = 1;
+        const std::size_t most = n / (threads * 64) > 512 ? n / (threads * 64) : 512;
+        auto some = [&](std::size_t from) { const std::size_t to = k < n - from ? from + k : n; if (k < most) k *= 2; step(from, to); return to; };
+        at = alone<Own>(n, took, some);
+        // Waking the others can take 100 microseconds. If the rest looks shorter than that, by the elements just done, go on alone.
+        if (TOPSTACK_PARALLEL_ALONE > 0) {
+            const bool was = inside; inside = true;
+            for (double each = at ? double(took.count()) / double(at) : 0; at < n && each * double(n - at) < worth;) {
+                const std::size_t from = at;
+                const auto start = Clock::now();
+                { Own own; at = some(at); }
+                const std::chrono::nanoseconds t = Clock::now() - start;
+                took += t;
+                each = double(t.count()) / double(at - from);
+            }
+            inside = was;
+        }
+        if (at >= n) return;
+        if (at && std::size_t(took.count()) / at * unit > 5000) { unit = 1; lead = 0; }
+    }
+    if ((n - at) / unit < threads * 16) { unit = 1; lead = 0; }
+    // The first piece starts at `at`; the others start on an edge.
     const std::size_t edge = at <= lead ? lead : lead + (at - lead + unit - 1) / unit * unit;
     const std::size_t units = n > edge ? (n - edge + unit - 1) / unit : 0;
-    std::size_t p = std::size_t(h.threads) * 16;
+    std::size_t p = threads * 64;
     if (p > units) p = units ? units : 1;
-    pieces<Own>(p, h.threads, [&](std::size_t k) {
+    pieces<Own, true>(p, h.threads, [&](std::size_t k) {
         const std::size_t a = k ? edge + units * k / p * unit : at, b = k + 1 < p ? edge + units * (k + 1) / p * unit : n;
         if (a < b) step(a, b);
     });

@@ -32,6 +32,24 @@ struct Node { long long v; topstack::OptRef<Node> l, r; };
 static Node* build(int d, long long v) { Node* n = topstack::make<Node>(); n->v = v; if (d) { n->l = build(d - 1, v * 2); n->r = build(d - 1, v * 2 + 1); } return n; }
 static long long sum(const Node* n) { return n ? n->v + sum(n->l.get()) + sum(n->r.get()) : 0; }
 
+// Loops one right after another, or after a pause in which the threads fall asleep, with all the work in one place: every element once.
+static void one_after_another() {
+    bool ok = true;
+    for (int round = 0; round < 60; ++round) {
+        if (round % 20 == 19) std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        const std::size_t n = std::size_t(1) << (round % 15), heavy = mix(std::uint64_t(round)) % n;
+        topstack::GrowBuf<std::uint32_t> out;
+        for (std::size_t i = 0; i < n; ++i) out.push(0);
+        topstack::parallel_for(out, [&](std::size_t i, std::uint32_t& x) {
+            std::uint64_t h = i;
+            if (i >= heavy && i < heavy + n / 16 + 1) for (int k = 0; k < 300; ++k) h = mix(h);
+            x += h == 1 ? 2 : 1;                 // h is never 1 but for i == 1
+        });
+        for (std::size_t i = 0; i < n; ++i) ok &= out[i] == 1 || (i == 1 && out[i] == 2);
+    }
+    CHECK(ok);
+}
+
 static void trees() {
     topstack::Scope s;
     const Node* shared = build(8, 1);                 // read by every task
@@ -127,6 +145,7 @@ int main() {
     for (unsigned t : {1u, 2u, 3u, 8u, 2u, 16u, 1u, 5u}) {
         topstack::set_parallel_threads(t);
         CHECK(topstack::parallel_threads() == t);
+        one_after_another();
         for (std::size_t n : {0, 1, 2, 7, 64, 100, 1000, 20001}) { loop<char>(n, 1); loop<int>(n, 3); loop<double>(n < 1001 ? n : 1000, 40); loop<std::uint64_t>(n, 5); }
         loop<int>(20, 20000);
         trees();
