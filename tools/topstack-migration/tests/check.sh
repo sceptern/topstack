@@ -85,7 +85,7 @@ grep -q "topstack::OptRef16<T>" "$out/c47_small_links.auto.cpp" && ok "c47_small
   [ $rc = 134 ] && ok "c21_out_of_memory: stops" || bad "c21_out_of_memory: rc $rc"
 fi
 # 5b. Rewrites that once changed the output, in programs that need not certify.
-for b in c15_same_output c18_lambda_return c31_same_again c33_rows c48_array_in_struct c52_fill_table c54_input_state; do
+for b in c15_same_output c18_lambda_return c31_same_again c33_rows c48_array_in_struct c52_fill_table c54_input_state c70_moved_cursor; do
 python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
   --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes \
   -- "${flags[@]}" > "$out/$b.auto.log" 2>&1

@@ -1385,6 +1385,23 @@ def returned_vectors(path, flags):
 
 
 # ---------------------------------------------------------------- returns_param
+def _repointed(u, f, a):
+    """The parameter a may point elsewhere at the end of f: `a = `, `a += 1`, `a++`, `&a`, or handed on by reference. (V88: only `=` was looked for,
+    so a cursor `const uint8_t*& cur` that a helper moves with `cur += 4` stopped moving.)"""
+    is_a = lambda e: _strip(e).kind == K.DECL_REF_EXPR and _strip(e).referenced is not None and _strip(e).referenced.hash == a.hash
+    for x, _ in _walk(_body(f)):
+        ks = _kids(x)
+        if x.kind == K.BINARY_OPERATOR and u.op(x) == "=" and is_a(ks[0]) or x.kind == K.COMPOUND_ASSIGNMENT_OPERATOR and is_a(ks[0]): return True
+        if x.kind == K.UNARY_OPERATOR and ks and is_a(ks[0]) and re.match(r"\s*(?:\+\+|--|&)|.*(?:\+\+|--)\s*$", u.text(x), re.S): return True
+        if x.kind == K.LAMBDA_EXPR and any(is_a(y) for y, _ in _walk(x) if y.kind == K.DECL_REF_EXPR): return True
+        if x.kind == K.VAR_DECL and x.type.get_canonical().kind == TK.LVALUEREFERENCE and any(is_a(k) for k in ks): return True
+        if x.kind == K.CALL_EXPR:
+            ps = list(x.referenced.get_arguments() or []) if x.referenced is not None else []
+            for n, y in enumerate(x.get_arguments()):
+                if is_a(y) and (n >= len(ps) and x.referenced is None or n < len(ps) and ps[n].type.get_canonical().kind == TK.LVALUEREFERENCE): return True
+    return False
+
+
 def returns_param(path, flags):
     """`T* f(T* a, int n) { ...; return a; }`, which gives back the array it was handed, becomes a
     void function when every call is a statement of its own or stores the result where it came from
@@ -1403,7 +1420,7 @@ def returns_param(path, flags):
         k = keys.pop()
         if k[0] != "p" or k[1] != f.canonical.hash: continue
         a = list(f.get_arguments())[k[2]]
-        if any(x.kind == K.BINARY_OPERATOR and u.op(x) == "=" and ref(_kids(x)[0]) is not None and ref(_kids(x)[0]).hash == a.hash for x, _ in _walk(_body(f))): continue
+        if _repointed(u, f, a): continue
         ed, ok = [], True
         for c, _ in _walk(u.tu.cursor):
             if c.kind == K.FUNCTION_DECL and c.canonical.hash == f.canonical.hash and _mine(c, path):

@@ -267,6 +267,8 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
   `i <= sqrt(n)` is that test too when i counts up from 0 or more. The divisor i is then shown not to be 0 without a test.
 - (V86) **A function that calls itself and returns a pair or a small struct** gives the numbers back through references: `S x = f(p->left);` becomes a call
   that writes them, then a copy of each.
+- (V88) Fixed: a pointer passed by reference that a function moves with `cur += n` or `cur++` stopped moving in the caller, so the program compiled and gave
+  wrong answers.
 - (V86) A string parameter's default value is written at each call; a function template that is announced before it is written.
 - (V78) A rule that fails is skipped; it used to end the conversion. A function whose last statement is a call of itself with the `return` forgotten
   returns that call, and the tool says so.

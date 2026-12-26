@@ -1359,7 +1359,7 @@ def self_returns(tu, src, path):
         for x, _ in _walk(_body(d)):
             if x.kind == K.VAR_DECL and x.spelling == n: bad = True
             if x.kind in (K.BINARY_OPERATOR, K.UNARY_OPERATOR, K.COMPOUND_ASSIGNMENT_OPERATOR) and re.match(rf"\(?\s*(?:\+\+|--|&)?\s*{n}\s*(?:=(?!=)|\+\+|--|[-+]=|$)", _txt(src, x)): bad = True
-        if bad: continue
+        if bad or _changes(_body(d), n, src): continue
         edits = []
         for c, q in calls.get(h, []):
             if not q or q[0].kind != K.CALL_EXPR or _strip(_kids(q[0])[0]).extent != c.extent: bad = True; break
