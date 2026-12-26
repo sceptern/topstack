@@ -48,7 +48,7 @@ The pieces of topstack in detail, how to use them, and how they work. The
 | `topstack/str.hpp` | `Str`: a string whose characters never move |
 | `topstack/hash_map.hpp` | `HashMap<K, V>`: a hash map looked up by index |
 | `topstack/heap_pool.hpp` | `heap_new`, `heap_delete`, `Escape<T>`: heap objects in a pool per type, freed by Scopes |
-| `topstack/parallel.hpp` | `parallel_for`, `parallel_sum`, `update_all`: loops on every core, without locks |
+| `topstack/parallel.hpp` | `parallel_for`, `parallel_sum`, `update_all`: loops on every core that can't race |
 | `topstack/queue.hpp` | `Queue<T>`: hands values from thread to thread |
 | `topstack/safe_ptr.hpp` | `Tracked<T>`, `SafePtr<T>`: pointers that know when their object is gone |
 | `topstack/pmr.hpp` | `StackResource`, for the standard `std::pmr` containers |
@@ -596,7 +596,7 @@ The rule is one line through memory, drawn at the call:
 - **The exception:** the one piece a task is handed, which is its to write.
 
 So there are no locks, nothing to mark in the types, and the result is the ordinary loop's
-for any number of threads. Keeping to the rule is up to you.
+for any number of threads. The verifier checks the rule and that the loop itself is safe.
 
 ```cpp
 #include <topstack/parallel.hpp>
@@ -642,6 +642,7 @@ channel, with the cache-line edges as the gaps between them; `update_all` takes 
 
 A server has no moment when all its tasks are done, so it needs another tool. The simplest
 safe server is one thread that owns the data and takes requests from a queue.
+The verifier doesn't read `Queue` yet.
 
 ```cpp
 #include <topstack/queue.hpp>

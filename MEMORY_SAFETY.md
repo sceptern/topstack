@@ -102,7 +102,10 @@ them against.
 - **Ordinary code:** code outside the certified subset, in the same file or in others. It is
   plain C++, checked only for staying out of the certified code's way. A memory bug there
   can still corrupt memory.
-- **Threads:** concurrency isn't in the subset. Don't share topstack memory between threads.
+- **Threads:** the verifier covers `parallel_for`, `parallel_sum` and `update_all`: their tasks may
+  read everything made before the call, write only the piece they were handed, and can't race.
+  `Queue` and threads of your own aren't in the subset. Outside a parallel call, don't share
+  topstack memory between threads.
 - **Logic errors:** a stale pointer to a reused `SlotPool` slot reads another object's value
   (safe, but probably not what you meant; `SafePtr` stops instead).
 - **Running out of memory or native stack:** allocation failure is handled by the checks

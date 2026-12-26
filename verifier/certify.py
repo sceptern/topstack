@@ -69,6 +69,7 @@ def kids(c):
         res.append(x)
     return res
 import astcmp
+import parallel
 import translation_evidence as evidence
 
 HERE = Path(__file__).resolve().parent
@@ -3493,6 +3494,10 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
         rep.update(result="NOT_CERTIFIED", problems=["C++ parse failure: " + "; ".join(errors[:3])]); return rep
     headers, header_problems = check_headers(tu, include)
     rep["problems"] += header_problems + file_level_ok(path, tu, flags)
+    if (par := parallel.calls(tu, path)):                                      # V80, TRUSTED: parallel.py
+        if emit_certificate is not None or replay is not None: rep["problems"].append("translation certificates don't cover parallel calls")
+        return parallel.certify_parallel(certify, path, include, goose, cxx, flags, keep, tu, par, rep["problems"], native=native,
+                                         summaries=summaries, summary_out=summary_out)
     native_main = None
     if native and not rep["problems"]:
         active, issue = native_headers(path, cxx, flags, include, main_output=native_main)

@@ -289,6 +289,21 @@
  "c174_known_divisor.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
+ "c175_constant_limit.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c176_parallel_all.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c177_parallel_own_nodes.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c178_parallel_slot_pointer.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c179_parallel_helper.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c17_jumps_or.cpp -fwrapv": {
   "result": "CERTIFIED"
  },
@@ -1853,11 +1868,88 @@
   "result": "NOT_CERTIFIED",
   "root": "NOT_PROVED"
  },
+ "n334_constant_limit_too_far.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `length` is below `26` here",
+  "line": 45,
+  "result": "NOT_CERTIFIED"
+ },
+ "n335_parallel_shared_total.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a task only reads what it didn't make: `total` is from outside the task",
+  "line": 15,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
+ },
+ "n336_parallel_neighbour.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`out` can't be used here: other tasks are changing it at the same time (this task's own element is `slot`)",
+  "line": 15,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
+ },
+ "n337_parallel_shared_node.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a task only reads what it didn't make: other tasks can see this object",
+  "line": 15,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
+ },
+ "n338_parallel_helper_writes.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a task only reads what it didn't make: other tasks can see this object",
+  "line": 8,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
+ },
+ "n339_parallel_second_name.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`same` could be the same buffer as `out`: make one of them a local buffer of this function",
+  "line": 15,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
+ },
  "n33_void_helper_returns.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "only leaves this function",
   "line": 8,
   "result": "NOT_CERTIFIED",
   "root": "MISMATCH"
+ },
+ "n340_parallel_same_buffer_twice.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`b` could be the same buffer as `a`: make one of them a local buffer of this function",
+  "line": 8,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
+ },
+ "n341_parallel_index.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `i + 1` is below `in.size()` here; test it first: `if (i + 1 >= 0 && i + 1 < in.size())`",
+  "line": 15,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n342_update_all_apply_total.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a task only reads what it didn't make: `total` is from outside the task",
+  "line": 15,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
+ },
+ "n343_parallel_slot_shared_node.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a task only reads what it didn't make: other tasks can see this object",
+  "line": 15,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
+ },
+ "n344_parallel_kept_pointer.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "Goose: storing a reference rooted at Scope mine, which does not outlive the destination (\u00a79.2)",
+  "line": 15,
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
+ "n345_parallel_global_function.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a task can't use the global `counter`: only constants",
+  "line": 9,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
+ },
+ "n346_parallel_writes_link.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a task only reads what it didn't make: other tasks can see this object",
+  "line": 17,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
  },
  "n34_method_local_shadows_field.cpp -fwrapv": {
   "result": "NOT_CERTIFIED",
@@ -2172,14 +2264,6 @@
  },
  "n99_missing_handler.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "problem": "static assertion failed",
-  "result": "NOT_CERTIFIED"
- },
- "c175_constant_limit.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "result": "CERTIFIED"
- },
- "n334_constant_limit_too_far.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "cannot show that `length` is below `26` here",
-  "line": 45,
   "result": "NOT_CERTIFIED"
  }
 }

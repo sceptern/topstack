@@ -131,7 +131,7 @@ buf.push(Node{1, l, r});         // stops (debug): the temporary is on the nativ
 | `HashMap<K, V>` | a hash map: integer, plain-struct and `string_view` keys, looked up by index |
 | `Str` | a string that grows without moving, so pointers into it stay good |
 | `HeapPool`: `heap_new`, `heap_delete`, `Escape<T>` | heap objects, in a pool per type; inside a `Scope` they're freed at its closing brace |
-| `parallel_for`, `parallel_sum`, `update_all` | loops on every core without locks: read what's older, write your own piece |
+| `parallel_for`, `parallel_sum`, `update_all` | loops on every core that can't race: read what's older, write your own piece |
 | `Queue<T>` | hands values from thread to thread |
 | `Tracked<T>`, `SafePtr<T>` | pointers that stop the program if used after their object is gone |
 | `StackResource` | the standard `std::pmr` containers on a stack |
@@ -669,7 +669,7 @@ and the C++ versions with both GCC and Clang, and Goose's tree benchmarks also w
 ## Roadmap
 
 - **Verifier:** certifying more of `HashMap` (struct and string keys), more of `Str` (views, `const Str&`), and more of Goose
-  (tagged unions, slices, concurrency).
+  (tagged unions, slices); `parallel_for` in methods and with sums of `double`, and `Queue`.
 - **Compiler tools:** a Clang plugin that checks topstack's rules at compile time, then an
   LLVM pass that passes the stack's top through calls in registers, as Goose does.
 - **Safety:** tell AddressSanitizer about rewinds, so use after a `Scope` is caught like use

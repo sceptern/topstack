@@ -126,7 +126,32 @@ functions; RecordBuf `room`, `open`, offsets other than `bytes()` right before a
 `mark` with `Text` or `Array` records; virtual functions, multiple or non-public
 inheritance, derived structs as elements of TopStack memory, fields that hide a base's;
 GrowBuf-owning structs inside TopStack memory; names containing `$rg`; a HashMap of struct or `string_view` keys, its
-index API (`find`, `found`, `value`, `find_or_put`) and `for_each`; concurrency.
+index API (`find`, `found`, `value`, `find_or_put`) and `for_each`; `Queue`, and threads other than those
+of the three parallel calls (next).
+
+**Parallel loops (V80).** `parallel_for`, `parallel_sum` and `update_all` certify in two steps, both in `parallel.py`:
+
+1. The file is certified with each parallel call replaced by the ordinary loop it stands for. This is the usual check
+   (indexes, nulls, lifetimes), by the same checker and provers. The copy is only checked; what you compile is your file.
+2. Each task is checked to keep apart from the others: it only reads what was there before the call, and writes only its
+   slot and what it made itself. `topstack_proofs/proofs/Parallel.v` proves that such tasks, in any order of steps, leave
+   the memory the ordinary loop leaves, never fault if it doesn't, and never race.
+
+A refusal of the second kind has the status `PARALLEL` and names the line:
+
+```
+p.cpp:9: PARALLEL: a task only reads what it didn't make: `total` is from outside the task
+```
+
+- **The body** is a lambda written in the call, with `[&]` or `[]`. It can call the file's own functions, `std::abort` and
+  `<cmath>`; it can't print, use a global that changes, `fail`, or make an `Escape`.
+- **Shared data** is read through indexes, fields, links and `const` references. A list or tree of `Node` made before the
+  call is read-only for as long as anything outside leads to a `Node`, even through a pointer the task holds itself.
+- **What a task makes** is freed with it: open a `Scope` in the body. Keeping such a pointer in the slot is refused.
+- **`out`** must be a local buffer, or a parameter that no other buffer of its type can be the same as.
+- **`parallel_sum`** certifies for integers, as `long long total = topstack::parallel_sum(n, [&](std::size_t i) { ... });`.
+- **Refused for now:** parallel calls in methods and templates, `parallel_sum` of doubles, a recursive function that builds a
+  tree with `make` inside a task (build it with `heap_new`, or before the call), and `--certificate` for such files.
 
 **Pointer programs without Goose (V68).** When Goose refuses a file, its roots are also tried with
 the proof in `topstack_proofs/proofs/Arena.v`: every pointer followed is null-tested, and what it
