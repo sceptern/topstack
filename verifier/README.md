@@ -318,6 +318,10 @@ can only describe rules the checker has.
   `NULL` is read as `nullptr` wherever C++ converts it to a pointer (V56, E26).
   Forms it lacks must be rewritten: a loop from a computed start as a loop from 0, a loop
   with `<=` or a step other than 1 as a `while`.
+- **Ordinary statements are not proved, and the report lists them** (V89): `NOT PROVED: 1 statement of ordinary C++, which can
+  still go wrong, at line 9`. `CERTIFIED` means the TopStack code never faults, whatever those lines compute. They can still crash by
+  themselves: `int a = v[500000];` on a `std::vector`, or a call of a **virtual** function, whose body is not checked. Statements that
+  only read or print plain values are counted, not listed. Only a file without this line is proved apart from its input and output.
 - **An island is all-or-nothing per statement.** A statement that mixes TopStack memory with
   ordinary code (`b.push(v[i])`) must be split (`int t = v[i]; b.push(t);`). Islands are
   allowed only in roots and `bool` helpers, and the TopStack variables an island assigns or

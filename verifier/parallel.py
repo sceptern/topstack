@@ -757,5 +757,6 @@ def certify_parallel(certify, path: Path, include: Path, goose, cxx, flags, keep
     for x in r["roots"]:
         x["line"] = line(x["line"]); x["function"] = names.get(x["function"], x["function"])
         if x.get("detail"): x["detail"] = say(x["detail"])
+    if r.get("ordinary"): r["ordinary"]["lines"] = sorted({line(n) for n in r["ordinary"]["lines"]})
     r["parallel"] = [{"line": l, "call": n} for l, n in w.found]
     return r

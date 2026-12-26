@@ -34,6 +34,20 @@ def run(work, include, goose, cxx):
             check(result["result"] == "NOT_CERTIFIED" and any(error in p for p in result["problems"]),
                   label, result.get("problems"))
 
+    # V89: ordinary statements are not proved, and the report must say which, unless they only read or print plain values
+    head = "#include <cstdio>\n#include <cstdlib>\n#include <cmath>\n#include <vector>\n#include <topstack/stack.hpp>\n#include <topstack/grow_buf.hpp>\n"
+    for name, before, body, want in (
+            ("virtual_call", "struct C { virtual int area(int k) { return 10 / k; } };", "C c;\nint a = c.area(0); std::printf(\"%d\\n\", a);", [9, 10]),
+            ("vector_index", "", "std::vector<int> v;\nint a = v[500000]; std::printf(\"%d\\n\", a);", [9, 10]),
+            ("index_in_print", "", "std::vector<int> v;\nstd::printf(\"%d\\n\", v[500000]);", [9, 10]),
+            ("call_in_print", "struct C { virtual int area(int k) { return 10 / k; } };", "C c;\nstd::printf(\"%d\\n\", c.area(0));", [9, 10]),
+            ("deref_in_print", "", "std::vector<int> v;\nstd::printf(\"%d\\n\", *v.begin());", [9, 10]),
+            ("only_io", "", "int n = 0;\n{ int n_ = n; if (std::scanf(\"%d\", &n_) != 1) std::abort(); n = n_; } std::printf(\"%d / 2\\n\", n);", [])):
+        f = work / f"ordinary_{name}.cpp"
+        f.write_text(head + before + "\nvoid topstack_main() { topstack::GrowBuf<int> b; if (!b.push(1)) { return; }\n" + body + " }\nint main() { topstack_main(); return 0; }\n")
+        r = certify.certify(f, include, goose, cxx, flags)
+        check(r["result"] == "CERTIFIED" and r["ordinary"]["lines"] == want, f"report the unproved statements: {name}", (r["problems"], r.get("ordinary")))
+
     mixed = FIXTURES / "c16_mixed_ordinary.cpp"
     helper = FIXTURES / "c19_island_ref_param.cpp"
     claims = []

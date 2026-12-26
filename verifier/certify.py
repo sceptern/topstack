@@ -3189,6 +3189,32 @@ def mismatch_hint(msg: str) -> str:
                 f"`topstack::Escape<{t}> e({t}{{a, b}});` or `topstack::heap_new<{t}>({t}{{a, b}})`")
     return "your code here differs from the checked (canonical) form: " + body
 
+PLAIN_IO = re.compile(r"(?:std::)?(?:f?printf|f?puts|putchar|fflush|cout|cerr|cin|scanf|getchar|exit|abort)\b")
+
+PLAIN_CALL = {"printf", "fprintf", "puts", "fputs", "putchar", "fflush", "scanf", "getchar", "exit", "abort", "setprecision", "setw", "setfill", "precision",
+              "static_cast", "sizeof", "int", "long", "double", "float", "char", "unsigned", "if", "while", "getline", "ignore", "get", "clear", "fail", "eof", "good"}
+
+def only_io(t) -> bool:
+    """A statement that reads or prints plain values: no index, no followed pointer, no division, and no call but the reading and printing itself."""
+    if not PLAIN_IO.match(t.lstrip("( !")): return False
+    t = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', "0", t); t = re.sub(r"\bstatic_cast<[^<>()]*(?:<[^<>()]*>)?>", "static_cast", t)
+    if re.search(r"\[|->|/|%|(?:^|[(,<=!&|?:])\s*\*", t): return False
+    return all(m[1] in PLAIN_CALL for m in re.finditer(r"([\w~]+|[>\])])\s*\(", t))
+
+def ordinary_code(spans, path) -> dict:
+    """V89: the statements the proof says nothing about, because they are ordinary C++ that touches no TopStack memory: how many only read or print, and
+    the line of each other one. Untrusted report. spans: byte offsets in the file, a run of statements each."""
+    src = Path(path).read_bytes(); io, lines = 0, set()
+    for a, b in spans:
+        at = a
+        for part in re.split(rb"(?<=;)", src[a:b]):
+            t = re.sub(r"//[^\n]*|/\*.*?\*/", "", part.decode(errors="replace"), flags=re.S).strip(" \t\r\n{};"); here = at + re.match(rb"(?:[ \t\r\n{]|//[^\n]*|/\*.*?\*/)*", part, re.S).end(); at += len(part)
+            t = re.sub(r"^(?:if|while)\s*\((?=\s*(?:std::)?(?:scanf|cin|getline))", "", t)
+            if not t or re.fullmatch(r"(?:[\w ]+ )?(?:(\w+)_ = \1|(\w+) = \2_|topstack_(?:in|b)\d+ = \w+|\w+ = topstack_(?:in|b)\d+)", t) or re.match(r"(?:typedef|using)\b", t): continue      # the copy a value is read into
+            if only_io(t): io += 1
+            else: lines.add(src[:here].count(b"\n") + 1)
+    return {"io": io, "lines": sorted(lines)}
+
 def mirror_claims(mirror: str) -> dict:
     """V29 (untrusted, a report): what each certified function's Goose mirror shows about it.
     The Goose design note proposes a per-function certificate of the claims the compiler
@@ -3872,6 +3898,7 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
             src = wd / "file.sexp"
             # V46: this file's items, then the imported ones (each callee's whole checked
             # program); a name used twice must be the same item
+            rep["ordinary"] = ordinary_code(spans.values(), path)          # V89
             program_items = [[k, irname(c), e] for k, c, e, _ in entries]
             have = {(k, n): no_lines(e) for k, n, e in program_items}
             clashed = set()
@@ -4255,6 +4282,9 @@ def main():
                       + (f", {c['aborts']} rule check(s)" if c["aborts"] else "")
                       + (", recursive" if c["recursive"] else "")
                       + (", always finishes (counted loops only)" if c["bounded"] else ""))
+            if (oc := r.get("ordinary")) and oc["lines"]:
+                n = len(oc["lines"]); print(f"  NOT PROVED: {n} statement{'s' if n > 1 else ''} of ordinary C++, which can still go wrong, at line{'s' if n > 1 else ''} "
+                      + ", ".join(map(str, oc["lines"][:20])) + (", ..." if n > 20 else "") + (f" (and {oc['io']} that read or print)" if oc["io"] else ""))
             if (sl := r.get("slot_checks")):
                 print(f"  SlotArray: a slot that is empty, full or out of range ends the program at line{'s' if len(sl) > 1 else ''} "
                       + ", ".join(map(str, sl)) + " (get, emplace, erase, mark, set_mark)")
