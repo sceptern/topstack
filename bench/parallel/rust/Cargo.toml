@@ -1,0 +1,16 @@
+[package]
+name = "bench"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+rayon = "1.10"
+bumpalo = "3"
+[profile.release]
+opt-level = 3
+
+[[bin]]
+name = "trees"
+path = "src/trees.rs"
+[[bin]]
+name = "bench"
+path = "src/main.rs"

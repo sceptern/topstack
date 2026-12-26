@@ -24,8 +24,8 @@ class BasicRef {
 public:
     BasicRef() = default;                          // OptRef: null. Ref: unset until assigned.
     BasicRef(T* target) { set(target); }
-    BasicRef(const BasicRef& other) { set(other.get()); }
-    BasicRef& operator=(const BasicRef& other) { set(other.get()); return *this; }
+    BasicRef(const BasicRef& other) { set(other.target()); }
+    BasicRef& operator=(const BasicRef& other) { set(other.target()); return *this; }
     BasicRef& operator=(T* target) { set(target); return *this; }
 
     // Only an OptRef can be null. For a Ref, writing nullptr doesn't compile.
@@ -35,21 +35,13 @@ public:
     BasicRef& operator=(std::nullptr_t) requires (!Nullable) = delete;
     explicit operator bool() const requires Nullable { return load() != 0; }
 
-    T* get() const {
-        std::int32_t off = load();
-        if constexpr (Nullable) {
-            if (off == 0) {
-                return nullptr;
-            }
-        } else if constexpr (ref_checks) {
-            if (off == 0) [[unlikely]] {
-                rule_violation("a Ref was read before it was set");
-            }
-        }
-        return reinterpret_cast<T*>(reinterpret_cast<std::uintptr_t>(this) + off);
-    }
-    T* operator->() const { return get(); }
-    T& operator*() const { return *get(); }
+    // A link of a const object gives a const object: read-only holds through links too.
+    T* get() { return target(); }
+    const T* get() const { return target(); }
+    T* operator->() { return get(); }
+    const T* operator->() const { return get(); }
+    T& operator*() { return *get(); }
+    const T& operator*() const { return *get(); }
 
     friend bool operator==(const BasicRef& a, const BasicRef& b) { return a.get() == b.get(); }
     friend bool operator==(const BasicRef& a, const T* b)        { return a.get() == b; }
@@ -72,6 +64,19 @@ public:
     }
 
 private:
+    T* target() const {
+        std::int32_t off = load();
+        if constexpr (Nullable) {
+            if (off == 0) {
+                return nullptr;
+            }
+        } else if constexpr (ref_checks) {
+            if (off == 0) [[unlikely]] {
+                rule_violation("a Ref was read before it was set");
+            }
+        }
+        return reinterpret_cast<T*>(reinterpret_cast<std::uintptr_t>(this) + off);
+    }
     [[noreturn]] TOPSTACK_SLOW_PATH static void bad_target(T* target, std::intptr_t d) {
         rule_violation(!target
             ? "a Ref was set to null; use OptRef for links that can be null"

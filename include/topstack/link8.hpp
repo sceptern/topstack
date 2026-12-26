@@ -17,7 +17,19 @@ public:
     BasicLink8(const BasicLink8&) = delete;
     BasicLink8& operator=(const BasicLink8&) = delete;
 
-    T* get() const {
+    // A link of a const object gives a const object: read-only holds through links too.
+    T* get() { return target(); }
+    const T* get() const { return target(); }
+    T* operator->() { return get(); }
+    const T* operator->() const { return get(); }
+    T& operator*() { return *get(); }
+    const T& operator*() const { return *get(); }
+    explicit operator bool() const requires Nullable { return byte_ != 0; }
+
+    friend bool operator==(const BasicLink8& a, const T* b) { return a.get() == b; }
+
+private:
+    T* target() const {
         unsigned b = byte_;
         if constexpr (Nullable) {
             if (b == 0) {
@@ -33,15 +45,8 @@ public:
         if ((b & 1) == 0) [[likely]] {
             return non_null(q);
         }
-        return reinterpret_cast<const Ref<T>*>(q)->get();
+        return const_cast<T*>(reinterpret_cast<const Ref<T>*>(q)->get());
     }
-    T* operator->() const { return get(); }
-    T& operator*() const { return *get(); }
-    explicit operator bool() const requires Nullable { return byte_ != 0; }
-
-    friend bool operator==(const BasicLink8& a, const T* b) { return a.get() == b; }
-
-private:
     void set(T* target) {
         if (!target) {
             if constexpr (Nullable) {

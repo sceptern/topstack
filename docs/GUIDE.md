@@ -22,6 +22,8 @@ The pieces of topstack in detail, how to use them, and how they work. The
   [`HashMap<K, V>`](#hashmapk-v-keys-to-values-looked-up-by-index),
   [`SlotArray<T>`](#slotarrayt-positions-you-choose-each-empty-or-full),
   [`SlotPool<T>`](#slotpoolt-objects-freed-one-at-a-time),
+  [Using every core](#using-every-core-parallel_for-parallel_sum-update_all),
+  [`Queue<T>`](#queuet-for-threads-that-keep-running),
   [`Tracked<T>` and `SafePtr<T>`](#trackedt-and-safeptrt-pointers-that-know-when-their-object-is-gone),
   [`Inspector`](#inspector-what-the-stacks-hold)
 - [Finding where Scopes go: topstack-scopes](#finding-where-scopes-go-topstack-scopes)
@@ -46,6 +48,8 @@ The pieces of topstack in detail, how to use them, and how they work. The
 | `topstack/str.hpp` | `Str`: a string whose characters never move |
 | `topstack/hash_map.hpp` | `HashMap<K, V>`: a hash map looked up by index |
 | `topstack/heap_pool.hpp` | `heap_new`, `heap_delete`, `Escape<T>`: heap objects in a pool per type, freed by Scopes |
+| `topstack/parallel.hpp` | `parallel_for`, `parallel_sum`, `update_all`: loops on every core, without locks |
+| `topstack/queue.hpp` | `Queue<T>`: hands values from thread to thread |
 | `topstack/safe_ptr.hpp` | `Tracked<T>`, `SafePtr<T>`: pointers that know when their object is gone |
 | `topstack/pmr.hpp` | `StackResource`, for the standard `std::pmr` containers |
 | `topstack/fail.hpp` | `fail`, `catch_from`: return an error from any depth |
@@ -583,6 +587,78 @@ pool.index_of(n); pool.slots(); pool.live();
   build; a slot freed twice is caught in debug builds (`TOPSTACK_POOL_CHECKS=1` keeps that
   check in release builds).
 
+### Using every core: `parallel_for`, `parallel_sum`, `update_all`
+
+The rule is one line through memory, drawn at the call:
+
+- **Older than the call:** every task may read it, and none may write it.
+- **Made by the task:** its own, and freed when the task ends.
+- **The exception:** the one piece a task is handed, which is its to write.
+
+So there are no locks, nothing to mark in the types, and the result is the ordinary loop's
+for any number of threads. Keeping to the rule is up to you.
+
+```cpp
+#include <topstack/parallel.hpp>
+
+// out[i] is this task's; everything else is read-only, `out` included.
+topstack::parallel_for(out, [&](std::size_t i, int& slot) { slot = work(in[i]); });
+
+long long total = topstack::parallel_sum(n, [&](std::size_t i) { return cost(in[i]); });
+
+// Many requests that change shared items: first read and ask, then make the changes.
+topstack::update_all(accounts, requests.size(),
+    [&](std::size_t i, topstack::Changes<int>& change) {
+        if (accounts[requests[i].from].balance >= 10) change(requests[i].from, -10);
+    },
+    [](Account& a, int amount) { if (a.balance + amount >= 0) a.balance += amount; });
+```
+
+- **The work is split for you.** The calling thread starts alone and wakes the others only if
+  there is work left after about 20 microseconds. The rest is cut into 16 pieces a thread, and
+  whoever is free takes the next, so one slow element holds nobody up. Pieces end on
+  cache-line edges, so two threads never write to one line.
+- **Threads** start at the first call that needs them, stay, and sleep between calls.
+  `set_parallel_threads(n)` or `TOPSTACK_THREADS=n` sets how many. A parallel call inside a
+  task runs on that task's thread.
+- **Give back plain values.** A task's own TopStack memory ends with it, so a slot can't keep
+  a pointer to it. Open a `Scope` in the body for temporary objects.
+- **`update_all` works in batches** of 65,536 requests (the last argument changes that).
+  Requests of a later batch see the changes, those of the same batch don't. Changes to one
+  item are made in the order of the requests, and batches are cut by count, never by time, so
+  every run gives the same result. **Test again in the second function** what the first one
+  tested: two requests can both see the last $10.
+- **Popular neighbours are shared out.** If most changes go to items next to each other and one
+  change takes long (over about 100 ns, which is measured), several threads take parts of that
+  range. One item always has one thread, so many changes to a single item can't be sped up.
+- **`parallel_sum` of doubles** is the same for any number of threads, but its last digits can
+  differ from a plain loop's.
+
+If you know networks, these are the ways to share one wire: `parallel_for` gives each task a
+channel, with the cache-line edges as the gaps between them; `update_all` takes turns in time;
+`parallel_sum` lets everyone talk at once and separates the totals afterwards.
+
+### `Queue<T>`: for threads that keep running
+
+A server has no moment when all its tasks are done, so it needs another tool. The simplest
+safe server is one thread that owns the data and takes requests from a queue.
+
+```cpp
+#include <topstack/queue.hpp>
+
+topstack::Queue<Request> requests(1024);     // any number of threads on either side
+requests.push(r);                            // waits while it is full
+Request r;
+while (requests.pop(r)) handle(r);           // waits while it is empty; false once closed and empty
+requests.close();                            // no more: what is in it can still be taken
+```
+
+- **It holds plain values and copies them.** Don't send a pointer to memory that its owner may
+  free before the other side is done with it.
+- **`try_push` and `try_pop`** return false at once where `push` and `pop` would wait.
+- **Its room is allocated once,** when it is made, with an ordinary `new`: it doesn't live on a
+  stack, so any thread may destroy it once no other uses it.
+
 ### `Tracked<T>` and `SafePtr<T>`: pointers that know when their object is gone
 
 A `Tracked<T>` is a `T` with a generation number; a `SafePtr<T>` made from it checks that
@@ -748,7 +824,8 @@ correct and eight buggy programs.
 `./test.sh` builds each test twice, normally and with AddressSanitizer and
 UndefinedBehaviorSanitizer, builds three of them again with `TOPSTACK_NO_FAIL` and, where
 liburing is installed, four with `TOPSTACK_PREFAULT`, then two small programs that check
-plain-stack-only use and a `GrowBuf` in a global variable. It stops at the first failure.
+plain-stack-only use and a `GrowBuf` in a global variable. The threaded headers run under
+ThreadSanitizer too. It stops at the first failure.
 
 ```
 tests/stack_test.cpp       Stack, alloc, marks, Scope, make, cleanups
@@ -760,6 +837,8 @@ tests/ref16_test.cpp       Ref16: near and far links, relays across scopes, slot
 tests/link8_test.cpp       Link8: near links, anchors, freeing, the rules
 tests/records_test.cpp     RecordBuf: layout, Text and Array, open, edit, mark and truncate
 tests/slot_pool_test.cpp   SlotPool: make, free, reuse, indices, the checks
+tests/parallel_test.cpp    parallel_for, parallel_sum, update_all: splitting, order, nesting, Scopes in tasks
+tests/queue_test.cpp       Queue: order, waiting, closing, many threads
 tests/safe_ptr_test.cpp    Tracked and SafePtr: Scopes, Scratch, reuse, threads
 tests/inspect_test.cpp     Inspector: snapshots and reports
 tests/pmr_test.cpp         StackResource with the standard pmr containers

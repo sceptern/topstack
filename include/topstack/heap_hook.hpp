@@ -7,6 +7,7 @@
 // frees (which it sweeps). A program without HeapPool pays a few thread-local
 // adds and compares per Scope and never calls anything.
 #pragma once
+#include <atomic>
 #include <cstddef>
 
 namespace topstack::heap_hook {
@@ -16,7 +17,10 @@ inline thread_local unsigned epoch = 0;        // bumped by each Scope that open
 inline thread_local std::size_t owned = 0;     // entries in HeapPool's owned list
 inline thread_local std::size_t touched = 0;   // entries in HeapPool's list of stacks to
 
-inline void (*leave)(std::size_t owned_mark, std::size_t touched_mark) noexcept = nullptr;
+// Set by each thread that uses HeapPool, always to the same function. Atomic, so that two threads setting it at once is not a data race;
+// relaxed, because a thread calls it only after setting it itself.
+using Leave = void (*)(std::size_t owned_mark, std::size_t touched_mark) noexcept;
+inline std::atomic<Leave> leave{nullptr};
 
 struct Mark {
     std::size_t owned;
@@ -31,7 +35,7 @@ inline Mark enter() noexcept {
 
 inline void exit(const Mark& m) noexcept {
     if ((owned != m.owned) | (touched != m.touched)) [[unlikely]] {
-        if (leave) leave(m.owned, m.touched);
+        if (const Leave f = leave.load(std::memory_order_relaxed)) f(m.owned, m.touched);
     }
     --depth;
 }

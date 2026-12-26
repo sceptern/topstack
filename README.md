@@ -113,7 +113,9 @@ buf.push(1, l, r);               // fine
 buf.push(Node{1, l, r});         // stops (debug): the temporary is on the native stack
 ```
 4. **Don't link across stacks or threads.** Each thread has its own stacks, and they
-   are released when the thread ends. Don't hand pointers into them to other threads.
+   are released when the thread ends. Don't hand pointers into them to other threads. The
+   exception is a parallel call (`parallel_for` and the others): its tasks may read
+   everything made before it.
 
 ## What's in it
 
@@ -129,6 +131,8 @@ buf.push(Node{1, l, r});         // stops (debug): the temporary is on the nativ
 | `HashMap<K, V>` | a hash map: integer, plain-struct and `string_view` keys, looked up by index |
 | `Str` | a string that grows without moving, so pointers into it stay good |
 | `HeapPool`: `heap_new`, `heap_delete`, `Escape<T>` | heap objects, in a pool per type; inside a `Scope` they're freed at its closing brace |
+| `parallel_for`, `parallel_sum`, `update_all` | loops on every core without locks: read what's older, write your own piece |
+| `Queue<T>` | hands values from thread to thread |
 | `Tracked<T>`, `SafePtr<T>` | pointers that stop the program if used after their object is gone |
 | `StackResource` | the standard `std::pmr` containers on a stack |
 | `fail`, `catch_from` | return an error from any depth |

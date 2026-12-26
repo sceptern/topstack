@@ -781,7 +781,7 @@ template <class E> void grow_list(E*& list, std::size_t& cap, std::size_t n) {
     if (list) { std::memcpy(m, list, n * sizeof(E)); ::munmap(list, cap * sizeof(E)); }
     list = static_cast<E*>(m);
     cap = nc;
-    hk::leave = &scope_leave;
+    hk::leave.store(&scope_leave, std::memory_order_relaxed);
 }
 inline void grow_owned() { grow_list(t_own, t_own_cap, hk::owned); }
 

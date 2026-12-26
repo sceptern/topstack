@@ -12,8 +12,8 @@ class BasicRef16 {
     public:
         BasicRef16() = default;
         BasicRef16(T* target) { set(target); }
-        BasicRef16(const BasicRef16& other) { set(other.get()); }
-        BasicRef16& operator=(const BasicRef16& other) { set(other.get()); return *this; }
+        BasicRef16(const BasicRef16& other) { set(other.target()); }
+        BasicRef16& operator=(const BasicRef16& other) { set(other.target()); return *this; }
         BasicRef16& operator=(T* target) { set(target); return *this; }
 
         BasicRef16(std::nullptr_t) requires Nullable {}
@@ -22,25 +22,13 @@ class BasicRef16 {
         BasicRef16& operator=(std::nullptr_t) requires (!Nullable) = delete;
         explicit operator bool() const requires Nullable { return load() != 0; }
 
-        T* get() const {
-            std::int16_t v = load();
-            if constexpr (Nullable) {
-                if (v == 0) {
-                    return nullptr;
-                }
-            } else if constexpr (ref_checks) {
-                if (v == 0) [[unlikely]] {
-                    rule_violation("a Ref16 was read before it was set");
-                }
-            }
-            std::uintptr_t self = reinterpret_cast<std::uintptr_t>(this);
-            if ((v & 1) == 0) [[likely]] {
-                return reinterpret_cast<T*>(self + (std::intptr_t(v) >> 1));
-            }
-            return far_target(self, std::uint16_t(v) >> 1);
-        }
-        T* operator->() const { return get(); }
-        T& operator*() const { return *get(); }
+        // A link of a const object gives a const object: read-only holds through links too.
+        T* get() { return target(); }
+        const T* get() const { return target(); }
+        T* operator->() { return get(); }
+        const T* operator->() const { return get(); }
+        T& operator*() { return *get(); }
+        const T& operator*() const { return *get(); }
 
         friend bool operator==(const BasicRef16& a, const BasicRef16& b) { return a.get() == b.get(); }
         friend bool operator==(const BasicRef16& a, const T* b)          { return a.get() == b; }
@@ -70,6 +58,23 @@ class BasicRef16 {
             set_far(target);
         }
     private:
+        T* target() const {
+            std::int16_t v = load();
+            if constexpr (Nullable) {
+                if (v == 0) {
+                    return nullptr;
+                }
+            } else if constexpr (ref_checks) {
+                if (v == 0) [[unlikely]] {
+                    rule_violation("a Ref16 was read before it was set");
+                }
+            }
+            std::uintptr_t self = reinterpret_cast<std::uintptr_t>(this);
+            if ((v & 1) == 0) [[likely]] {
+                return reinterpret_cast<T*>(self + (std::intptr_t(v) >> 1));
+            }
+            return far_target(self, std::uint16_t(v) >> 1);
+        }
         TOPSTACK_SLOW_PATH static T* far_target(std::uintptr_t self, unsigned slot) {
             std::uintptr_t block = os::block_of(reinterpret_cast<void*>(self));
             std::size_t region = (self - block) >> relay::region_bits;
