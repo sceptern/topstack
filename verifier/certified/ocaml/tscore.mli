@@ -478,6 +478,8 @@ val a_arr : ast -> oname -> (int * cell list) option
 
 val a_cell : ast -> int -> int -> int -> cell option
 
+val quotm : mode -> bool -> Zbig.t -> Zbig.t -> Zbig.t res
+
 val aeval : mode -> ast -> expr -> Zbig.t res
 
 val afind_from : ast -> int list -> int -> (int * int) option

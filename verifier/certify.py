@@ -4215,7 +4215,11 @@ def main():
     p.add_argument("--cache", type=Path, help="V46: reuse the verdict of an identical earlier run stored here")
     p.add_argument("--json", action="store_true")
     p.add_argument("flags", nargs="*", help="the compile command's flags (after --)")
-    a = p.parse_args()
+    # Everything after `--` is the compiler's. Python before 3.13 refuses it when an option stands between the file and `--`.
+    args = sys.argv[1:]
+    cut = args.index("--") if "--" in args else len(args)
+    a = p.parse_args(args[:cut])
+    a.flags += args[cut + 1:]
     wants_certificate = a.emit_certificate is not None or a.replay_certificate is not None
     try:
         if wants_certificate:

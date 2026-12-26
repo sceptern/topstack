@@ -646,6 +646,25 @@ topstack::update_all(accounts, requests.size(),
 - **Popular neighbours are shared out.** If most changes go to items next to each other and one
   change takes long (over about 100 ns, or 50 with 8 threads, which is measured), several threads take parts of that
   range. One item always has one thread, so many changes to a single item can't be sped up.
+- **A slot can hold an array.** To count with every core, give each part of the work its own counts, and add them up after:
+
+  ```cpp
+  struct Counts { int n[256] = {}; };
+  // parts holds 64 Counts; step is data.size() / 64 + 1
+  topstack::parallel_for(parts, [&](std::size_t p, Counts& slot) {
+      std::size_t i = p * step;
+      std::size_t end = i + step;
+      while (i < end && i < data.size()) {
+          int b = data[i];
+          if (b >= 0 && b < 256) { slot.n[b] = slot.n[b] + 1; }
+          i = i + 1;
+      }
+  });
+  topstack::parallel_for(total, [&](std::size_t b, int& slot) {
+      std::size_t p = 0;
+      while (p < parts.size()) { if (b < 256) { slot = slot + parts[p].n[b]; } p = p + 1; }
+  });
+  ```
 - **`parallel_sum` of doubles** is the same for any number of threads, but its last digits can
   differ from a plain loop's.
 

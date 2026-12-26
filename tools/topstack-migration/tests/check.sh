@@ -66,7 +66,7 @@ original() {     # c22 and c36 are C, and not C++ at all
   elif [ "$1" = c36_modern_c ]; then "${CC:-cc}" -x c -std=gnu2x -w "$here/$1.cpp" -o "$out/$1.orig"
   else "$cxx" "${flags[@]}" "$here/$1.cpp" -o "$out/$1.orig"; fi
 }
-for b in c1_arrays c2_vectors c3_list_idioms c4_objects_and_queues c5_strings c6_maps c7_heap_arrays c8_array_classes c10_map_find c11_struct_arrays c12_tree c13_list_class c14_queue_class c16_std_string c17_strings_in_structs c19_small_forms c20_c_program c21_out_of_memory c22_old_c c23_c_forms c24_idioms c25_iterators c26_lists c27_maps_sets c28_vector_results c29_c_stack c30_pointer_tables c34_arena c35_lookups c36_modern_c c37_links c38_trie c39_hash_map c40_c_strings c41_c_heap c42_realloc c43_objects c44_sorts c45_text_numbers c46_smart_nodes c47_small_links c49_string_ops c50_read_strings c51_heads c53_read_chars; do
+for b in c1_arrays c2_vectors c3_list_idioms c4_objects_and_queues c5_strings c6_maps c7_heap_arrays c8_array_classes c10_map_find c11_struct_arrays c12_tree c13_list_class c14_queue_class c16_std_string c17_strings_in_structs c19_small_forms c20_c_program c21_out_of_memory c22_old_c c23_c_forms c24_idioms c25_iterators c26_lists c27_maps_sets c28_vector_results c29_c_stack c30_pointer_tables c34_arena c35_lookups c36_modern_c c37_links c38_trie c39_hash_map c40_c_strings c41_c_heap c42_realloc c43_objects c44_sorts c45_text_numbers c46_smart_nodes c47_small_links c49_string_ops c50_read_strings c51_heads c53_read_chars c56_growing_c_stack c57_matrix_in_struct c58_counted c59_default_text c60_accessors c61_parser c62_hash_table c63_ast_arena c64_pmr_list c65_events c66_queens c67_erases c68_primes c69_recursive_results; do
   python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
     --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes \
     -- "${flags[@]}" > "$out/$b.auto.log" 2>&1
@@ -112,5 +112,19 @@ if [ $rc = 1 ] && grep -q "line $at in topstack_main: not proved: cannot show th
    ! grep -q "a.size()" "$out/$b.auto.cpp" && "$cxx" "${flags[@]}" "$out/$b.auto.cpp" -o "$out/$b.auto" &&
    [ "$(echo 2 | "$out/$b.auto")" = 2 ] && { echo x | "$out/$b.auto" > /dev/null; [ $? = 1 ]; }; then ok "$b: not certified, line $at reported, no check added"
 else bad "$b: rc $rc"; sed 's/^/     /' "$out/$b.auto.log"; fi
+# 8. OpenMP loops (V85): these run on every core, those stay on one thread, and it prints the same with any number of threads.
+b=c55_parallel_loops
+python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
+  --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes -- "${flags[@]}" > "$out/$b.auto.log" 2>&1
+rc=$?
+if [ $rc = 0 ] && "$cxx" "${flags[@]}" "$here/$b.cpp" -o "$out/$b.orig" && "$cxx" "${flags[@]}" -pthread "$out/$b.auto.cpp" -o "$out/$b.auto" &&
+   [ "$("$out/$b.orig")" = "$(TOPSTACK_THREADS=1 "$out/$b.auto")" ] && [ "$("$out/$b.orig")" = "$(TOPSTACK_THREADS=4 "$out/$b.auto")" ]; then ok "$b: certified, prints the same"
+else bad "$b: rc $rc"; sed 's/^/     /' "$out/$b.auto.log"; fi
+for n in 29 37 70; do grep -q "OpenMP loop at line $n: runs on every core" "$out/$b.auto.log" && ok "$b: line $n is parallel" || bad "$b: line $n is not parallel"; done
+for want in "line 44: stays on one thread: it reads .marks\[i - 1\]., an element another step writes: a race" "line 50: stays on one thread: two steps could write the same element" \
+            "line 80: stays on one thread: a reduction with .max. has no equal"; do
+  grep -q "OpenMP loop at $want" "$out/$b.auto.log" && ok "$b: ${want%%:*} stays" || bad "$b: report lacks '$want'"
+done
+grep -q "topstack_loop [0-9]" "$out/$b.auto.cpp" && bad "$b: a mark stayed behind"
 [ $fail = 0 ] && echo "all passed"
 exit $fail

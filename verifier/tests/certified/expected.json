@@ -325,7 +325,22 @@
  "c185_parallel_keep_unrelated_links.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
+ "c186_parallel_struct_in_slot.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c188_chained_hash_table.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c189_parallel_histogram.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c18_nested_calls.cpp -fwrapv": {
+  "result": "CERTIFIED"
+ },
+ "c190_parallel_slot_fields.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c191_split_divisor.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
  "c19_island_ref_param.cpp -fwrapv": {
@@ -1777,9 +1792,10 @@
   "result": "NOT_CERTIFIED"
  },
  "n315_split_divisor.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "`up` ends before the function does, so pointers to what it h",
+  "detail": "cannot show that `(len - 2)` is not 0 or -1 here; test it first: `if ((len - 2) > 0)`",
   "line": 17,
-  "result": "NOT_CERTIFIED"
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
  },
  "n316_split_dangling.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "Goose: storing a reference rooted at own, which does not out",
@@ -1863,7 +1879,7 @@
   "root": "CHECK_FAIL"
  },
  "n330_known_divisor_zero.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "`h` ends before the function does, so pointers to what it holds could outlive it: declare it in the function's",
+  "detail": "cannot show that `size` is not 0 or -1 here; test it first: `if (size > 0)`",
   "line": 14,
   "result": "NOT_CERTIFIED",
   "root": "NOT_PROVED"
@@ -2039,13 +2055,101 @@
   "result": "NOT_CERTIFIED",
   "root": "PARALLEL"
  },
+ "n358_parallel_inside_slot.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "something the tasks share can point at a `Data` inside an element of type `Outer`, which another task may be changing",
+  "line": 9,
+  "result": "NOT_CERTIFIED"
+ },
+ "n359_update_all_inside_item.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "something the tasks share can point at a `Data` inside an element of type `Outer`, which another task may be changing",
+  "line": 10,
+  "result": "NOT_CERTIFIED"
+ },
  "n35_glue_calls_void_helper.cpp -fwrapv": {
   "problem": "calls or references the certified helper note()",
   "result": "NOT_CERTIFIED"
  },
+ "n360_untested_divisor.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `z` is not 0 or -1 here; test it first: `if (z > 0)`",
+  "line": 13,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n361_empty_table.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `b.size()` is not 0 or -1 here; test it first: `if (b.size() > 0)`",
+  "line": 11,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n362_table_size_read.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `b.size()` is not 0 or -1 here; test it first: `if (b.size() > 0)`",
+  "line": 12,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n363_dangling_chain.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "topstack::heap_delete is refused here: `q` was made by topstack::heap_new in an enclosing block, not in this o",
+  "line": 11,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n364_null_chain.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `e` is not null here, or that what it points to still exists; test it first: `if (e != nullpt",
+  "line": 12,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n365_row_past_end.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `i` is below `b.size()` here; test it first: `if (i >= 0 && i < b.size())`",
+  "line": 11,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n366_slot_past_array.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `b` is below `256` here; test it first: `if (b >= 0 && b < 256)`",
+  "line": 17,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n367_slot_below_array.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that the index in place `b` of the array or in `the slot` is in range here",
+  "line": 17,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n368_slot_past_parts.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `p + 1` is below `parts.size()` here; test it first: `if (p + 1 >= 0 && p + 1 < parts.size())",
+  "line": 25,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n369_slot_array_pointer.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "no pointer or reference to a place of the array: read or write `slot.n[b]` itself",
+  "line": 17,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
+ },
  "n36_this_arrow.cpp -fwrapv": {
   "note": "V9: this->n means n (normalizer E5)",
   "result": "CERTIFIED"
+ },
+ "n370_slot_other_array.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `b` is below `4` here; test it first: `if (b >= 0 && b < 4)`",
+  "line": 17,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n371_slot_copied.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a struct with an array, in a buffer, can only be used in place: `parts[i].n[k]`",
+  "line": 27,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
+ },
+ "n372_slot_array_macro.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "the macro `AT` isn't supported inside a task",
+  "line": 18,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
  },
  "n37_returned_pointer_dangles.cpp -fwrapv": {
   "result": "NOT_CERTIFIED",

@@ -1,4 +1,4 @@
-// A divisor that may be zero, in a file whose pointers only Goose follows.
+// A divisor that is 0 on the second push, in a file whose pointers only Goose follows.
 #include <cstdio>
 #include <topstack/grow_buf.hpp>
 #include <topstack/stack.hpp>
@@ -14,7 +14,7 @@ static bool heap_push(topstack::GrowBuf<Slot>& h, int& len, Node* n) {
     }
     len = i + 1;
     while (i > 0) {
-        int up = (i - 1) / len;
+        int up = (i - 1) / (len - 2);
         Node* a = h[up].p;
         Node* b = h[i].p;
         if (a == nullptr || b == nullptr) return true;

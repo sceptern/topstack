@@ -166,6 +166,18 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
 - (V73) **OpenMP goes**, with a line that says so: the checked code runs in one thread, and does what the
   program does when it is built without `-fopenmp`. A program that uses more of OpenMP than thread
   counts, `omp_get_wtime` and pragmas is left alone.
+- (V85) **`#pragma omp parallel for` runs on every core again** (`parallel_loops.py`, with `--verify`): the loop becomes `topstack::parallel_for`
+  or `parallel_sum` when the verifier agrees that its steps can't race. Build the result with `-pthread`. The report has a line for each loop:
+
+  ```
+  OpenMP loop at line 29: runs on every core, parallel_for over `c`
+  OpenMP loop at line 44: stays on one thread: it reads `marks[i - 1]`, an element another step writes: a race
+  ```
+
+  It fits when each step writes its own element of a buffer: `a[i]`, `a[i + 1]`, `a[i * cols + j]` in two nested loops, a struct's fields, up to three
+  buffers (a `parallel_for` each); `private` and `collapse`; and `reduction(+)` of whole numbers. The rest stays an ordinary loop: other reductions,
+  sums of doubles (added in another order, their last digits change), `ordered`, `lastprivate`, steps that write a part of a buffer or print.
+  What the program prints is what it prints without `-fopenmp`, with any number of threads.
 - (V73) **Functions that nothing calls are dropped**, and named, in a file that has `main`. One that shares its
   name with another function, a library's among them, stays.
 - (V73) **More C forms** (`c_rewrites.py`): enums as int constants, results through pointers (`long* n` to
@@ -242,6 +254,20 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
 - (V78) `*(p + i)`, `*(h->a + i)`, `(p->next)->prev`, `scanf("%d", a + i)`; `int length(node** head)` that only reads; `using integer = unsigned long;`;
   a `throw` in a program that catches nothing is `std::abort()`.
 - (V78) `TOPSTACK_CONVERT_MEMORY=5000` limits the tool to that many MB: a file of deep templates (`std::variant` of itself) can want more than 5 GB.
+- (V85) A `.c` file as input; file-scope arrays of two to four dimensions and local ones of three or four as one buffer; a file-scope `double` that is never written
+  as a constant; a struct with a buffer in it as `const Grid&` and as `Grid g{w, h, {}};`; `std::vector<double> x, v;` in a struct; `for (auto& x : v) x *= 2;`; `float s += d;` with a double.
+- (V86) **Everyday classes** (`accessors.py`, `plain_forms.py`): each statement goes on a line of its own; a function that returns a reference to an element
+  (`double& at(int i, int j)`) is written out where it is used; a class's `+`, `==`, `<<` are functions with names; `std::optional` of a number; a map's
+  entry held as a reference; erase and `remove_if`; objects returned from functions; priority queues of pairs and structs.
+- (V86) **Arenas** (`arenas.py`): a bump allocator class, one with typed `create<T>`, one that is a vector of blocks, and `std::pmr::monotonic_buffer_resource`
+  become the open `Scope`: `make` for what they hand out, nothing for their reset.
+- (V86) **C arrays**: a stack that grows into a new `malloc` and frees the old one; `int** m` in a struct with rows of one length, and `int d[n][m]`, as one
+  buffer of rows * columns; `memset` after `malloc`; a function that only returns its own argument.
+- (V86) **`i * i <= n` in a loop's test** is worked out as `long long`: the same answer, except where the `int` product overflowed, which C++ leaves undefined.
+  `i <= sqrt(n)` is that test too when i counts up from 0 or more. The divisor i is then shown not to be 0 without a test.
+- (V86) **A function that calls itself and returns a pair or a small struct** gives the numbers back through references: `S x = f(p->left);` becomes a call
+  that writes them, then a copy of each.
+- (V86) A string parameter's default value is written at each call; a function template that is announced before it is written.
 - (V78) A rule that fails is skipped; it used to end the conversion. A function whose last statement is a call of itself with the `return` forgotten
   returns that call, and the tool says so.
 

@@ -80,6 +80,13 @@ _ADD = """static void topstack_add_{N}(std::vector<{E}>& m, {P} k{V}) {{
     if (!there) {{ {do} }}
 }}
 """
+_GET = """// m.at(k): stops the program where there is no k, as an exception nobody catches does
+static {V1} topstack_get_{N}(const std::vector<{E}>& m, {P} k) {{
+    int i = topstack_find_{N}(m, k);
+    if (i >= static_cast<int>(m.size())) std::abort();
+    return m[i].val;
+}}
+"""
 _REMOVE = """static void topstack_remove_{N}(std::vector<{E}>& m, {P} k) {{
     int i = topstack_find_{N}(m, k);
     int n = static_cast<int>(m.size());
@@ -252,6 +259,8 @@ def _convert(u, path, kd):
                     elif z not in ("!=0", ">0", ">=1", "==1"): raise Refuse("a count compared")
                     edits.append((s1, q.extent.end.offset, ""))
                 edits += [(s0, a[0].extent.start.offset, f"{no}topstack_has_{N}({bt}, ")]; continue
+            if m == "at" and len(a) == 1 and ismap and b"catch" not in src and not (u.up(call) is not None and (u.up(call).kind in (K.UNARY_OPERATOR, K.COMPOUND_ASSIGNMENT_OPERATOR) or u.up(call).kind == K.BINARY_OPERATOR and u.op(u.up(call)) == "=" and u.up(call).extent.start.offset == s0 or u.up(call).spelling in ("operator=", "operator+="))):
+                use(N, "get"); edits += [(s0, a[0].extent.start.offset, f"topstack_get_{N}({bt}, ")]; continue                      # V85
             if m == "contains" and len(a) == 1: use(N, "has"); edits += [(s0, a[0].extent.start.offset, f"topstack_has_{N}({bt}, ")]; continue
             if m == "find" and len(a) == 1:
                 q = u.up(call)
@@ -276,7 +285,7 @@ def _convert(u, path, kd):
     if "unordered" in kd and walked: raise Refuse("the program goes through it, and its order would show")
     if kd in ("map", "unordered_map") and not walked and not any(c.kind == K.FIELD_DECL and _kind(c.type) == kd for c, _ in _walk(u.tu.cursor)) and all(all(t[0] != "std::string" and "{" not in t[2] for t in T) for N, T in info.values()): raise Refuse("a HashMap does")
     # the helpers, each before what uses it
-    out, ahead = [], {"put": ("slot",), "add": ("has", "slot"), "remove": ("find",), "has": (), "find": (), "slot": ()}
+    out, ahead = [], {"put": ("slot",), "add": ("has", "slot"), "remove": ("find",), "get": ("find",), "has": (), "find": (), "slot": ()}
     first = min([f.extent.start.offset for f in u.fns] + [c.extent.start.offset for c in u.tu.cursor.get_children() if _mine(c, path) and c.kind in (K.CLASS_DECL, K.STRUCT_DECL, K.VAR_DECL, K.NAMESPACE)] or [0])
     structs = []
     for a, (N, T) in info.items():
@@ -284,12 +293,12 @@ def _convert(u, path, kd):
         for h in list(need): need |= set(ahead[h])
         E = entry(N, T)
         if ismap: structs.append(f"struct {E} {{ {T[0][0]} key{'' if T[0][0] == 'std::string' else ' = ' + T[0][2]}; {T[1][0]} val{'' if T[1][0] == 'std::string' or '{' in T[1][2] else ' = ' + T[1][2]}; }};\n")
-        f = dict(N=N, E=E, P=T[0][1], Q=T[1][1] if ismap else "", key=".key" if ismap else "", V=f", {T[1][1]} v" if ismap else "",
+        f = dict(V1=T[1][0] if ismap else "", N=N, E=E, P=T[0][1], Q=T[1][1] if ismap else "", key=".key" if ismap else "", V=f", {T[1][1]} v" if ismap else "",
                  new=f"{E}{{k, {T[1][2]}}}" if ismap else "k", set=f"m[i].key = k;\n    m[i].val = {T[1][2]};" if ismap else "m[i] = k;",
                  move_up="m[j].key = m[j - 1].key;\n        m[j].val = m[j - 1].val;" if ismap else "m[j] = m[j - 1];", move_down="m[j - 1].key = m[j].key;\n        m[j - 1].val = m[j].val;" if ismap else "m[j - 1] = m[j];",
                  do=f"int i = topstack_slot_{N}(m, k); m[i].val = v;" if ismap else f"topstack_slot_{N}(m, k);")
         if need: out.append(_AT.format(**f))
-        out += [t.format(**f) for h, t in (("has", _HAS), ("find", _FIND), ("slot", _SLOT), ("put", _PUT), ("add", _ADD), ("remove", _REMOVE)) if h in need]
+        out += [t.format(**f) for h, t in (("has", _HAS), ("find", _FIND), ("slot", _SLOT), ("put", _PUT), ("add", _ADD), ("remove", _REMOVE), ("get", _GET)) if h in need]
     vs = [T[1][0] for _, T in info.values() if ismap and "{" in T[1][2]]
     if vs:                                                # after the structs they hold
         first = max(first, max(_semi_end(src, c.extent.end.offset) for c, _ in _walk(u.tu.cursor) if c.kind in (K.STRUCT_DECL, K.CLASS_DECL) and c.is_definition() and c.spelling in vs and _mine(c, path)))

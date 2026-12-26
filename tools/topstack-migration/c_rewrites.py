@@ -356,7 +356,7 @@ def exit_returns(path, flags):
             for i, st in enumerate(ks):
                 x = _strip(st)
                 if x.kind == K.CALL_EXPR and x.spelling in ("exit", "abort", "_Exit") and x.referenced is not None and not _mine(x.referenced, path) \
-                        and not (i + 1 < len(ks) and ks[i + 1].kind == K.RETURN_STMT) and not (x.spelling == "abort" and f.spelling != ROOT):
+                        and not (i + 1 < len(ks) and ks[i + 1].kind == K.RETURN_STMT) and not (x.spelling == "abort" and (f.spelling != ROOT or i == 0 and re.search(rb"\.push\([^;{}]*\)\s*\)\s*$", src[:blk.extent.start.offset][-300:]))):
                     e = _semi_end(src, st.extent.end.offset); edits.append((e, e, " " + _ret_of(f)))
     if edits: _apply(path, src, edits)
     return len(edits)
@@ -698,7 +698,7 @@ def rec_loops(path, flags):
 def cond_calls(path, flags):
     """`if (!f(x) && !f(y))`, f a function of the file with a number for a result: each call runs as a statement."""
     import array_rewrites as ar
-    def heavy(u): return {f.canonical.hash for f in u.fns if f.result_type.get_canonical().kind in NUM}
+    def heavy(u): return {f.canonical.hash for f in u.fns if f.result_type.get_canonical().kind in NUM or f.result_type.get_canonical().kind == TK.BOOL and any('basic_string' in a.type.get_canonical().spelling or 'topstack::' in a.type.get_canonical().spelling for a in f.get_arguments())}
     return ar.open_conditions(path, flags, heavy)
 
 
@@ -727,7 +727,7 @@ def bool_ints(path, flags):
         ks = _kids(x)
         if len(ks) != 1 or ks[0].type.get_canonical().kind != TK.BOOL: continue
         k = _strip(ks[0])
-        if not (k.kind == K.UNARY_OPERATOR and _txt(src, k).startswith("!") or _op(k) in ("<", ">", "<=", ">=", "==", "!=", "&&", "||")): continue
+        if not (k.kind in (K.DECL_REF_EXPR, K.CALL_EXPR, K.MEMBER_REF_EXPR) and _txt(src, k) not in ("true", "false") or k.kind == K.UNARY_OPERATOR and _txt(src, k).startswith("!") or _op(k) in ("<", ">", "<=", ">=", "==", "!=", "&&", "||")): continue
         a, e = x.extent.start.offset, x.extent.end.offset
         if any(p <= a < q for p, q, _ in edits): continue
         edits.append((a, e, f"({_txt(src, k)} ? 1 : 0)"))

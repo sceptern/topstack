@@ -2002,6 +2002,15 @@ let a_cell s i idx id =
      | None -> None)
   | None -> None
 
+(** val quotm : mode -> bool -> Zbig.t -> Zbig.t -> Zbig.t res **)
+
+let quotm m rem0 x y =
+  match m with
+  | Strict -> quot0 rem0 x y
+  | Lifetime -> (match quot0 rem0 x y with
+                 | Ok a -> Ok a
+                 | _ -> RAbort)
+
 (** val aeval : mode -> ast -> expr -> Zbig.t res **)
 
 let rec aeval m s = function
@@ -2057,7 +2066,7 @@ let rec aeval m s = function
    | Some _ -> Ok Zbig.one
    | None -> Ok Zbig.zero)
 | EQuot (r, a, b) ->
-  rbind (aeval m s a) (fun x -> rbind (aeval m s b) (fun y -> quot0 r x y))
+  rbind (aeval m s a) (fun x -> rbind (aeval m s b) (fun y -> quotm m r x y))
 | EFits (op, a, b) ->
   rbind (aeval m s a) (fun x ->
     rbind (aeval m s b) (fun y -> Ok
@@ -163941,13 +163950,7 @@ let rec safe h ops d = function
 | EArith (_, a, b) -> (&&) (safe h ops d a) (safe h ops d b)
 | EWrap (_, a, b) -> (&&) (safe h ops d a) (safe h ops d b)
 | ELin (_, _, a) -> safe h ops d a
-| EQuot (_, a, b) ->
-  (&&) (safe h ops d a)
-    ((||) (lit_ok0 b)
-      (match cev d b with
-       | Some c ->
-         (&&) (negb (Z.eqb c Zbig.zero)) (negb (Z.eqb c (Zbig.neg Zbig.one)))
-       | None -> false))
+| EQuot (_, a, b) -> (&&) (safe h ops d a) (safe h ops d b)
 | EFits (_, a, b) -> (&&) (safe h ops d a) (safe h ops d b)
 | EBin (_, a, b) -> (&&) (safe h ops d a) (safe h ops d b)
 | EMod (_, _, a) -> safe h ops d a

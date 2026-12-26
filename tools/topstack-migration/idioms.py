@@ -24,6 +24,13 @@ def _less(tu, path, src, et, cmp, a, b):
     """C++ text for comp(a, b), or None: std::less, std::greater, or a struct of the file whose
     operator() is one return of an expression over its two parameters."""
     d = cmp.get_canonical().get_declaration() if cmp is not None else None
+    if d is not None and d.spelling in ("less", "greater") and et.get_canonical().kind == TK.RECORD:
+        if d.spelling == "greater": a, b = b, a
+        S = et.get_canonical().get_declaration()
+        if S.spelling.startswith("topstack_pair_"): return f"{a}.first < {b}.first || (!({b}.first < {a}.first) && {a}.second < {b}.second)"
+        want = "operator<" if d.spelling == "less" else "operator>"
+        if want == "operator>": a, b = b, a
+        return _written_less(tu, path, src, S, want, a, b)
     if d is None or d.spelling == "less": return f"{a} < {b}" if et.get_canonical().kind != TK.POINTER else None
     if d.spelling == "greater": return f"{a} > {b}" if et.get_canonical().kind != TK.POINTER else None
     if not _mine(d, path): return None
@@ -39,6 +46,45 @@ def _less(tu, path, src, et, cmp, a, b):
     if any(x.kind == K.DECL_REF_EXPR and (x.referenced is None or x.referenced.hash not in (ps[0].hash, ps[1].hash)) for x, _ in _walk(e)): return None
     for s, z, n in subs: t = t[:s] + n.encode() + t[z:]
     return t.decode(errors="replace")
+
+
+def _plain_fields(t):
+    d = t.get_canonical().get_declaration(); d = d.get_definition() or d
+    fs = [k for k in _kids(d) if k.kind == K.FIELD_DECL]
+    if not fs or any(k.kind in (K.CXX_BASE_SPECIFIER, K.DESTRUCTOR, K.CONSTRUCTOR) for k in _kids(d)): return None
+    return [k.spelling for k in fs] if all(k.type.get_canonical().kind in NUM or k.type.get_canonical().kind == TK.BOOL or k.type.get_canonical().spelling == "topstack::Str" for k in fs) else None
+
+
+def _written_less(tu, path, src, S, want, a, b):
+    """The struct's own comparison, `bool operator<(const S& o) const { return time > o.time; }` or one of two parameters, as an expression over a and b."""
+    for f, _ in _walk(tu.cursor):
+        if f.spelling != want or f.kind not in (K.CXX_METHOD, K.FUNCTION_DECL) or not _mine(f, path) or _body(f) is None: continue
+        ps = list(f.get_arguments()); own = f.kind == K.CXX_METHOD; st = _kids(_body(f))
+        if own and f.semantic_parent.spelling != S.spelling or len(ps) + own != 2 or len(st) != 1 or st[0].kind != K.RETURN_STMT: continue
+        if not own and S.spelling not in ps[0].type.spelling: continue
+        e = _kids(st[0])[0]; base = e.extent.start.offset; t = src[base:e.extent.end.offset]; subs = []
+        for x, _ in _walk(e):
+            s, z = x.extent.start.offset - base, x.extent.end.offset - base
+            if x.kind in (K.CALL_EXPR, K.LAMBDA_EXPR): return None
+            if x.kind == K.CXX_THIS_EXPR and t[s:z] == b"this": return None
+            if x.kind == K.DECL_REF_EXPR:
+                n = next((i for i, p in enumerate(ps) if x.referenced is not None and x.referenced.hash == p.hash), None)
+                if n is None: return None
+                subs.append((s, z, b if own or n == 1 else a))
+            if own and x.kind == K.MEMBER_REF_EXPR and re.fullmatch(rb"\w+", t[s:z]): subs.append((s, s, a + "."))
+        for s, z, n in sorted(set(subs), reverse=True): t = t[:s] + n.encode() + t[z:]
+        return t.decode()
+    return None
+
+
+HEAP2 = None                                             # HEAP where the buffer's size is the queue's (made below)
+
+
+def struct_heap(f, T, fs, less):
+    """HEAP for a struct: certified code copies a buffer's struct field by field."""
+    t = HEAP2.format(f=f, T=T, E=T, p="", mk="@MK@", less=less, null="").replace("@MK@", T + "{" + ", ".join("x." + k for k in fs) + "}")
+    t = re.sub(rf"(?m)^(\s*){T} (\w+) = (h\[[^\]]+\]);", lambda m: f"{m[1]}{T} {m[2]}{{{', '.join(f'{m[3]}.{k}' for k in fs)}}};", t)
+    return re.sub(r"(?m)^(\s*)(h\[\w+\]) = (\w+);", lambda m: m[1] + " ".join(f"{m[2]}.{k} = {m[3]}.{k};" for k in fs), t)
 
 
 HEAP = """// (was std::priority_queue: a heap of the first `n` elements, moved as libstdc++ moves them)
@@ -93,6 +139,28 @@ static void {f}_pop(topstack::GrowBuf<{E}>& h, int n) {{
 }}
 
 """
+HEAP2 = (HEAP.replace("a heap of the first `n` elements, moved", "a heap, its elements moved")
+         .replace("""static void {f}_push(topstack::GrowBuf<{E}>& h, int n, {T} x) {{
+    if (n >= static_cast<int>(h.size())) {{
+        if (!h.push({mk})) std::abort();
+    }}
+    {f}_up(h, n, x);""", """static void {f}_push(topstack::GrowBuf<{E}>& h, {T} x) {{
+    int n = static_cast<int>(h.size());
+    if (!h.push({mk})) std::abort();
+    {f}_up(h, n, x);""")
+         .replace("""static void {f}_pop(topstack::GrowBuf<{E}>& h, int n) {{
+    int len = n - 1;
+    if (len < 1) return;""", """static void {f}_pop(topstack::GrowBuf<{E}>& h) {{
+    int len = static_cast<int>(h.size()) - 1;
+    if (len < 1) {{ h.clear(); return; }}""")
+         .replace("""    {f}_up(h, hole, x);
+}}
+
+""", """    {f}_up(h, hole, x);
+    h.truncate(h.size() - 1);
+}}
+
+"""))
 
 
 def heap_queues(path, flags):
@@ -118,12 +186,14 @@ def heap_queues(path, flags):
                 if ck.get_pointee().get_canonical().kind != TK.RECORD or not _mine(rec, path): continue
                 T, E, p, mk = f"{rec.spelling}*", f"topstack_{rec.spelling}_ref", ".p", f"topstack_{rec.spelling}_ref{{x}}"
             elif ck.kind in NUM: T = E = NUM[ck.kind]; p, mk = "", "x"
+            elif ck.kind == TK.RECORD and _mine(ck.get_declaration(), path) and _plain_fields(ck): T = E = ck.get_declaration().spelling; p, mk = "", "x"      # V85
             else: continue
             less = _less(tu, path, src, et, cmp, "a", "b")
             if less is None: continue
             name = v.spelling; fn = f"topstack_{name}"; k = 2
             while re.search(rf"\b{fn}_(push|up|n)\b".encode(), src): fn = f"topstack_{name}{k}"; k += 1
             cnt, edits, ok = f"{fn}_n", [], True
+            own_size = not isptr                              # V85: of numbers and structs, the buffer holds the queue and nothing else, so its size needs no count beside it
             for x, pp in _walk(f):
                 if x.kind != K.DECL_REF_EXPR or x.referenced is None or x.referenced.hash != v.hash: continue
                 _, m = real(x)
@@ -134,10 +204,10 @@ def heap_queues(path, flags):
                 stmt = st is not None and st.kind == K.COMPOUND_STMT; a = list(call.get_arguments())
                 if m.spelling == "push" and stmt and len(a) == 1:
                     t = _txt(src, a[0]); pre = ""
-                    if not re.fullmatch(r"\w+", t): n = _tmp("e"); pre = f"{T} {n} = {t};\n{ind}"; t = n
-                    edits.append((s, _semi_end(src, e), f"{pre}{fn}_push({name}, {cnt}, {t});\n{ind}{cnt} = {cnt} + 1;"))
+                    if not re.fullmatch(r"\w+", t): n = _tmp("e"); z = re.sub(rf"^{re.escape(T)}\s*(?=\{{)", "", t); pre = f"{T} {n}{z};\n{ind}" if ck.kind == TK.RECORD and z.startswith("{") else f"{T} {n} = {t};\n{ind}"; t = n
+                    edits.append((s, _semi_end(src, e), f"{pre}{fn}_push({name}, {t});" if own_size else f"{pre}{fn}_push({name}, {cnt}, {t});\n{ind}{cnt} = {cnt} + 1;"))
                 elif m.spelling == "pop" and stmt:
-                    edits.append((s, _semi_end(src, e), f"{fn}_pop({name}, {cnt});\n{ind}{cnt} = {cnt} - 1;"))
+                    edits.append((s, _semi_end(src, e), f"{fn}_pop({name});" if own_size else f"{fn}_pop({name}, {cnt});\n{ind}{cnt} = {cnt} - 1;"))
                 elif m.spelling == "top":                      # in a statement that starts by running it
                     y, w = call, st
                     while w is not None and w.kind not in (K.COMPOUND_STMT, K.IF_STMT, K.WHILE_STMT, K.FOR_STMT, K.DO_STMT):
@@ -147,18 +217,20 @@ def heap_queues(path, flags):
                     else:
                         n = _tmp("e"); o = y.extent.start.offset
                         edits += [(o, o, f"{T} {n} = {fn}_top({name});\n{_indent_at(src, o)}"), (s, e, n)]
-                elif m.spelling == "empty": edits.append((s, e, f"({cnt} <= 0)"))
-                elif m.spelling == "size": edits.append((s, e, cnt))
+                elif m.spelling == "empty": edits.append((s, e, f"({name}.size() == 0)" if own_size else f"({cnt} <= 0)"))
+                elif m.spelling == "size": edits.append((s, e, f"static_cast<int>({name}.size())" if own_size else cnt))
                 else: ok = False; break
             if not ok: continue
             o, e = par.extent.start.offset, _semi_end(src, par.extent.end.offset)
-            edits.append((o, e, f"topstack::GrowBuf<{E}> {name};\n{_indent_at(src, o)}int {cnt} = 0;"))
+            edits.append((o, e, f"topstack::GrowBuf<{E}> {name};" + ("" if own_size else f"\n{_indent_at(src, o)}int {cnt} = 0;")))
             pre = ""
             if isptr and f"struct {E} ".encode() not in src:              # right after the struct: other passes use it too
                 d = rec.get_definition() or rec; o = _semi_end(src, d.extent.end.offset)
                 edits.append((o, o, f"\nstruct {E} {{ {T} p = nullptr; }};\n"))
-            pre += HEAP.format(f=fn, T=T, E=E, p=p, mk=mk, less=less, null="    if (a == nullptr || b == nullptr) return false;\n" if isptr else "")
-            at = f.extent.start.offset
+            if ck.kind == TK.RECORD: pre += struct_heap(fn, T, _plain_fields(ck), less)
+            else: pre += (HEAP2 if own_size else HEAP).format(f=fn, T=T, E=E, p=p, mk=mk, less=less, null="    if (a == nullptr || b == nullptr) return false;\n" if isptr else "")
+            at, q0 = f.extent.start.offset, f.lexical_parent
+            while q0 is not None and q0.kind in (K.CLASS_DECL, K.STRUCT_DECL): at, q0 = q0.extent.start.offset, q0.lexical_parent      # V85: a method's: before its class
             ls = src.rfind(b"\n", 0, at) + 1; edits.append((ls, ls, pre))
             if b"topstack/grow_buf.hpp" not in src: edits.append((0, 0, "#include <topstack/grow_buf.hpp>\n"))
             _apply(path, src, edits)

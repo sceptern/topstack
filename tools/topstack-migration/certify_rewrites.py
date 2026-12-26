@@ -4497,14 +4497,16 @@ def post_inc(path, flags):
             if _has_block(st): continue
             incs = [x for x, _ in _walk(st) if x.kind == K.UNARY_OPERATOR and
                     [t.spelling for t in x.get_tokens()][-1:] == ["++"] and _strip(_kids(x)[0]).kind == K.DECL_REF_EXPR]
-            if len(incs) != 1 or _strip(st).hash == incs[0].hash: continue
-            u = incs[0]; v = _strip(_kids(u)[0])
-            if sum(1 for x, _ in _walk(st) if x.kind == K.DECL_REF_EXPR and x.referenced is not None and v.referenced is not None
-                   and x.referenced.hash == v.referenced.hash) != 1: continue
+            if not incs or _strip(st).hash == incs[0].hash: continue
+            par = {}
+            for x, q in _walk(st): par[x.hash] = q
+            vs = [_strip(_kids(u)[0]) for u in incs]           # V85: several, `a[k++] = b[i++];`; and none that runs only sometimes
+            if any(_conditional_part(u, st, par) for u in incs): continue
+            if any(v.referenced is None or sum(1 for x, _ in _walk(st) if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.hash == v.referenced.hash) != 1 for v in vs): continue
             ind = _indent_at(src, st.extent.start.offset)
             e = _semi_end(src, st.extent.end.offset)
-            edits.append((u.extent.start.offset, u.extent.end.offset, v.spelling))
-            edits.append((e, e, f"\n{ind}{v.spelling} = {v.spelling} + 1;"))
+            for u, v in zip(incs, vs): edits.append((u.extent.start.offset, u.extent.end.offset, v.spelling))
+            edits.append((e, e, "".join(f"\n{ind}{v.spelling} = {v.spelling} + 1;" for v in vs)))
     if edits: _apply(path, src, edits)
     return len(edits) // 2
 
@@ -4955,6 +4957,7 @@ def _cmp_op(src, c):
 def _simple_key(e):
     """A key evaluated twice or earlier gives the same value: names, literals, members, arithmetic."""
     for x, _ in _walk(e):
+        if x.kind == K.CALL_EXPR and x.spelling in ("operator[]", "size") and x.referenced is not None and re.search(r"/include/(?:c\+\+|topstack)/", str(x.referenced.location.file)): continue      # V85: a character or an element
         if x.kind in (K.CALL_EXPR, K.COMPOUND_ASSIGNMENT_OPERATOR): return False
         if x.kind == K.UNARY_OPERATOR and any(t.spelling in ("++", "--") for t in x.get_tokens()): return False
         if x.kind == K.BINARY_OPERATOR and "=" in [t.spelling for t in x.get_tokens()]: return False
@@ -5008,6 +5011,7 @@ def map_bufs(path, flags):
             if x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.kind in (K.FUNCTION_DECL, K.CXX_METHOD):
                 calls.setdefault((x.referenced.get_definition() or x.referenced).hash, []).append((x, f))
     def calls_user(stmt):
+        if stmt.kind == K.IF_STMT and _kids(stmt): stmt = _kids(stmt)[0]           # V85: what is read sits in its test
         return any(y.kind == K.CALL_EXPR and y.referenced is not None and
                    (y.referenced.get_definition() or y.referenced).hash in mine for y, _ in _walk(stmt))
     uses, passed = {}, {}
@@ -5039,6 +5043,14 @@ def map_bufs(path, flags):
                     if st is not None and _simple_key(key) and not calls_user(st) and not (
                             p2 is not None and p2.kind in (K.COMPOUND_ASSIGNMENT_OPERATOR, K.UNARY_OPERATOR)) \
                             and not (p2 is not None and p2.kind == K.BINARY_OPERATOR and lhs and toks2[n1:n1 + 1] == ["="]):
+                        scan = _kids(st)[0] if st.kind == K.IF_STMT else st
+                        if _conditional_part(p1, scan, parents):
+                            # V85: a read that happens only sometimes adds its key only sometimes. It may add none where nobody could tell, or where the key is there: `m.count(k) && m[k] > 1`
+                            kt_ = _txt(src, key).encode(); nm_ = d.spelling.encode()
+                            seen_ = re.search(rb"\b" + nm_ + rb"\s*\.\s*(?:size|empty|count|contains|find|erase)\b", src)
+                            told_ = re.search(rb"(?<![!\w])" + nm_ + rb"\s*\.\s*(?:count|contains)\(\s*" + re.escape(kt_) + rb"\s*\)\s*&&", src[scan.extent.start.offset:p1.extent.start.offset])
+                            if seen_ and not told_ or b"[" in kt_ and not told_: ok = False; break
+                            us.append(("peek", p1, key, st)); continue
                         us.append(("read", p1, key, st)); continue
                     ok = False; break
                 if p1.kind == K.MEMBER_REF_EXPR and p2 is not None and p2.kind == K.CALL_EXPR:
@@ -5100,6 +5112,7 @@ def map_bufs(path, flags):
         return r
     for h, (d, f) in cands.items():
         kt, vt = _map_kv(d.type)
+        if kt in ("char", "unsigned char", "signed char"): kt = "int"          # V85: never gone through, so nobody sees what the keys are kept as
         ty = f"topstack::HashMap<{kt}, {vt}>"
         zero = "false" if vt == "bool" else "0.0" if vt in ("float", "double") else "0"
         if d.kind == K.PARM_DECL:
@@ -5118,6 +5131,9 @@ def map_bufs(path, flags):
         ret, nm = ret_of(f), d.spelling
         subst = {}      # read cursor hash -> temp name, for reads inside a set's right side
         for u in uses.get(h, []):
+            if u[0] == "peek":
+                _, p1, key, st = u; t = tmp(); ind = _indent_at(src, st.extent.start.offset)
+                edits.append((st.extent.start.offset, st.extent.start.offset, f"{vt} {t} = {nm}.get_or({_txt(src, key)}, {zero});\n{ind}")); subst[p1.hash] = (p1, t); continue
             if u[0] == "read":
                 _, p1, key, st = u
                 t = tmp(); ind = _indent_at(src, st.extent.start.offset)

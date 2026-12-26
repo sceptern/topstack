@@ -94,6 +94,14 @@ def plain_objects(path, flags):
             if t.kind == TK.LVALUEREFERENCE: t = t.get_pointee().get_canonical()
             e = t.get_template_argument_type(0) if re.sub(r"^const ", "", t.spelling).startswith("std::vector<") else t.element_type if t.kind == TK.CONSTANTARRAY else None
             if e is not None and e.get_canonical().kind == TK.RECORD: held.add(e.get_canonical().get_declaration().hash)
+        for x, _ in _walk(u.tu.cursor):                    # V85: or that a function gives out
+            if x.kind in (K.FUNCTION_DECL, K.CXX_METHOD) and _mine(x, path) and x.result_type.get_canonical().kind == TK.RECORD: held.add(x.result_type.get_canonical().get_declaration().hash)
+        for c, _ in _walk(u.tu.cursor):                    # V85: or whose methods call each other in a circle over a text: a parser
+            if c.kind in CLASS and c.is_definition() and _mine(c, path) and any(k.kind == K.FIELD_DECL and re.sub(r"^const ", "", k.type.get_canonical().spelling).startswith("std::basic_string<char>") for k in _kids(c)):
+                ms = {k.canonical.hash: k for k in _kids(c) if k.kind == K.CXX_METHOD and k.is_definition()}
+                to = {h: {x.referenced.canonical.hash for x, _ in _walk(k) if x.kind == K.CALL_EXPR and x.referenced is not None} & set(ms) for h, k in ms.items()}
+                for _ in ms: to = {h: t | set().union(*(to[x] for x in t)) for h, t in to.items()}
+                if any(h in t for h, t in to.items()): held.add(c.hash)
         for c, p in _walk(u.tu.cursor):
             if c.kind in CLASS and c.is_definition() and _mine(c, path) and c.hash in held and c.spelling not in skip and p is not None and p.kind not in CLASS:
                 hit = _object(u, c, path)

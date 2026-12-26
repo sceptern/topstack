@@ -154,6 +154,9 @@ p.cpp:9: PARALLEL: a task only reads what it didn't make: `total` is from outsid
 - **Small links** (`Ref`, `Ref16`, `Link8`) can join objects of one task, but not lead to older ones, and ordinary code can't set
   one that leads to a type whose objects tasks keep: they are on different stacks. Plain pointers have no such limit.
 - **An object that stays** can't have a destructor yet.
+- **An array in each slot** (V86): a slot may be a struct with arrays of numbers, `struct Counts { int n[256] = {}; };`, so each part of the work
+  can count for itself and a second loop adds the counts up. Such a buffer is used in place only: `parts[i].n[k]`, `parts.size()`,
+  `if (!parts.push(Counts{})) return;` and as an argument. Both indexes have to be shown in range. (`slot_arrays.py`, for files with parallel calls.)
 - **A buffer of pointers**, `GrowBuf<Node*>`, is supported in files with parallel calls. Read an element into a variable first.
 - **`out`** must be a local buffer, or a parameter that no other buffer of its type can be the same as.
 - **`parallel_sum`** certifies for integers, as `long long total = topstack::parallel_sum(n, [&](std::size_t i) { ... });`.

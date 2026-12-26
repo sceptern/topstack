@@ -19,6 +19,7 @@ The rules, for the body and every function of the file it can call:
       also be written through a variable that only ever holds what this task made (Fresh).
 - R3  Reading is recognized, everything else counts as writing: an expression for a shared object must end in a copy of its value, a
       const reference or a const method.
+      A slot is written, so nothing from outside may lead to its type, or to a struct that lies inside it (parts).
 - R4  Only the file's own functions, TopStack's containers and Scopes, std::abort and <cmath> can be called; no globals that can
       change, no function pointers, no fail, no Escape, no Str.
 - R5  What a task makes with `make` outside a Scope of its own is the caller's Scope's, as in the loop (V84). heap_new's objects end with
@@ -35,6 +36,8 @@ import re
 import tempfile
 from pathlib import Path
 from clang import cindex as cl
+import slot_arrays
+from clangutil import system_includes
 
 K, TK = cl.CursorKind, cl.TypeKind
 CALLS = ("parallel_for", "parallel_sum", "update_all")
@@ -91,6 +94,18 @@ def in_topstack(c):
         if p.kind == K.NAMESPACE and p.spelling == "topstack": return True
         p = p.semantic_parent
     return False
+
+
+def parts(t):
+    """The struct type t and the struct types held in it by value: fields, arrays and base structs, and theirs."""
+    t = noref(t)
+    if t.kind == TK.CONSTANTARRAY: return parts(t.element_type)
+    if t.kind != TK.RECORD or topstack_name(t): return set()
+    held = {t.spelling}
+    for f in t.get_fields(): held |= parts(f.type)
+    for k in kids(t.get_declaration()):
+        if k.kind == K.CXX_BASE_SPECIFIER: held |= parts(k.type)
+    return held
 
 
 class Reach:
@@ -302,7 +317,9 @@ class Body:
         t = noref(p.type)
         if t.kind == TK.RECORD:
             if topstack_name(t): raise Refused(p, f"an element that is a `{bare(t)}` can't be a slot: use numbers and plain structs")
-            if t.spelling in self.reach.types: raise Refused(p, f"something the tasks share can point at an element of type `{bare(t)}`, which another task may be changing")
+            held = parts(t)                                          # the element, and the structs inside it: a pointer can lead to those too
+            if (shared := sorted(held & self.reach.types)):
+                raise Refused(p, f"something the tasks share can point at " + (f"an element of type `{bare(t)}`" if t.spelling in shared else f"a `{shared[0]}` inside an element of type `{bare(t)}`") + ", which another task may be changing")
 
     def inside(self, d): return d.extent.start.offset >= self.a and d.extent.end.offset <= self.b and self.mine(d)
     def mine(self, c): return c.location.file is not None and c.location.file.name == str(self.path)
@@ -719,6 +736,12 @@ def certify_parallel(certify, path: Path, include: Path, goose, cxx, flags, keep
     with tempfile.TemporaryDirectory(prefix="topstack-par-") as d:
         copy = Path(d) / path.name
         copy.write_text(text)
+        try: flat = slot_arrays.flatten(copy, ["-std=c++20", "-I" + str(include), "-iquote" + str(path.parent), *[f for f in flags if f.startswith(("-D", "-U", "-I", "-isystem"))], *system_includes(cxx)])      # V86
+        except slot_arrays.Refused as r:
+            r.why = re.sub(r"\btopstack_(?:out|items)\d+\[\w+\]", "slot", r.why)
+            r.line = lines[r.line - 1] if 0 < r.line <= len(lines) else r.line
+            rep["roots"].append({"function": "parallel", "line": r.line, "status": "PARALLEL", "detail": r.why}); rep["problems"].append(f"line {r.line}: PARALLEL: {r.why}"); return rep
+        if flat is not None: text = flat; copy.write_text(text)
         if keep is not None: Path(keep).mkdir(parents=True, exist_ok=True); (Path(keep) / ("sequential_" + path.name)).write_text(text)
         r = certify(copy, include, goose, cxx, [*flags, "-iquote" + str(path.parent)], keep, **more)
     line = lambda n: lines[n - 1] if 0 < n <= len(lines) else n
@@ -726,6 +749,7 @@ def certify_parallel(certify, path: Path, include: Path, goose, cxx, flags, keep
     def say(s):
         s = re.sub(r"\bline (\d+)", lambda m: f"line {line(int(m[1]))}", s)
         s = re.sub(r"outside the certified subset: name \w+ \[ .+? \] \. p\b", "a pointer read from a buffer can't be used inside a larger expression: put it in a variable of its own first", s)
+        s = re.sub(r"`?\btopstack_flat_\w+\[static_cast<std::size_t>\(.+?\) \* \d+ \+ static_cast<std::size_t>\((.+?)\) \+ 0 \* static_cast<std::size_t>\(.+?topstack_pad\)\]`?", lambda m: f"place `{m[1]}` of the array", s)
         s = re.sub(r"\btopstack_(?:out|items)(\d+)\[(\w+)\]", lambda m: "the slot", s)
         return re.sub(r"\btopstack_(?:task|ask|apply)\d+\b", lambda m: names.get(m[0], m[0]), s)
     r["file"] = str(path)

@@ -892,9 +892,20 @@ def root_scope_call(tu, path, line):
                  and c.extent.start.line == line and in_main(c, path)), None)
 
 
-def next_null_test(path: Path, flags):
+def say_size(path: Path, line, name):
+    """`v.size() < n` on this line as `v.size() < static_cast<std::size_t>(n)`. True when there was one."""
+    ls = path.read_text().split("\n"); n, size, op = re.escape(name), r"(?:\w+(?:\.|->))*\w+\.size\(\)", r"(?:<=|>=|==|!=|<|>)"
+    if not 0 < line <= len(ls): return False
+    t = re.sub(rf"({size}\s*{op}\s*){n}(?![\w.(\[]|->|\s*[-+*/%])", rf"\1static_cast<std::size_t>({name})", ls[line - 1])
+    t = re.sub(rf"(?<![\w.>)\]])(?<![-+*/%] )(?<![-+*/%]){n}(\s*{op}\s*{size})(?!\s*[-+*/%])", rf"static_cast<std::size_t>({name})\1", t)
+    if t == ls[line - 1]: return False
+    ls[line - 1] = t; path.write_text("\n".join(ls)); return True
+
+
+def next_null_test(path: Path, flags, every=False):
     """Tests the next pointer that is followed with no test of it around it or before it in its
-    blocks. Returns (line, name) of the test it added, or None."""
+    blocks. Returns (line, name) of the test it added, or None. every: also where a test that leaves with return, break or
+    continue comes first, for a proof that can't use it."""
     tu, _ = parse(path, flags)
     me = path.resolve()
     todo = []
@@ -906,7 +917,7 @@ def next_null_test(path: Path, flags):
 
     def leaves(st):
         ks = list(st.get_children()) if st.kind == K.COMPOUND_STMT else [st]
-        return bool(ks) and (ks[-1].kind in (K.RETURN_STMT, K.BREAK_STMT, K.CONTINUE_STMT) or "".join(t.spelling for t in ks[-1].get_tokens()).startswith("std::abort("))
+        return bool(ks) and (not every and ks[-1].kind in (K.RETURN_STMT, K.BREAK_STMT, K.CONTINUE_STMT) or "".join(t.spelling for t in ks[-1].get_tokens()).startswith("std::abort("))
 
     def visit(c, ok):
         if c.kind == K.COMPOUND_STMT:
@@ -1089,6 +1100,9 @@ def drop_delete(path: Path, flags, line, root_ok=False):
     return "dropped", None
 
 
+marked_in = []
+
+
 def main():
     if os.environ.get("TOPSTACK_CONVERT_MEMORY"):                       # V78: in MB; a program of deep templates can want more than there is
         import resource
@@ -1122,14 +1136,26 @@ def main():
     flags = [*flags, "-Wno-register"]         # `register`: an error for clang since C++17; old_spellings removes it
     src = Path(a.file)
     out = src if a.in_place else Path(a.output)
+    if src.suffix == ".c" and out.suffix != ".c":        # V85: clang takes no -std=c++20 for a .c file
+        out.write_bytes(src.read_bytes())
+        flags = [*flags, f"-iquote{src.resolve().parent}"]; src = out
 
     if a.auto_certify:                         # V73: OpenMP and old C first, both on the output file
         import old_c
-        was = src.read_bytes(); t = was.decode(errors="replace"); one = old_c.one_thread(t)
+        import parallel_loops
+        was = src.read_bytes(); t = was.decode(errors="replace")
+        marked, omp = parallel_loops.mark(t) if a.verify else (t, 0)       # V85: these loops get a chance at the end
+        one = old_c.one_thread(marked)
         if one != t:
-            print("  OpenMP removed: the converted program runs in one thread")
+            print("  OpenMP removed: the converted program runs in one thread" + (f", but for the loops named below ({omp} to look at)" if omp else ""))
             out.write_text(one); src = out
+            if omp: marked_in.append(out)
         import arenas, shapes                 # V77: what the program looks like, and an arena of its own
+        t, k = arenas.standard(src.read_text(errors="replace"))             # V85
+        if k:
+            keep = src; out.write_text(t); src = out
+            if old_c.errors(src, flags): src = keep; out.write_bytes(keep.read_bytes())
+            else: print("  std::pmr: the arena goes, the Scope takes its place")
         first, plain = src.read_bytes(), src
         for own in (True, False):              # V78: without its macros if the arena they allocate from has to stay
             t, macs = arenas.macros(first.decode(errors="replace")) if own else (first.decode(errors="replace"), 0)
@@ -1338,6 +1364,18 @@ def main():
                         print(f"  checked {hit[1]} for null at line {hit[0]} in {fn}: Goose can't see that it is set there")
                         dropped += 1
                     continue
+                # V86: `v.size() < n` compares as std::size_t: when that is refused, it says so
+                m = re.match(r"`.*`: C\+\+ does this at type unsigned long(?: long)? and converts `([\w.]+)` \(an? (?:int|long|short)\) to it", msg) if kind == "CHECK_FAIL" else None
+                if m and say_size(out, line, m.group(1)):
+                    print(f"  wrote the conversion of {m.group(1)} to std::size_t at line {line}, which C++ does there anyway")
+                    dropped += 1
+                    continue
+                # V86: a proof that names no place: the next pointer nothing has tested
+                if kind == "GOOSE_REJECT" and "the direct proof could not follow this file" in msg and not dropped:
+                    if h := next_null_test(out, flags) or next_null_test(out, flags, True):
+                        print(f"  checked {h[1]} for null at line {h[0]}: the checker can't see that it is set there")
+                        dropped += 1
+                    continue
                 # `$u0_p`: a variable of a helper the checker inlined into fn; the line is fn's
                 m = re.match(r"`\$u\d+_(\w+)` may be null here", msg)
                 if m:
@@ -1377,6 +1415,20 @@ def main():
             certified = c2
             if k: print(f"  {k} heap_new became make: nothing frees these objects before their Scope")
             if n: print(f"  {n} pointer field(s) became OptRef16, 2 bytes each instead of 8")
+        if a.auto_certify:                                                    # V85
+            seen, last = (problems, certified), []
+            def judge():
+                last[:] = [run_verify(a, out, vflags)]; p2, c2, _ = last[0]
+                bad = next((x for x in p2 if x[2] in ("PARALLEL", "FILE")), None)
+                if bad: return bad[3]
+                if not p2 and (c2 or not certified): return None
+                if not problems: return f"the verifier: {p2[0][3]}" if p2 else "the verifier gave no result"
+                return None if sum(1 for x in p2 if x[2] != "NOT_PROVED") <= sum(1 for x in problems if x[2] != "NOT_PROVED") and len(p2) <= len(problems) else f"the verifier: {next((x[3] for x in p2 if x[3] not in {y[3] for y in problems}), 'more lines are left')}"
+            loops = parallel_loops.attempt(out, flags, bool(certified and all(x[2] == "NOT_PROVED" for x in problems)), judge)
+            for line, yes, what in loops: print(f"  OpenMP loop at line {line}: " + (f"runs on every core, {what}" if yes else f"stays on one thread: {what}"))
+            if any(yes for _, yes, _ in loops):
+                p2, c2, _ = run_verify(a, out, vflags) if not all(yes for _, yes, _ in loops) or not last else last[0]
+                problems, certified = p2, c2
         opened = []
         if not any(kind == "NOT_PROVED" for _, _, kind, _ in problems):
             for c in certified: print("  verifier:", c)
@@ -1394,4 +1446,9 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try: sys.exit(main())
+    finally:                                   # V85: no mark stays behind, also where the tool gave up early
+        for f in marked_in:
+            import parallel_loops
+            t = f.read_text(errors="replace")
+            if parallel_loops.MARK.search(t): f.write_text(parallel_loops.MARK.sub("", t))

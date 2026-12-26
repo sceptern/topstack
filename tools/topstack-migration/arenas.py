@@ -77,13 +77,38 @@ def _rec(t):
     return t.get_declaration().canonical.hash if t.kind == TK.RECORD else None
 
 
+def _blocks(t):
+    """V85: blocks of bytes kept in a vector or behind a smart pointer."""
+    return re.fullmatch(r"(?:const )?std::(?:vector|unique_ptr|deque|list)<(?:std::unique_ptr<)?(?:unsigned char|char|std::byte)(?: ?\*|\[\])?.*>", t.get_canonical().spelling) is not None and "basic_string" not in t.get_canonical().spelling
+
+
+def _makes(c, types):
+    """V85: c calls the arena's own `template <class T, class... A> T* create(A&&... a) { return new (allocate(sizeof(T), alignof(T))) T(std::forward<A>(a)...); }`
+    (or a free one that takes the arena first): (T, the arguments that go to T's constructor)."""
+    f = c.referenced
+    if f is None or c.type.get_canonical().kind != TK.POINTER: return None
+    own = f.kind == K.CXX_METHOD and f.semantic_parent.canonical.hash in types
+    a = list(c.get_arguments())
+    if not own:
+        if f.kind != K.FUNCTION_DECL or not a or _rec(a[0].type) not in types: return None
+        a = a[1:]
+    T = c.type.get_pointee()
+    tmpl = [x for x in (_kids(f.semantic_parent) if own else _kids(c.translation_unit.cursor)) if x.kind == K.FUNCTION_TEMPLATE and x.spelling == f.spelling]
+    if len(tmpl) != 1: return None
+    t = " ".join(k.spelling for k in tmpl[0].get_tokens()); b = t[t.find("{"):]
+    m = re.search(r"\bnew \( .*? \) (\w+) ([({]) (?:(?:std :: )?forward < \w+ > \( (\w+) \) \.\.\.|(\w+) \.\.\.|) ?[)}] ;", b)
+    if not m or b.count("new (") != 1 or re.search(r"\b(?:if|for|while)\b(?!.*\bnew \()", b[m.end():]): return None
+    if (a and not (m[3] or m[4])): return None
+    return T.spelling, a, m[2]
+
+
 def find(u):
     """The arena types {hash: cursor}, and their allocators {function hash: cursor}."""
     recs = {}
     for c, _ in _walk(u.tu.cursor):
         if c.kind in (K.STRUCT_DECL, K.CLASS_DECL) and c.is_definition() and _mine(c, u.path):
             fs = [k for k in _kids(c) if k.kind == K.FIELD_DECL]
-            if any(_ptr_to_bytes(f.type) for f in fs) and len(fs) <= 8: recs[c.canonical.hash] = c
+            if any(_ptr_to_bytes(f.type) or _blocks(f.type) for f in fs) and len(fs) <= 8: recs[c.canonical.hash] = c
     allocs, used = {}, {}
     for f in u.fns:
         if not _ptr_to_bytes(f.result_type): continue
@@ -196,6 +221,19 @@ def _edits(u, types, allocs, n):
                 if dq is not None and dq.hash in asked: edits.append((*lst[i], f"bool {q.spelling}")); flag[i] = False
             for i, q in enumerate(ps):
                 if flag[i]: edits.append((*drop_param(lst, i, flag), ""))
+            if c.kind == K.CONSTRUCTOR and c.is_definition():              # V85: `: arena(a), src(s)`
+                ks = _kids(c); b = _body(c).extent.start.offset; ins = [k for k in ks if k.kind == K.MEMBER_REF and c.location.offset < k.extent.start.offset < b]
+                for k in ins:
+                    if not is_arena(k.type) and not (k.referenced is not None and is_arena(k.referenced.type)): continue
+                    y = k.extent.end.offset; d = 0
+                    while y < b:
+                        d += src[y:y + 1] in b"({"; d -= src[y:y + 1] in b")}"; y += 1
+                        if d == 0 and src[y - 1:y] in b")}": break
+                    a0 = k.extent.start.offset
+                    if len(ins) == 1: a0 = src.rindex(b":", 0, a0)
+                    elif src[y:b].lstrip().startswith(b","): y = src.index(b",", y) + 1
+                    else: a0 = src.rindex(b",", 0, a0)
+                    edits.append((a0, y, ""))
         elif c.kind == K.FIELD_DECL and is_arena(c.type) and c.semantic_parent.canonical.hash not in types: cut(c)
         elif c.kind == K.VAR_DECL and is_arena(c.type):
             if p.kind != K.DECL_STMT and p.kind not in (K.TRANSLATION_UNIT, K.NAMESPACE): raise Refuse("declared in a loop's head")
@@ -203,6 +241,9 @@ def _edits(u, types, allocs, n):
             cut(p if p.kind == K.DECL_STMT else c)
             for x, _ in _walk(c):
                 if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.kind == K.VAR_DECL and _ptr_to_bytes(x.type): feeds.add(x.referenced.hash)
+        elif c.kind == K.CALL_EXPR and c.referenced is not None and (mk := _makes(c, types)):
+            T, a, br = mk
+            edits.append((c.extent.start.offset, c.extent.end.offset, f"new {T}" + (f"{br}{', '.join(u.text(x) for x in a)}{')' if br == '(' else '}'}" if a else "()"))); n += 1
         elif c.kind == K.CALL_EXPR and c.referenced is not None:
             h = c.referenced.canonical.hash
             if h in allocs:
@@ -255,6 +296,7 @@ def _edits(u, types, allocs, n):
                 if r is not None and r.kind == K.COMPOUND_STMT: top = q
                 q = r
             if isinstance(top, str): continue
+            if inside is not None and inside.kind == K.CONSTRUCTOR and c.extent.start.offset < _body(inside).extent.start.offset: continue      # in the list, above
             if c.kind == K.DECL_REF_EXPR and c.referenced is not None and c.referenced.hash in asked: continue
             # `size_t mark = a->used;`, given back later: a snapshot, which goes when nothing else reads it
             if top is not None and top.kind == K.DECL_STMT and len(_kids(top)) == 1 and _kids(top)[0].kind == K.VAR_DECL:
@@ -280,4 +322,26 @@ def _edits(u, types, allocs, n):
         if ok and p.kind == K.DECL_STMT and len(_kids(p)) == 1:
             cut(p); [cut(s) for s in st]
     if not n: raise Refuse("nothing is allocated from it")
+    for c in types.values():                              # V85: gone after this; what it was made of is not looked at again
+        if any(k.kind == K.CXX_BASE_SPECIFIER for k in _kids(c)): raise Refuse("has a base")
     return edits, n
+
+
+def standard(t):
+    """V85: std::pmr with a monotonic resource, the library's arena, in one file: containers that name it are ordinary ones, `Node* n = alloc.allocate(1); alloc.construct(n, Node{..});`
+    and `alloc.new_object<Node>(..)` are `new Node{..}`, and what they are given back with goes. Gives (text, how many)."""
+    res = re.findall(r"std::pmr::monotonic_buffer_resource\s+(\w+)\s*(?:\([^;]*\)|\{[^;]*\})?;", t)
+    if not res or re.search(r"\b(?:unsynchronized|synchronized)_pool_resource|set_default_resource|memory_resource\s*\*", t): return t, 0
+    R = "(?:" + "|".join(res) + ")"; n = 0
+    t, k = re.subn(rf"[ \t]*std::pmr::monotonic_buffer_resource\s+{R}\s*(?:\([^;]*\)|\{{[^;]*\}})?;\n?", "", t); n += k
+    al = re.findall(rf"std::pmr::polymorphic_allocator<([^<>]*)>\s+(\w+)\s*[({{]\s*&?{R}\s*[)}}];", t)
+    t = re.sub(rf"[ \t]*std::pmr::polymorphic_allocator<[^<>]*>\s+\w+\s*[({{]\s*&?{R}\s*[)}}];\n?", "", t)
+    for T, a in al:
+        t = re.sub(rf"\b(\w+)\s*=\s*{a}\.allocate\(\s*1\s*\);\s*{a}\.construct\(\s*\1\s*,\s*(?={re.escape(T.strip())}\s*[({{])([^;]*)\);", r"\1 = new \2;", t)
+        t = re.sub(rf"\b(\w+)\s*=\s*{a}\.allocate\(\s*1\s*\);\s*{a}\.construct\(\s*\1\s*(?:,\s*([^;]*))?\);", lambda m: f"{m[1]} = new {T}({m[2] or ''});", t)
+        t = re.sub(rf"\b{a}\.new_object<([^<>]*)>\(", r"new \1(", t)
+        t = re.sub(rf"[ \t]*{a}\.(?:deallocate|destroy|delete_object)\([^;]*\);\n?", "", t)
+    t = re.sub(rf"(std::pmr::(?:vector|string|list|deque|map|set|unordered_map|unordered_set)(?:<(?:[^<>;]|<[^<>;]*>)*>)?\s+\w+)\s*[({{]\s*&{R}\s*[)}}]", r"\1", t)
+    t = re.sub(rf",\s*&{R}\s*(?=[)}}])", "", t); t = re.sub(r"\bstd::pmr::(?=vector|string|list|deque|map|set|unordered_)", "std::", t)
+    if "pmr" in re.sub(r"//[^\n]*|/\*.*?\*/", "", t, flags=re.S): return None, 0
+    return re.sub(r"[ \t]*#include <memory_resource>\n", "", t), n

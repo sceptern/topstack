@@ -56,20 +56,37 @@ def _rr(t):
     if t.kind == TK.LVALUEREFERENCE: t = t.get_pointee().get_canonical()
     if not re.match(r"(const )?std::vector<std::vector<", t.spelling): return None
     e = t.get_template_argument_type(0).get_canonical().get_template_argument_type(0).get_canonical()
+    if e.kind == TK.RECORD:                                              # V85: a pair, or a struct of the file with nothing but numbers
+        d = e.get_declaration(); d = d.get_definition() or d
+        return d.spelling if not d.spelling.startswith("basic_") and "/usr" not in str(d.location.file) and _kids(d) and all(k.kind == K.FIELD_DECL and _scalar(k.type) for k in _kids(d)) and d.kind == K.STRUCT_DECL else None
     return e.spelling if _scalar(e) and e.kind != TK.BOOL else None
 
 
 def link_rows(path, flags):
+    n, tried = 0, set()
+    while True:                                            # V85: tables of different items, one kind after another
+        got = _link_rows(path, flags, tried)
+        if got is None: return n
+        n += got
+
+
+def _link_rows(path, flags, tried):
     src0 = path.read_bytes()
-    if not re.search(rb"vector\s*<\s*(?:std::)?vector\s*<", src0): return 0
+    if not re.search(rb"vector\s*<\s*(?:std::)?vector\s*<", src0): return None
     u = Unit(path, flags)
-    if u.errs or u.templates and any(_mine(t, path) and "vector" in u.text(t) for t in u.templates): return 0
+    if u.errs or u.templates and any(_mine(t, path) and "vector" in u.text(t) for t in u.templates): return None
     decls = [(c, p) for c, p in _walk(u.tu.cursor) if c.kind in (K.VAR_DECL, K.FIELD_DECL, K.PARM_DECL) and _mine(c, path) and _rr(c.type)]
-    if not decls: return 0
+    if not decls: return None
     Ts = {_rr(c.type) for c, _ in decls}
-    if len(Ts) != 1 or any(_rr(f.result_type) for f in u.fns): return 0
-    T = Ts.pop(); N = T.replace(" ", "_"); hs = {c.hash for c, _ in decls}; edits, done, grows = [], set(), False
+    Ts = sorted(Ts - tried - {_rr(f.result_type) for f in u.fns})
+    if not Ts: return None
+    T = Ts[0]; tried.add(T); decls = [d for d in decls if _rr(d[0].type) == T]
+    N = T.replace(" ", "_"); hs = {c.hash for c, _ in decls}; edits, done, grows = [], set(), False
     It, Ro = f"std::vector<topstack_item_{N}>", f"std::vector<topstack_row_{N}>"
+
+    S = next((c for c, _ in _walk(u.tu.cursor) if c.kind == K.STRUCT_DECL and c.spelling == T and c.is_definition()), None)
+    fs = [k.spelling for k in _kids(S) if k.kind == K.FIELD_DECL] if S is not None else None
+    def item(q, e): return f" = {q}_items[{e}].item" if not fs else "{" + ", ".join(f"{q}_items[{e}].{k}" for k in fs) + "}"
 
     def row(x):
         """x is adj in `adj[i]`: (that call, i's text)."""
@@ -84,7 +101,7 @@ def link_rows(path, flags):
         e = fresh(u.src, "e"); ind = _indent_at(u.src, st.extent.start.offset); more = f"int {count} = 0; " if count else ""
         if body.kind != K.COMPOUND_STMT: a, z, b0, b1 = body.extent.start.offset, _whole(u, body)[1], " {", " }"
         else: a, z, b0, b1 = body.extent.start.offset + 1, body.extent.end.offset, "{", ""
-        edits.append((st.extent.start.offset, a, f"int {e} = {q}_rows[{i}].first;\n{ind}" + (more + f"\n{ind}" if more else "") + f"while ({e} >= 0 && {e} < static_cast<int>({q}_items.size())) {b0} {var} = {q}_items[{e}].item; {e} = {q}_items[{e}].next;"))
+        edits.append((st.extent.start.offset, a, f"int {e} = {q}_rows[{i}].first;\n{ind}" + (more + f"\n{ind}" if more else "") + f"while ({e} >= 0 && {e} < static_cast<int>({q}_items.size())) {b0} {var}{item(q, e)}; {e} = {q}_items[{e}].next;"))
         if b1: edits.append((z, z, b1))
         return True
 
@@ -163,7 +180,13 @@ def link_rows(path, flags):
         return 0
     if not grows: return 0
     ms = [m.end() for m in re.finditer(rb"^[ \t]*#[^\n]*\n", u.src, re.M)]; at = ms[-1] if ms else 0
-    edits.append((at, at, "\n" + (TEXT + (REMOVE if drops else "")).format(T=T, Z="0.0" if T in ("double", "float") else "0").replace("@", N)))
+    text = (TEXT + (REMOVE if drops else "")).format(T=T, Z="0.0" if T in ("double", "float") else "0").replace("@", N)
+    if fs:
+        if drops: return 0
+        at = _whole(u, S)[1] if hasattr(S, "extent") else at; at = u.src.index(b";", S.extent.end.offset) + 1
+        fd = " ".join(f"{k.type.spelling} {k.spelling} = {'0.0' if k.type.get_canonical().spelling in ('double', 'float') else 'false' if k.type.get_canonical().spelling == 'bool' else '0'};" for k in _kids(S) if k.kind == K.FIELD_DECL)
+        text = text.replace(f"{T} item = 0;", fd).replace("{x, -1}", "{" + ", ".join("x." + k for k in fs) + ", -1}")
+    edits.append((at, at, "\n" + text))
     es = sorted(set(edits))
     if any(a[1] > b[0] for a, b in zip(es, es[1:])): return 0
     _apply(path, u.src, es)
