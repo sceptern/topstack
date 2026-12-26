@@ -318,7 +318,7 @@ void update_all(GrowBuf<T>& items, std::size_t n, const Ask& ask, const Apply& a
                 p::inside = was;
                 l->erase(l->begin(), l->begin() + std::ptrdiff_t(k));
             }
-            if (cost < 100) return false;
+            if (cost < (threads < 4 ? 100 : 400.0 / threads)) return false;     // the more threads, the sooner it pays
             const std::size_t w = t.count / fair;
             const unsigned parts = w < threads ? unsigned(w) : threads;
             tasks[i].parts = parts; tasks[i].count /= parts;

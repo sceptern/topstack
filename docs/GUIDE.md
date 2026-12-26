@@ -629,7 +629,7 @@ topstack::update_all(accounts, requests.size(),
   every run gives the same result. **Test again in the second function** what the first one
   tested: two requests can both see the last $10.
 - **Popular neighbours are shared out.** If most changes go to items next to each other and one
-  change takes long (over about 100 ns, which is measured), several threads take parts of that
+  change takes long (over about 100 ns, or 50 with 8 threads, which is measured), several threads take parts of that
   range. One item always has one thread, so many changes to a single item can't be sped up.
 - **`parallel_sum` of doubles** is the same for any number of threads, but its last digits can
   differ from a plain loop's.

@@ -1,6 +1,7 @@
 // queue.hpp: nothing lost, nothing twice, each producer's values in order, and nobody left waiting.
 #include <topstack/queue.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -27,7 +28,24 @@ static void many(int producers, int consumers, std::size_t room, long long each,
     Msg m; CHECK(!q.pop(m)); CHECK(!q.push(Msg{})); CHECK(!q.try_push(Msg{})); CHECK(!q.try_pop(m));
 }
 
+// An owner slower than its senders: they sleep, and each must be woken while there is room, also when the owner takes only some and stops.
+static void slow_owner(int senders, std::size_t room, int each, int take) {
+    topstack::Queue<Msg> q(room);
+    std::atomic<int> sent{0}, done{0};
+    std::vector<std::thread> p;
+    for (int k = 0; k < senders; ++k) p.emplace_back([&, k] { for (int i = 0; i < each; ++i) if (q.push(Msg{k, i, 0})) ++sent; ++done; });
+    Msg m;
+    for (int i = 0; i < take; ++i) { CHECK(q.pop(m)); std::this_thread::sleep_for(std::chrono::microseconds(150)); }
+    const int fit = std::min(senders * each, take + int(room));      // room is a power of two here
+    for (int i = 0; i < 20000 && sent < fit; ++i) std::this_thread::sleep_for(std::chrono::microseconds(500));
+    CHECK(sent == fit);
+    q.close();
+    for (auto& t : p) t.join();
+    CHECK(done == senders);
+}
+
 int main() {
+    for (std::size_t room : {2, 4, 64}) { slow_owner(8, room, 20, 40); slow_owner(6, room, 30, 180); slow_owner(40, room, 1, 10); }
     { topstack::Queue<int> q(3); int v = 0; CHECK(!q.try_pop(v)); for (int i = 0; i < 4; ++i) CHECK(q.try_push(i)); CHECK(!q.try_push(9)); for (int i = 0; i < 4; ++i) { CHECK(q.try_pop(v)); CHECK(v == i); } CHECK(!q.try_pop(v)); }
     { topstack::Queue<int> q(4); CHECK(q.push(1)); CHECK(q.push(2)); q.close(); int v = 0; CHECK(q.pop(v) && v == 1); CHECK(q.pop(v) && v == 2); CHECK(!q.pop(v)); }
     for (std::size_t room : {1, 2, 16, 1024}) for (int p : {1, 3}) for (int c : {1, 4}) { many(p, c, room, 20000, false); many(p, c, room, 1500, true); }
