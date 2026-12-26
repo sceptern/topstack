@@ -451,6 +451,14 @@ pointer that does.
 - **Inside a Scope, `heap_new` is a bump allocation** on that type's own stack, and the
   Scope rewinds it, running destructors first. A program that doesn't use HeapPool pays
   only a few thread-local counter updates per Scope.
+- **Deleting inside a Scope gives the slot back to that Scope.** The newest object's slot is
+  used again at once. The others wait, and once that type's stack would need more memory, the
+  Scope that made them uses them again, so a Scope that stays open for the whole program can make
+  and delete forever. Only objects made with `heap_new` whose type needs no destructor: the
+  slots of the others, and of `Escape` objects, mostly wait until their Scope ends.
+- **A pointer kept too long finds an object of the same type and the same Scope.** An inner
+  Scope never gets an outer one's slot, and until the slot is used again the old values are
+  still there. It may be a different object by then, so this is no reason to use it.
 - **Memory** comes from the system in 32 MB segments, of which only what is used is made
   writable. `topstack::heap_trim()` gives this thread's empty memory back now, and
   `heap_resident_bytes()` says how much is in use.

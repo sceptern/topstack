@@ -94,6 +94,7 @@ int main() {
             x = topstack::heap_new<Account>(1, 1);
             Account* y = topstack::heap_new<Account>(2, 2);
             topstack::heap_delete(x);                       // y is newer: x's slot waits
+            CHECK(x->balance == 1);                         // with its contents
             Account* z = topstack::heap_new<Account>(3, 3);
             CHECK(z != x);
             topstack::heap_delete(z);                       // newest: freed at once
@@ -113,13 +114,14 @@ int main() {
             { topstack::Scope inner; b = topstack::heap_new<Account>(2, 2); topstack::heap_new<Account>(3, 3); }
             CHECK(topstack::heap_new<Account>(4, 4) == b);
             CHECK(a->balance == 1);
-            // Deleting the parent's newest object from inside a nested Scope
-            // that hasn't used the stack yet frees it for the nested Scope.
+            // A parent's object deleted inside a nested Scope is the parent's
+            // to reuse, not the nested Scope's: it must outlive that one.
             Account* top = topstack::heap_new<Account>(5, 5);
             {
                 topstack::Scope inner;
                 topstack::heap_delete(top);
-                CHECK(topstack::heap_new<Account>(6, 6) == top);
+                CHECK(topstack::heap_new<Account>(6, 6) != top);
+                CHECK(top->balance == 5);
             }
             CHECK(topstack::heap_new<Account>(7, 7) == top);
         }
@@ -217,6 +219,8 @@ int main() {
     CHECK(dies([] { topstack::Scope outer; Account* x; { topstack::Scope sc; topstack::heap_new<Account>(1, 1); x = topstack::heap_new<Account>(1, 1); } topstack::heap_delete(x); }));
     // An outer Scope's object deleted twice from inside a nested Scope.
     CHECK(dies([] { topstack::Scope outer; Account* x = topstack::heap_new<Account>(1, 1); { topstack::Scope sc; topstack::heap_new<Account>(2, 2); topstack::heap_delete(x); topstack::heap_delete(x); } }));
+    // Deleted under an inner Scope's objects, it is on top again once that Scope ends.
+    CHECK(dies([] { topstack::Scope outer; topstack::heap_new<Account>(1, 1); Account* x = topstack::heap_new<Account>(1, 1); { topstack::Scope sc; topstack::heap_new<Account>(2, 2); topstack::heap_delete(x); } topstack::heap_delete(x); }));
 
     // Objects made on one thread and freed on another come back to the owner.
     {

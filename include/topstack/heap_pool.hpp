@@ -92,6 +92,14 @@ struct alignas(64) Pool {
     std::atomic<void*> remote{nullptr};  // slots freed by other threads
     void* scope_thread = nullptr;        // Scope pool: the thread whose stack it is
     char* floor = nullptr;               // Scope pool: deletes free slots down to here at most
+    char* high = nullptr;                // Scope pool: how far bump had come in this run before deletes
+                                         // moved it back; an inner Scope starts above it
+    char** dead = nullptr;               // Scope pool: deleted slots found by scope_sweep, not yet used
+                                         // again. The innermost marked Scope's: dead_from to dead_n
+    std::size_t dead_n = 0, dead_from = 0, dead_cap = 0;
+    u32 sweep_at = 0;                    // Scope pool: the innermost marked Scope sweeps when frees reaches this
+    u32 mark = 0;                        // Scope pool: its newest entry in t_touched, plus 1
+    u32 mark_depth = 0;                  // Scope pool: the depth of the Scope that made it
 };
 
 struct BlockInfo {
@@ -141,7 +149,11 @@ inline thread_local std::size_t t_own_cap = 0;
 inline thread_local bool t_leaving = false;   // a Scope is destroying what it owns
 // Pools that had frees while Scopes were open, and Scope pools with the mark
 // each Scope left on them, innermost last; hk::touched counts them.
-struct Touch { Pool* p; BlockInfo* run; char* bump; char* prev_floor; };
+// dead_from is where the deleted slots of the Scope outside that mark begin.
+struct Touch {
+    Pool* p; BlockInfo* run; char* bump; char* prev_floor; char* high;
+    std::size_t dead_from; u32 prev_mark; u32 prev_depth; u32 sweep_at;
+};
 inline thread_local Touch* t_touched = nullptr;
 inline thread_local std::size_t t_touched_cap = 0;
 
@@ -153,7 +165,7 @@ void free_in_scope(Pool* p, void* q);
 void free_slow(Pool* p, void* q);
 void maybe_trim(Pool* p);
 void grow_owned();
-void scope_mark(Pool* p);
+void* scope_alloc_slow(Pool* p);
 void* scope_refill(Pool* p);
 Pool* make_scope_pool(std::size_t slot, std::size_t align, const void* key);
 bool pre_delete_slow(Pool* p, void* q);
@@ -364,9 +376,10 @@ template <class T> __attribute__((noinline)) Pool* make_scope_pool_for() {
     p->has_dtor = !std::is_trivially_destructible_v<T>;
     return ScopePool<T>::p = p;
 }
-// Next slot on p's stack, after marking where the innermost Scope started.
+// Next slot on p's stack. The slow path marks where the innermost Scope
+// started, and uses deleted slots again.
 TOPSTACK_HEAP_INLINE void* scope_alloc(Pool* p) {
-    if (TOPSTACK_HEAP_UNLIKELY(p->scope_epoch != hk::epoch)) scope_mark(p);
+    if (TOPSTACK_HEAP_UNLIKELY(p->scope_epoch != hk::epoch)) return scope_alloc_slow(p);
     char* q = p->bump;
     if (TOPSTACK_HEAP_LIKELY(q != p->end)) { p->bump = q + p->slot; return q; }
     return scope_refill(p);
@@ -383,7 +396,7 @@ template <class T, class... A> TOPSTACK_HEAP_INLINE T* make_scoped(A&&... args) 
         try {
             obj = ::new (q) T(std::forward<A>(args)...);
         } catch (...) {
-            if (static_cast<char*>(q) + p->slot == p->bump) p->bump = static_cast<char*>(q);
+            if (static_cast<char*>(q) + p->slot == p->bump) { if (p->bump > p->high) p->high = p->bump; p->bump = static_cast<char*>(q); }
             else scope_hold(p, q);   // the constructor made more of these: hold the slot
             throw;
         }
@@ -418,7 +431,7 @@ template <class T> TOPSTACK_HEAP_INLINE void heap_delete(T* obj) {
         if (p->vptr && *reinterpret_cast<const void* const*>(q) != p->vptr) d::fatal("an object's vtable does not match its pool's type (type confusion or corruption)");
         if (TOPSTACK_HEAP_UNLIKELY(p->owner != d::thread_token())) { if (d::pre_delete_slow(p, q)) return; }
         else if (TOPSTACK_HEAP_UNLIKELY(d::hk::depth != 0) && d::scope_dead(q)) return;
-        obj->~T();
+        if constexpr (!std::is_trivially_destructible_v<T>) obj->~T();
         d::pool_free(p, q);
     } else {
         d::Pool* p = d::owning_pool<T>(obj);
@@ -431,6 +444,7 @@ template <class T> TOPSTACK_HEAP_INLINE void heap_delete(T* obj) {
                 char* lim = p->cur->base;
                 if (p->floor > lim && p->floor <= p->bump) lim = p->floor;
                 if (TOPSTACK_HEAP_LIKELY(c >= lim)) {
+                    if (p->bump > p->high) p->high = p->bump;
                     p->bump = c;
                     if (c > lim) d::scope_pop_more(p);
                     return;
@@ -439,7 +453,10 @@ template <class T> TOPSTACK_HEAP_INLINE void heap_delete(T* obj) {
         }
         if (TOPSTACK_HEAP_UNLIKELY(p->owner != d::thread_token())) { if (d::pre_delete_slow(p, obj)) return; }
         else if (TOPSTACK_HEAP_UNLIKELY(d::hk::depth != 0) && d::scope_dead(obj)) return;
-        obj->~T();
+        // A destructor that does nothing isn't called: the compiler could then
+        // drop the object's last values, and a pointer kept too long must
+        // still find a proper T here.
+        if constexpr (!std::is_trivially_destructible_v<T>) obj->~T();
         d::pool_free(p, obj);
     }
 }
@@ -790,7 +807,7 @@ inline void record_touched(Pool* p) {
     p->scope_epoch = hk::epoch;
     const std::size_t n = hk::touched;
     if (n == t_touched_cap) grow_list(t_touched, t_touched_cap, n);
-    t_touched[n] = Touch{p, nullptr, nullptr, nullptr};
+    t_touched[n] = Touch{p, nullptr, nullptr, nullptr, nullptr, 0, 0, 0, 0};
     hk::touched = n + 1;
 }
 
@@ -800,9 +817,41 @@ inline void scope_mark(Pool* p) {
     p->scope_epoch = hk::epoch;
     const std::size_t n = hk::touched;
     if (n == t_touched_cap) grow_list(t_touched, t_touched_cap, n);
-    t_touched[n] = Touch{p, p->cur, p->bump, p->floor};
+    t_touched[n] = Touch{p, p->cur, p->bump, p->floor, p->high, p->dead_from, p->mark, p->mark_depth, p->sweep_at};
     hk::touched = n + 1;
+    // Slots the outer Scope deleted off the top stay its own, so that a pointer
+    // it kept too long never finds an object of this one.
+    if (p->high > p->bump) p->bump = p->high;
+    p->high = nullptr;
     p->floor = p->bump;
+    p->dead_from = p->dead_n;
+    p->sweep_at = p->frees + p->per_block / 4 + 1;
+    p->mark = u32(n + 1);
+    p->mark_depth = hk::depth;
+}
+
+// A slot that scope_sweep found, or null. One that was popped off the stack in
+// the meantime has its dead bit cleared: skip it. While some are left,
+// scope_epoch is off, so that heap_new comes here.
+inline void* scope_reuse(Pool* p) {
+    while (p->dead_n != p->dead_from) {
+        char* q = p->dead[--p->dead_n];
+        if (!dead_test(q)) continue;
+        dead_clear(q);
+        --p->frees;
+        p->scope_epoch = hk::epoch - 1;
+        return q;
+    }
+    p->scope_epoch = hk::epoch;
+    return nullptr;
+}
+
+__attribute__((noinline)) inline void* scope_alloc_slow(Pool* p) {
+    if (p->mark_depth != hk::depth) scope_mark(p);   // else this Scope's mark is there already
+    else if (void* q = scope_reuse(p)) return q;
+    char* q = p->bump;
+    if (q != p->end) { p->bump = q + p->slot; return q; }
+    return scope_refill(p);
 }
 
 inline Pool* make_scope_pool(std::size_t slot, std::size_t align, const void* key) {
@@ -813,8 +862,59 @@ inline Pool* make_scope_pool(std::size_t slot, std::size_t align, const void* ke
     return p;
 }
 
-// The Scope stack's run is full: push a spare run, or a new one, on top.
+// Deletes are about to move bump back.
+TOPSTACK_HEAP_INLINE void note_high(Pool* p) { if (p->bump > p->high) p->high = p->bump; }
+
+// Lists the deleted slots in [a, b), which lie in one run, the lowest last.
+inline void list_dead(Pool* p, char* a, char* b) {
+    Segment* s = reinterpret_cast<Segment*>(seg_base(a));
+    const u64 lo = u64(a - reinterpret_cast<char*>(s)) >> 4;
+    for (u64 hi = u64(b - reinterpret_cast<char*>(s)) >> 4; hi > lo;) {
+        const u64 w = (hi - 1) >> 6;
+        u64 bits = s->dead[w];
+        if (hi & 63) bits &= (u64(1) << (hi & 63)) - 1;
+        if (w == lo >> 6) bits &= ~u64(0) << (lo & 63);
+        while (bits) {
+            const u64 i = 63 - u64(__builtin_clzll(bits));
+            bits &= ~(u64(1) << i);
+            if (p->dead_n == p->dead_cap) grow_list(p->dead, p->dead_cap, p->dead_n);
+            p->dead[p->dead_n++] = reinterpret_cast<char*>(s) + ((w * 64 + i) << 4);
+        }
+        hi = w << 6;
+    }
+}
+
+// The stack needs a new run, but many slots are deleted: find those the
+// innermost Scope owns. Only its own: a pointer kept too long then finds a T
+// that lives as long as the old one did. The next sweep waits until a quarter
+// as many slots as this one looked at are deleted, so sweeping costs little.
+inline u32 sweep_after(const Pool* p, u64 others, u64 slots) {
+    const u64 at = others + (slots > p->per_block ? slots : p->per_block) / 4 + 1;
+    return u32(at < 0xffffffffu ? at : 0xffffffffu);
+}
+inline void scope_sweep(Pool* p) {
+    const BlockInfo* first = t_touched[p->mark - 1].run;   // this Scope started at p->floor in this run, or at the bottom
+    const std::size_t had = p->dead_n;
+    u64 slots = 0;
+    char* top = p->bump;
+    for (const BlockInfo* c = p->cur;; c = c->next) {
+        char* from = c == first ? p->floor : c->base;
+        list_dead(p, from, top);
+        slots += u64(top - from) / p->slot;
+        if (c == first || !c->next) break;
+        top = c->next->base + std::size_t(c->next->slots) * p->slot;
+    }
+    const u64 found = p->dead_n - had;
+    p->sweep_at = sweep_after(p, p->frees > found ? p->frees - found : 0, slots);   // the rest are held for outer Scopes
+}
+
+// The Scope stack's run is full: use deleted slots, or push a spare run, or a
+// new one, on top.
 inline void* scope_refill(Pool* p) {
+    if (p->frees >= p->sweep_at && p->cur && !p->has_dtor) {
+        scope_sweep(p);
+        if (void* q = scope_reuse(p)) return q;
+    }
     BlockInfo* bi;
     if (p->spare) {
         bi = p->spare;
@@ -826,6 +926,7 @@ inline void* scope_refill(Pool* p) {
         bi = fresh_run(p);
     }
     bi->next = p->cur;   // the run under it on the stack
+    p->high = nullptr;
     p->cur = bi;
     p->bump = bi->base + p->slot;
     p->end = bi->base + std::size_t(bi->slots) * p->slot;
@@ -849,12 +950,17 @@ inline void clear_dead(char* a, char* b) {
 // slots held with their dead bit set; with none, no dead bits need clearing.
 inline void rewind(const Touch& t) {
     Pool* p = t.p;
+    p->dead_n = p->dead_from;   // this Scope's deleted slots go with it
+    p->dead_from = t.dead_from;
+    p->mark = t.prev_mark;
+    p->mark_depth = t.prev_depth;
+    p->sweep_at = t.sweep_at;
     BlockInfo* c = p->cur;
     BlockInfo* to = t.run;
     char* to_bump = t.bump;
     const bool bottom = !to;
     if (bottom) {
-        if (!c) { p->floor = t.prev_floor; return; }
+        if (!c) { p->floor = t.prev_floor; p->high = t.high; return; }
         to = c;
         while (to->next) to = to->next;
         to_bump = to->base;
@@ -881,7 +987,9 @@ inline void rewind(const Touch& t) {
     p->bump = to_bump;
     p->end = c->base + std::size_t(c->slots) * p->slot;
     p->floor = t.prev_floor;
+    p->high = t.high;
     if (bottom) p->frees = 0;
+    else if (p->frees && !p->has_dtor) scope_pop_more(p);   // the newest slot left is never a deleted one
 }
 
 // True when the owned entry at the end of the list is q's, from this Scope.
@@ -893,7 +1001,8 @@ inline bool owned_tail_is(void* q) {
 // A Scope pool object was deleted (its destructor has run). On top of the
 // stack, its slot is reused now, with any deleted ones just under it, but not
 // below the mark of the innermost Scope that used this pool. Otherwise its
-// slot is held until the Scope ends.
+// slot is held until its Scope ends, or until that Scope's stack would grow and
+// scope_sweep finds it (types without a destructor).
 inline void scope_free(Pool* p, void* q) {
     char* c = static_cast<char*>(q);
     if (t_leaving || c + p->slot != p->bump) { scope_hold(p, q); return; }
@@ -904,6 +1013,7 @@ inline void scope_free(Pool* p, void* q) {
         if (!owned_tail_is(q)) { scope_hold(p, q); return; }
         --hk::owned;
     }
+    note_high(p);
     for (;;) {
         p->bump = c;
         c -= p->slot;
@@ -921,6 +1031,7 @@ inline void scope_free(Pool* p, void* q) {
 inline void scope_pop_more(Pool* p) {
     char* lim = p->cur->base;
     if (p->floor > lim && p->floor <= p->bump) lim = p->floor;
+    note_high(p);
     for (char* c = p->bump - p->slot; c >= lim && dead_test(c); c -= p->slot) {
         dead_clear(c);
         --p->frees;
