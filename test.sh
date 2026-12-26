@@ -20,7 +20,7 @@ run() {
     fi
 }
 
-for t in stack_test grow_buf_test stack_set_test ref_test ref16_test link8_test pmr_test records_test fail_test prefault_test color_test slot_pool_test inspect_test scratch_test safe_ptr_test hash_map_test slot_array_test heap_pool_test str_test parallel_test queue_test; do
+for t in stack_test grow_buf_test stack_set_test ref_test ref16_test link8_test pmr_test records_test fail_test prefault_test color_test slot_pool_test inspect_test scratch_test safe_ptr_test hash_map_test slot_array_test heap_pool_test str_test parallel_test frames_test queue_test; do
     echo "== $t"
     $CXX $F tests/$t.cpp -o build/$t -pthread
     run build/$t
@@ -32,7 +32,7 @@ for t in stack_test grow_buf_test stack_set_test ref_test ref16_test link8_test 
 done
 # The threaded headers again under ThreadSanitizer, where it runs (some kernels' address layouts stop it).
 if echo 'int main() { return 0; }' | $CXX -x c++ - -o build/tsan_probe -fsanitize=thread 2>/dev/null && ./build/tsan_probe 2>/dev/null; then
-    for t in parallel_test queue_test; do
+    for t in parallel_test frames_test queue_test; do
         $CXX $F -w -O1 -g -fsanitize=thread tests/$t.cpp -o build/${t}_tsan -pthread
         run build/${t}_tsan
     done

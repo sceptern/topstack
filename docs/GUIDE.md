@@ -592,7 +592,8 @@ pool.index_of(n); pool.slots(); pool.live();
 The rule is one line through memory, drawn at the call:
 
 - **Older than the call:** every task may read it, and none may write it.
-- **Made by the task:** its own, and freed when the task ends.
+- **Made by the task:** its own. What it makes outside a `Scope` of its own then belongs to
+  the caller's `Scope`, as in an ordinary loop.
 - **The exception:** the one piece a task is handed, which is its to write.
 
 So there are no locks, nothing to mark in the types, and the result is the ordinary loop's
@@ -621,8 +622,22 @@ topstack::update_all(accounts, requests.size(),
 - **Threads** start at the first call that needs them, stay, and sleep between calls.
   `set_parallel_threads(n)` or `TOPSTACK_THREADS=n` sets how many. A parallel call inside a
   task runs on that task's thread.
-- **Give back plain values.** A task's own TopStack memory ends with it, so a slot can't keep
-  a pointer to it. Open a `Scope` in the body for temporary objects.
+- **Whole structures can stay.** Each worker builds on a frame, a stack the calling thread owns,
+  so nothing is copied or handed over, and one brace frees it all:
+
+  ```cpp
+  topstack::Scope s;
+  topstack::parallel_for(trees, [&](std::size_t i, Node*& slot) {
+      slot = parse(files[i]);              // plain make inside, however many nodes
+      { topstack::Scope mine; ... }        // temporary objects: gone at this brace
+  });
+  use(trees[0]);                           // freed when s ends
+  ```
+
+  It holds for `make`; objects of `heap_new` and `Escape` still end with the task. A `Ref`,
+  `Ref16` or `Link8` can't reach from a frame to an older object (another stack): use a pointer
+  for that. An object that stays can't have a `GrowBuf` in it, because the buffer belongs to
+  the worker; the program stops and says so.
 - **`update_all` works in batches** of 65,536 requests (the last argument changes that).
   Requests of a later batch see the changes, those of the same batch don't. Changes to one
   item are made in the order of the requests, and batches are cut by count, never by time, so
@@ -839,6 +854,7 @@ tests/link8_test.cpp       Link8: near links, anchors, freeing, the rules
 tests/records_test.cpp     RecordBuf: layout, Text and Array, open, edit, mark and truncate
 tests/slot_pool_test.cpp   SlotPool: make, free, reuse, indices, the checks
 tests/parallel_test.cpp    parallel_for, parallel_sum, update_all: splitting, order, nesting, Scopes in tasks
+tests/frames_test.cpp      what tasks make and keep: Scopes, destructors, small links, many callers
 tests/queue_test.cpp       Queue: order, waiting, closing, many threads
 tests/safe_ptr_test.cpp    Tracked and SafePtr: Scopes, Scratch, reuse, threads
 tests/inspect_test.cpp     Inspector: snapshots and reports

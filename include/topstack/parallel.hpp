@@ -10,8 +10,11 @@
 // the only older thing it writes is the piece it was handed: its slot, or the one item a change is for. Then no two threads touch the
 // same thing, there are no locks, and the result is the one an ordinary loop gives, whatever the number of threads.
 //
-// A task's own TopStack memory ends with it: give back plain values, not pointers to what it made. Open a Scope in the body for
-// temporary objects. `fail` must not leave the body. A parallel call inside a task runs on that task's thread.
+// What a task makes outside a Scope of its own belongs to the caller's Scope, as in an ordinary loop: a task can build a whole tree with
+// make and put a pointer to it in its slot. Nothing is copied: each worker builds on a stack that the calling thread owns, and the
+// caller's Scope frees that whole frame at its brace. Open a Scope in the body for temporary objects; they end with it. (heap_new and
+// Escape are not handed over yet: their objects must not outlive the task.) `fail` must not leave the body. A parallel call inside a
+// task runs on that task's thread.
 //
 // Threads start at the first call that needs them, keep running between calls, and sleep when there is nothing to do.
 // set_parallel_threads(n), or TOPSTACK_THREADS=n, sets how many are used, the calling thread included.
@@ -47,6 +50,52 @@ inline void pause() {
 }
 
 inline thread_local bool inside = false;        // this thread is running a task
+
+// The frames of a calling thread: one stack for each worker, on which that worker makes things while it works for this thread. The caller
+// owns them, so nothing has to be handed over when a call ends. Its Scopes are LIFO and so are its calls, so each frame is rewound like
+// any stack: a call that leaves something on one puts a note on the caller's plain stack, and the end of the caller's Scope takes the
+// frame back to where it was before the call.
+class Frames;
+inline thread_local Frames* frames = nullptr;    // null again once the thread is ending
+class Frames {
+public:
+    static Frames& mine() { static thread_local Frames f; return f; }
+    Frames() { frames = this; }
+    ~Frames() { while (!kept_.empty()) drop(); frames = nullptr; }
+    Frames(const Frames&) = delete;
+    Frames& operator=(const Frames&) = delete;
+
+    void open(unsigned threads) {
+        if (frames_.size() < threads) frames_.resize(threads);           // number 0, the caller, uses its own plain stack
+        was_.clear();
+        for (auto& f : frames_) was_.push_back(f ? f->mark() : Stack::Mark{0, 0, nullptr});
+    }
+    // For worker t, on its own thread.
+    Stack* of(unsigned t) {
+        if (!frames_[t]) { frames_[t] = Stack::create().stack; if (!frames_[t]) rule_violation("the OS refused to reserve a stack for a worker"); }
+        return frames_[t].get();
+    }
+    void close() {
+        for (std::size_t t = 1; t < frames_.size(); ++t) {
+            Stack* f = frames_[t].get();
+            if (!f || (f->used() == was_[t].top_ && f->note_count() == was_[t].notes)) continue;
+            kept_.push_back({f, {was_[t].top_, was_[t].notes, f}});
+            plain_stack().add_cleanup(nullptr, [](void*) { if (frames) frames->drop(); });
+        }
+    }
+
+private:
+    struct Kept { Stack* stack; Stack::Mark mark; };
+    void drop() { const Kept k = kept_.back(); kept_.pop_back(); k.stack->rewind(k.mark); }
+    std::vector<std::unique_ptr<Stack>> frames_;
+    std::vector<Stack::Mark> was_;
+    std::vector<Kept> kept_;
+};
+
+inline int lent_here() { const StackSet* s = topstack::detail::default_owner.set; return s ? s->lent() : 0; }
+
+// Around a piece whose results stay: heap_new objects still end with the piece, make's don't.
+struct HeapOnly { heap_hook::Mark m = heap_hook::enter(); HeapOnly() = default; HeapOnly(const HeapOnly&) = delete; ~HeapOnly() { heap_hook::exit(m); } };
 
 // The worker threads. run(job, arg) calls job(arg, t) once for each t below threads(), t = 0 on the calling thread, and returns when
 // all are done. A worker looks for the next job for a moment before it sleeps, so rounds that follow each other start quickly.
@@ -124,28 +173,42 @@ private:
 
 // Calls some(at) on this thread, which does some work and returns where it got to, until all of n is done or about 20 microseconds
 // have passed. Returns where it stopped: what is left is worth waking the others for.
-template <class F>
+template <class Own, class F>
 std::size_t alone(std::size_t n, std::chrono::nanoseconds& took, const F& some) {
     using Clock = std::chrono::steady_clock;
     const auto start = Clock::now();
     const bool was = inside; inside = true;
     std::size_t at = 0;
-    for (took = {}; at < n && took < std::chrono::microseconds(TOPSTACK_PARALLEL_ALONE); took = Clock::now() - start) { Scope own; at = some(at); }
+    for (took = {}; at < n && took < std::chrono::microseconds(TOPSTACK_PARALLEL_ALONE); took = Clock::now() - start) { Own own; at = some(at); }
     inside = was;
     return at;
 }
 
 // Pieces 0 to n-1, each run once by whichever thread is free: more pieces than threads, so a slow one holds nobody up.
-// Each piece runs in a Scope, so a worker keeps nothing between pieces.
-template <class F>
+// Own is what surrounds a piece: Scope, if nothing a piece makes may stay, or HeapOnly.
+template <class Own, class F>
 void pieces(std::size_t n, unsigned threads, const F& f) {
-    struct Shared { const F& f; std::size_t n; alignas(64) std::atomic<std::size_t> next{0}; } s{f, n};
-    Workers::get().run([](void* p, unsigned) noexcept {
+    struct Shared { const F& f; std::size_t n; Frames* to; alignas(64) std::atomic<std::size_t> next{0}; } s{f, n, nullptr};
+    if constexpr (std::is_same_v<Own, HeapOnly>) { s.to = &Frames::mine(); s.to->open(threads); }
+    Workers::get().run([](void* p, unsigned t) noexcept {
         Shared& s = *static_cast<Shared*>(p);
         const bool was = inside; inside = true;
-        for (std::size_t k; (k = s.next.fetch_add(1, std::memory_order_relaxed)) < s.n;) { Scope own; s.f(k); }
+        Stack* const mine = topstack::detail::plain_cache;
+        const std::size_t notes = t && s.to ? s.to->of(t)->note_count() : 0;
+        const int lent = t && s.to ? lent_here() : 0;
+        if (t && s.to) topstack::detail::plain_cache = s.to->of(t);        // make goes to the caller's frame for this worker
+        for (std::size_t k; (k = s.next.fetch_add(1, std::memory_order_relaxed)) < s.n;) { Own own; s.f(k); }
+        if (t && s.to) {
+#if defined(TOPSTACK_PREFAULT) && defined(__linux__)
+            os::Prefaulter::drain_this_thread();
+#endif
+            topstack::detail::plain_cache = mine;
+            // An object that stays is destroyed on the caller's thread, but a GrowBuf's stack goes back to the thread that lent it.
+            if (s.to->of(t)->note_count() > notes && lent_here() > lent) rule_violation("a task kept an object with a GrowBuf in it: make the buffer in the caller, or keep plain objects");
+        }
         inside = was;
     }, &s, threads);
+    if (s.to) s.to->close();
 }
 
 // The threads a call may use: one inside a task, or while another thread's call has them.
@@ -165,14 +228,14 @@ inline constexpr std::size_t kLine = 64;
 // 20 microseconds: a short loop costs what an ordinary one does. Elements are cut at `lead` plus a multiple of `unit`, the edges of
 // cache lines: the empty gap between two channels, so that two threads never write to one line. Where one element takes long that
 // doesn't matter, and single elements are handed out.
-template <class F>
+template <class Own, class F>
 void spread(std::size_t n, std::size_t lead, std::size_t unit, const F& step) {
     if (!n) return;
     Hold h;
-    if (h.threads == 1) { Scope own; step(std::size_t(0), n); return; }
+    if (h.threads == 1) { Own own; step(std::size_t(0), n); return; }
     std::chrono::nanoseconds took;
     std::size_t k = 1;
-    const std::size_t at = alone(n, took, [&](std::size_t from) { const std::size_t to = k < n - from ? from + k : n; k *= 2; step(from, to); return to; });
+    const std::size_t at = alone<Own>(n, took, [&](std::size_t from) { const std::size_t to = k < n - from ? from + k : n; k *= 2; step(from, to); return to; });
     if (at >= n) return;
     if (at && std::size_t(took.count()) / at * unit > 5000) { unit = 1; lead = 0; }
     // The first piece starts at `at`, inside a line only this thread has written; the others start on an edge.
@@ -180,7 +243,7 @@ void spread(std::size_t n, std::size_t lead, std::size_t unit, const F& step) {
     const std::size_t units = n > edge ? (n - edge + unit - 1) / unit : 0;
     std::size_t p = std::size_t(h.threads) * 16;
     if (p > units) p = units ? units : 1;
-    pieces(p, h.threads, [&](std::size_t k) {
+    pieces<Own>(p, h.threads, [&](std::size_t k) {
         const std::size_t a = k ? edge + units * k / p * unit : at, b = k + 1 < p ? edge + units * (k + 1) / p * unit : n;
         if (a < b) step(a, b);
     });
@@ -213,7 +276,7 @@ void parallel_for(GrowBuf<T>& out, const F& body) {
         if (p::kLine % sizeof(T) == 0 && at % sizeof(T) == 0) { unit = p::kLine / sizeof(T); lead = at ? (p::kLine - at) / sizeof(T) : 0; }
         else unit = p::kLine;                    // whole lines again after this many elements
     }
-    p::spread(n, lead, unit, [&](std::size_t a, std::size_t b) { for (std::size_t i = a; i < b; ++i) body(i, first[i]); });
+    p::spread<p::HeapOnly>(n, lead, unit, [&](std::size_t a, std::size_t b) { for (std::size_t i = a; i < b; ++i) body(i, first[i]); });
 }
 
 // body(0) + body(1) + ... + body(n - 1). Each block keeps its own total and the totals are added at the end, always in the same
@@ -227,7 +290,7 @@ auto parallel_sum(std::size_t n, const F& body) {
     constexpr std::size_t kBlocks = 256;
     R part[kBlocks] = {};
     const std::size_t blocks = n < kBlocks ? n : kBlocks;
-    p::spread(blocks, 0, 1, [&](std::size_t a, std::size_t b) {
+    p::spread<Scope>(blocks, 0, 1, [&](std::size_t a, std::size_t b) {
         for (std::size_t k = a; k < b; ++k) {
             R t = 0;
             for (std::size_t i = n / blocks * k + n % blocks * k / blocks, e = n / blocks * (k + 1) + n % blocks * (k + 1) / blocks; i < e; ++i) t = R(t + body(i));
@@ -311,7 +374,7 @@ void update_all(GrowBuf<T>& items, std::size_t n, const Ask& ask, const Apply& a
                 for (int sample = 0; sample < 8 && k < l->size(); ++sample) {
                     const std::size_t from = k, to = k + 32 < l->size() ? k + 32 : l->size();
                     const auto start = std::chrono::steady_clock::now();
-                    { Scope own; for (; k < to; ++k) apply(first[(*l)[k].item], (*l)[k].value); }
+                    { p::HeapOnly own; for (; k < to; ++k) apply(first[(*l)[k].item], (*l)[k].value); }
                     const double each = double(std::chrono::nanoseconds(std::chrono::steady_clock::now() - start).count()) / double(to - from);
                     if (cost < 0 || each < cost) cost = each;
                 }
@@ -341,22 +404,22 @@ void update_all(GrowBuf<T>& items, std::size_t n, const Ask& ask, const Apply& a
         auto applies = [&](std::size_t o) { for (auto& b : notes) { for (const auto& c : b.owners_[o]) apply(first[c.item], c.value); b.owners_[o].clear(); } };
         if (threads == 1) {
             const bool was = p::inside; p::inside = true;
-            { Scope own; asks(0, m, notes[0]); }
-            for (std::size_t o = 0; o < owners; ++o) { Scope own; applies(o); }
+            { p::HeapOnly own; asks(0, m, notes[0]); }
+            for (std::size_t o = 0; o < owners; ++o) { p::HeapOnly own; applies(o); }
             p::inside = was;
         } else {
             // This thread alone first, as in spread, unless the last batch was too much for it. What it asks for goes first, so the
             // changes stay in order.
             const auto start = std::chrono::steady_clock::now();
             std::size_t k = 1;
-            const std::size_t at = !small ? 0 : p::alone(m, took, [&](std::size_t a) { const std::size_t b = k < m - a ? a + k : m; k *= 2; asks(a, b, notes[0]); return b; });
-            if (at < m) p::pieces(blocks, threads, [&](std::size_t j) { asks(at + (m - at) * j / blocks, at + (m - at) * (j + 1) / blocks, notes[j + 1]); });
-            const std::size_t done = !small ? 0 : p::alone(owners, took, [&](std::size_t o) { applies(o); return o + 1; });
+            const std::size_t at = !small ? 0 : p::alone<p::HeapOnly>(m, took, [&](std::size_t a) { const std::size_t b = k < m - a ? a + k : m; k *= 2; asks(a, b, notes[0]); return b; });
+            if (at < m) p::pieces<p::HeapOnly>(blocks, threads, [&](std::size_t j) { asks(at + (m - at) * j / blocks, at + (m - at) * (j + 1) / blocks, notes[j + 1]); });
+            const std::size_t done = !small ? 0 : p::alone<p::HeapOnly>(owners, took, [&](std::size_t o) { applies(o); return o + 1; });
             if (done < owners) {
                 if (split(done)) {
-                    p::pieces(tasks.size(), threads, [&](std::size_t k) { if (tasks[k].parts == 1) applies(tasks[k].owner); else applies_part(tasks[k]); });
+                    p::pieces<p::HeapOnly>(tasks.size(), threads, [&](std::size_t k) { if (tasks[k].parts == 1) applies(tasks[k].owner); else applies_part(tasks[k]); });
                     for (const Task& t : tasks) if (t.parts > 1 && !t.part) for (auto& b : notes) b.owners_[t.owner].clear();
-                } else p::pieces(owners - done, threads, [&](std::size_t o) { applies(done + o); });
+                } else p::pieces<p::HeapOnly>(owners - done, threads, [&](std::size_t o) { applies(done + o); });
             }
             small = std::chrono::steady_clock::now() - start < std::chrono::microseconds(TOPSTACK_PARALLEL_ALONE) || ++tries % 16 == 0;
         }

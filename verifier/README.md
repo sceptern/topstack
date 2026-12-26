@@ -147,11 +147,18 @@ p.cpp:9: PARALLEL: a task only reads what it didn't make: `total` is from outsid
   `<cmath>`; it can't print, use a global that changes, `fail`, or make an `Escape`.
 - **Shared data** is read through indexes, fields, links and `const` references. A list or tree of `Node` made before the
   call is read-only for as long as anything outside leads to a `Node`, even through a pointer the task holds itself.
-- **What a task makes** is freed with it: open a `Scope` in the body. Keeping such a pointer in the slot is refused.
+- **What a task makes with `make` can stay** (V84): it belongs to the caller's `Scope`, as in an ordinary loop, so a slot may keep
+  a whole tree. New objects may be written while the task runs, through variables that only ever hold what the task made; a
+  pointer read from a field, a slot or shared data is for reading. Objects made under a `Scope` of the task end with it, and
+  `heap_new` needs such a `Scope`.
+- **Small links** (`Ref`, `Ref16`, `Link8`) can join objects of one task, but not lead to older ones, and ordinary code can't set
+  one that leads to a type whose objects tasks keep: they are on different stacks. Plain pointers have no such limit.
+- **An object that stays** can't have a destructor yet.
+- **A buffer of pointers**, `GrowBuf<Node*>`, is supported in files with parallel calls. Read an element into a variable first.
 - **`out`** must be a local buffer, or a parameter that no other buffer of its type can be the same as.
 - **`parallel_sum`** certifies for integers, as `long long total = topstack::parallel_sum(n, [&](std::size_t i) { ... });`.
 - **Refused for now:** parallel calls in methods and templates, `parallel_sum` of doubles, a recursive function that builds a
-  tree with `make` inside a task (build it with `heap_new`, or before the call), and `--certificate` for such files.
+  tree in a `Scope` of the task (leave the `Scope` out, and the tree stays), and `--certificate` for such files.
 
 **Pointer programs without Goose (V68).** When Goose refuses a file, its roots are also tried with
 the proof in `topstack_proofs/proofs/Arena.v`: every pointer followed is null-tested, and what it

@@ -307,6 +307,24 @@
  "c17_jumps_or.cpp -fwrapv": {
   "result": "CERTIFIED"
  },
+ "c180_parallel_keeps_trees.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c181_parallel_keeps_list_head.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c182_parallel_keeps_small_links.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c183_update_all_builds_index.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c184_parallel_keep_then_read.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c185_parallel_keep_unrelated_links.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c18_nested_calls.cpp -fwrapv": {
   "result": "CERTIFIED"
  },
@@ -1951,9 +1969,75 @@
   "result": "NOT_CERTIFIED",
   "root": "PARALLEL"
  },
+ "n347_parallel_link_to_older.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a Ref, Ref16 or Link8 can only point to an object this task made with `make`, given by a variable: older ones ",
+  "line": 17,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
+ },
+ "n348_parallel_new_or_old.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a task only reads what it didn't make: other tasks can see this object",
+  "line": 19,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
+ },
+ "n349_parallel_child_is_old.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a task only reads what it didn't make: other tasks can see this object",
+  "line": 18,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
+ },
  "n34_method_local_shadows_field.cpp -fwrapv": {
   "result": "NOT_CERTIFIED",
   "root": "CHECK_FAIL"
+ },
+ "n350_parallel_by_reference.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a task only reads what it didn't make: other tasks can see this object",
+  "line": 19,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
+ },
+ "n351_parallel_keep_from_scope.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that `p` is not null here, or that what it points to still exists; test it first: `if (p != nullpt",
+  "line": 18,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n352_parallel_copies_link.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a task can't copy an object with a Ref, Ref16 or Link8 in it: the link may lead to another stack. Give make th",
+  "line": 17,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
+ },
+ "n353_parallel_keep_in_shared.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a task only reads what it didn't make: `all` is from outside the task",
+  "line": 18,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
+ },
+ "n354_parallel_joined_after.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "tasks keep objects of type `Near`, each on its worker's own stack, so a Ref, Ref16 or Link8 to one can't be se",
+  "line": 17,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
+ },
+ "n355_parallel_link_to_kept.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "tasks keep objects of type `Bee`, each on its worker's own stack, so a Ref, Ref16 or Link8 to one can't be set",
+  "line": 18,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
+ },
+ "n356_parallel_keep_destructor.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "a `Dt` has a destructor, so it can't stay after the task yet: open a `topstack::Scope` first in the task",
+  "line": 16,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
+ },
+ "n357_parallel_copied_after.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "tasks keep objects that a Ref, Ref16 or Link8 in this struct can lead to, each on its worker's own stack, so t",
+  "line": 17,
+  "result": "NOT_CERTIFIED",
+  "root": "PARALLEL"
  },
  "n35_glue_calls_void_helper.cpp -fwrapv": {
   "problem": "calls or references the certified helper note()",

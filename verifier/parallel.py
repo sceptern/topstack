@@ -15,13 +15,19 @@ The rules, for the body and every function of the file it can call:
 - R1  A variable from outside the body is only read, and so is the index. `out` itself can't be named in the body of parallel_for, or
       `items` in update_all's second function: other tasks are writing them.
 - R2  An object reached through a pointer is only read if anything from outside, or a slot, can lead to an object of its type: the walk
-      follows fields, links and buffers. If nothing outside leads to a Node, every Node a task sees is one it made.
+      follows fields, links and buffers. If nothing outside leads to a Node, every Node a task sees is one it made. V84: an object may
+      also be written through a variable that only ever holds what this task made (Fresh).
 - R3  Reading is recognized, everything else counts as writing: an expression for a shared object must end in a copy of its value, a
       const reference or a const method.
 - R4  Only the file's own functions, TopStack's containers and Scopes, std::abort and <cmath> can be called; no globals that can
       change, no function pointers, no fail, no Escape, no Str.
-- R5  Objects are made (make, heap_new) under a Scope opened in the body: what a task makes ends with it.
+- R5  What a task makes with `make` outside a Scope of its own is the caller's Scope's, as in the loop (V84). heap_new's objects end with
+      the task, so they need a Scope opened first in the body.
 - R6  `out` is not also reachable under another name: see `aliases`.
+- R7  A Ref, Ref16 or Link8 is only pointed at an object this task made (V84): a worker makes things on another stack than the caller, and
+      such a link can't leave its stack. In the loop of step 1 both would be on one stack, so step 1 can't see it. For the same reason,
+      ordinary code can't point such a link of a type whose objects tasks keep: see `keeps`.
+- R8  An object that stays has no destructor: in the loop they would run in another order.
 """
 from __future__ import annotations
 import bisect
@@ -117,6 +123,152 @@ class Reach:
         for f in t.get_fields(): self.add(f.type, node)
 
 
+class Fresh:
+    """The pointer variables, and the functions, of a task that only ever give objects the task made itself (or null). Everything starts
+    as fresh and is taken away until nothing changes: a value is fresh if it is make's or heap_new's, null, a fresh variable's, or what a
+    fresh function returns. A field's never is: a new node can point to an old one."""
+    def __init__(self, body):
+        self.regions, self.vars, self.fns, self.values, self.returns = [(None, body.block)], {}, {}, {}, {}
+        i = 0
+        while i < len(self.regions):
+            for x, _ in walk(self.regions[i][1]):
+                f = x.referenced if x.kind == K.CALL_EXPR else None
+                d = f.get_definition() if f is not None and not in_topstack(f) and body.mine(f) else None
+                if d is not None and d.hash not in self.fns: self.fns[d.hash] = d; self.regions.append((d, d))
+            i += 1
+        def pointer(t): t = canon(t); return t.kind == TK.POINTER and canon(t.get_pointee()).kind == TK.RECORD
+        for fn, c in self.regions:
+            for x, ps in walk(c):
+                if x.kind in (K.VAR_DECL, K.PARM_DECL) and pointer(x.type): self.vars[x.hash] = x; self.values.setdefault(x.hash, [])
+        lost = set()
+        for fn, c in self.regions:
+            for x, ps in walk(c):
+                up = ps[-1] if ps else None
+                if x.kind == K.VAR_DECL and x.hash in self.vars:
+                    init = [k for k in kids(x) if k.kind.is_expression()]
+                    if init: self.values[x.hash].append(init[-1])
+                if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.hash in self.vars:
+                    if up is None: lost.add(x.referenced.hash)
+                    elif up.kind == K.BINARY_OPERATOR and kids(up)[0] == x and binary(up) == "=": self.values[x.referenced.hash].append(kids(up)[1])
+                    elif up.kind == K.CALL_EXPR and up.referenced is not None and in_topstack(up.referenced) and up.referenced.spelling in ("make", "heap_new", "push"): pass     # they copy it
+                    elif not (up.kind == K.UNEXPOSED_EXPR and not is_lvalue_cast(up)): lost.add(x.referenced.hash)      # its address, or a reference to it
+                if x.kind == K.CALL_EXPR and x.referenced is not None:
+                    d = x.referenced.get_definition() or x.referenced
+                    if d.hash in self.fns:
+                        ps_, args = [q for q in kids(d) if q.kind == K.PARM_DECL], list(x.get_arguments())
+                        for n, q in enumerate(ps_):
+                            if q.hash not in self.vars: continue
+                            if n < len(args): self.values[q.hash].append(args[n])
+                            else: lost.add(q.hash)
+                if x.kind == K.RETURN_STMT and fn is not None and kids(x): self.returns.setdefault(fn.hash, []).append(kids(x)[0])
+        self.lost = lost
+        self.stale = set()                       # functions
+        while True:
+            a = {v for v in self.vars if v not in self.lost and not all(self.value(e) for e in self.values[v])}
+            b = {f for f, d in self.fns.items() if f not in self.stale and not (pointer(d.result_type) and all(self.value(e) for e in self.returns.get(f, [])))}
+            if not a and not b: break
+            self.lost |= a; self.stale |= b
+
+    def variable(self, d): return d is not None and d.hash in self.vars and d.hash not in self.lost
+
+    def value(self, e):
+        while e.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR) and len(kids(e)) == 1: e = kids(e)[0]
+        if e.kind == K.CXX_NULL_PTR_LITERAL_EXPR: return True
+        if e.kind == K.DECL_REF_EXPR: return self.variable(e.referenced)
+        if e.kind == K.CONDITIONAL_OPERATOR: return all(self.value(k) for k in kids(e)[1:])
+        if e.kind == K.CALL_EXPR and e.referenced is not None:
+            f = e.referenced
+            if in_topstack(f): return f.spelling in ("make", "heap_new")
+            d = f.get_definition()
+            return d is not None and d.hash in self.fns and d.hash not in self.stale
+        return False
+
+
+def binary(x):
+    """The operator of a binary expression: the first token after its left side."""
+    a = kids(x)
+    if len(a) != 2: return ""
+    end = a[0].extent.end.offset
+    return next((t.spelling for t in x.get_tokens() if t.extent.start.offset >= end), "")
+
+
+def is_lvalue_cast(x):
+    """An UNEXPOSED_EXPR that still names the variable itself (it doesn't read its value): its type is a reference, or const was added."""
+    a = kids(x)
+    return is_ref(x.type) or len(a) == 1 and canon(a[0].type).spelling != canon(x.type).spelling and canon(x.type).is_const_qualified()
+
+
+def has_link(t, seen=None):
+    seen = seen if seen is not None else set(); t = noref(t)
+    if t.kind == TK.CONSTANTARRAY: return has_link(t.element_type, seen)
+    if t.kind != TK.RECORD or t.spelling in seen: return False
+    seen.add(t.spelling)
+    return topstack_name(t) in LINKS or topstack_name(t) is None and any(has_link(f.type, seen) for f in t.get_fields())
+
+
+def has_destructor(t, seen=None):
+    seen = seen if seen is not None else set(); t = noref(t)
+    if t.kind == TK.CONSTANTARRAY: return has_destructor(t.element_type, seen)
+    if t.kind != TK.RECORD or t.spelling in seen: return False
+    seen.add(t.spelling)
+    if topstack_name(t) in LINKS: return False
+    d = t.get_declaration()
+    return topstack_name(t) is not None or any(k.kind == K.DESTRUCTOR for k in kids(d)) or any(k.kind == K.CXX_BASE_SPECIFIER and has_destructor(k.type, seen) for k in kids(d)) or any(has_destructor(f.type, seen) for f in t.get_fields())
+
+
+def link_targets(t, seen=None):
+    """The types that small links inside a t lead to."""
+    seen = seen if seen is not None else set(); t = noref(t)
+    if t.kind == TK.CONSTANTARRAY: return link_targets(t.element_type, seen)
+    if t.kind != TK.RECORD or t.spelling in seen: return set()
+    seen.add(t.spelling)
+    if topstack_name(t) in LINKS: return {canon(t.get_template_argument_type(0)).spelling}
+    return set().union(*(link_targets(f.type, seen) for f in t.get_fields())) if topstack_name(t) is None else set()
+
+
+def null(e):
+    while e.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR) and len(kids(e)) == 1: e = kids(e)[0]
+    return e.kind == K.CXX_NULL_PTR_LITERAL_EXPR
+
+
+def keeps(tu, path, bodies):
+    """R7 for ordinary code: two objects that tasks kept may be on different stacks, and on another than the caller's, so no small link of
+    their type may be pointed at anything outside the tasks."""
+    linked = {t for b in bodies for t in b.kept} | {t for b in bodies for x in b.kept.values() for t in link_targets(canon(canon(x.type).get_pointee()))}
+    if not linked: return
+    inside = [(b.a, b.b) for b in bodies]
+    mine = lambda c: c.location.file is not None and c.location.file.name == str(path)
+    fns = {d.hash: d for d, _ in walk(tu.cursor) if d.kind in (K.FUNCTION_DECL, K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR, K.FUNCTION_TEMPLATE, K.CONVERSION_FUNCTION) and d.is_definition() and mine(d)}
+    def outside(d): return [(x, ps) for x, ps in walk(d) if not any(a <= x.extent.start.offset < b for a, b in inside)]
+    used = {}                                    # by code outside tasks: function -> functions it names
+    for h, d in fns.items(): used[h] = {(x.referenced.get_definition() or x.referenced).hash for x, _ in outside(d) if x.kind in (K.DECL_REF_EXPR, K.MEMBER_REF_EXPR, K.CALL_EXPR) and x.referenced is not None} & fns.keys()
+    in_tasks = {h for b in bodies for h in b.fresh.fns}
+    go = [h for h in fns if h not in in_tasks or fns[h].spelling in ("main", "topstack_main")]
+    seen = set(go)
+    while go:
+        for f in used[go.pop()] - seen: seen.add(f); go.append(f)
+    for h in seen:
+        for x, _ in outside(fns[h]):
+            if x.kind != K.CALL_EXPR or x.referenced is None: continue
+            f, args = x.referenced, list(x.get_arguments())
+            copied = [a for a in args if link_targets(a.type) & linked] if f.kind == K.CONSTRUCTOR or f.spelling in ("operator=", "make", "heap_new", "push") else []
+            if any(noref(a.type).kind == TK.RECORD and topstack_name(a.type) is None for a in copied):
+                raise Refused(x, "tasks keep objects that a Ref, Ref16 or Link8 in this struct can lead to, each on its worker's own stack, so the struct can't be copied")
+            if not in_topstack(f): continue
+            owner = f.semantic_parent.spelling if f.semantic_parent is not None else ""
+            if owner in LINKS and (f.kind == K.CONSTRUCTOR or f.spelling == "operator="): to = args[0 if f.kind == K.CONSTRUCTOR else 1:]
+            elif f.spelling in ("make", "heap_new") and canon(x.type).kind == TK.POINTER and canon(canon(x.type).get_pointee()).kind == TK.RECORD:
+                to, ts = [], set()
+                for q, a in zip(canon(canon(x.type).get_pointee()).get_fields(), args):
+                    if topstack_name(q.type) in LINKS: to.append(a); ts.add(canon(noref(q.type).get_template_argument_type(0)).spelling)
+                if ts & linked and not all(null(a) for a in to): target = min(ts & linked)
+                else: continue
+            else: continue
+            if owner in LINKS: target = canon(noref(args[0].type if f.spelling == "operator=" else x.type).get_template_argument_type(0)).spelling
+            if target in linked and not all(null(a) for a in to):
+                raise Refused(x, f"tasks keep objects of type `{target}`, each on its worker's own stack, so a Ref, Ref16 or Link8 to one can't be set here: use a plain pointer for this link, or build the whole structure in one place")
+
+
 class Body:
     """One lambda of a parallel call, checked against R1 to R5."""
     def __init__(self, tu, path, lam, own, banned, changes=None):
@@ -156,13 +308,15 @@ class Body:
     def mine(self, c): return c.location.file is not None and c.location.file.name == str(self.path)
 
     def check(self):
-        self.seen = set()
+        self.seen, self.fresh = set(), Fresh(self)
+        self.kept = {}                                               # types made that may stay, and where
+        self.scoped = bool(kids(self.block)) and kids(self.block)[0].kind == K.DECL_STMT and topstack_name(kids(kids(self.block)[0])[0].type) == "Scope"
         self.region(self.block, True)
         if self.makes:
             top = kids(self.block)
             scope = next((s for s in top if s.kind == K.DECL_STMT and kids(s) and topstack_name(kids(s)[0].type) == "Scope"), None)
             if scope is None or scope.extent.start.offset > self.makes_at:
-                raise Refused(self.block, "this task makes objects: open a `topstack::Scope` first in it, so that they end with the task")
+                raise Refused(self.block, "this task calls heap_new: open a `topstack::Scope` first in it, because its objects end with the task (what `make` makes can stay)")
 
     def region(self, block, top):
         for x, ps in walk(block):
@@ -190,13 +344,18 @@ class Body:
     def through_pointer(self, x):
         if x.kind == K.MEMBER_REF_EXPR and x.referenced is not None and x.referenced.kind in (K.FIELD_DECL, K.CXX_METHOD, K.CONVERSION_FUNCTION):
             base = kids(x)
-            if not base: return False
+            if not base or self.made_here(base[0]): return False
             t = noref(base[0].type)
             if t.kind == TK.POINTER: t = canon(t.get_pointee())
             elif not self.by_reference(base[0]): return False
             return t.spelling.replace("const ", "") in self.reach.types
-        if x.kind == K.UNARY_OPERATOR and self.op(x) == "*" and canon(x.type).kind == TK.RECORD: return canon(x.type).spelling.replace("const ", "") in self.reach.types
+        if x.kind == K.UNARY_OPERATOR and self.op(x) == "*" and canon(x.type).kind == TK.RECORD: return not self.made_here(kids(x)[0]) and canon(x.type).spelling.replace("const ", "") in self.reach.types
         return False
+
+    def made_here(self, b):
+        """b is a pointer variable that only holds objects this task made."""
+        while b.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR) and len(kids(b)) == 1: b = kids(b)[0]
+        return b.kind == K.DECL_REF_EXPR and self.fresh.variable(b.referenced)
 
     def by_reference(self, b):
         """b isn't plainly a local object of the task: a reference, an element, or what a link gives."""
@@ -249,6 +408,10 @@ class Body:
                     for a, q in zip(args, f.get_arguments()):
                         if a.hash == cur.hash and is_ref(q.type) and noref(q.type).is_const_qualified(): return
                 raise Refused(x, what)
+            if p.kind == K.INIT_LIST_EXPR and canon(cur.type).kind in SCALARS | {TK.POINTER}:
+                t = canon(p.type)                # a value goes into a field, unless a field is a reference
+                if t.kind == TK.CONSTANTARRAY or t.kind == TK.RECORD and not any(is_ref(q.type) for q in t.get_fields()): return
+                raise Refused(x, what)
             if p.kind == K.ARRAY_SUBSCRIPT_EXPR and kids(p) and kids(p)[0].extent == cur.extent: cur = p; continue
             if p.kind == K.CXX_FOR_RANGE_STMT:
                 v = next((k for k in kids(p) if k.kind == K.VAR_DECL), None)
@@ -257,6 +420,10 @@ class Body:
             if p.kind == K.VAR_DECL and is_ref(p.type) and noref(p.type).is_const_qualified(): return
             raise Refused(x, what)
         raise Refused(x, what)
+
+    # R7
+    def link_to(self, x, a):
+        if not self.fresh.value(a): raise Refused(x, "a Ref, Ref16 or Link8 can only point to an object this task made with `make`, given by a variable: older ones are on another stack. Use a plain pointer for this link")
 
     # R4 and R5: calls
     def call(self, x, top):
@@ -267,13 +434,27 @@ class Body:
         if self.is_changes(f) or f.semantic_parent is not None and f.semantic_parent.spelling == "Changes" and in_topstack(f): return
         if in_topstack(f):
             owner = f.semantic_parent.spelling if f.semantic_parent is not None else ""
-            if f.spelling in ("make", "heap_new"):
+            if f.spelling == "make":
+                if any(has_link(a.type) for a in x.get_arguments()): raise Refused(x, "a task can't copy an object with a Ref, Ref16 or Link8 in it: the link may lead to another stack. Give make the fields: `make<T>(a, b)`")
+                made = canon(canon(x.type).get_pointee())
+                if not self.scoped:
+                    self.kept.setdefault(made.spelling, x)
+                    if made.kind == TK.RECORD and not made.is_pod() and has_destructor(made): raise Refused(x, f"a `{bare(made)}` has a destructor, so it can't stay after the task yet: open a `topstack::Scope` first in the task")
+                for q, a in zip(made.get_fields(), x.get_arguments()):
+                    if topstack_name(q.type) in LINKS: self.link_to(x, a)
+                return
+            if f.spelling == "heap_new":
                 if not self.makes: self.makes_at = x.extent.start.offset if top else self.calling       # the walk goes in the order of the text
                 self.makes = True; return
-            if f.kind in (K.CONSTRUCTOR, K.DESTRUCTOR) and owner in ("Scope", "GrowBuf", *LINKS): return
+            if owner in LINKS and (f.kind == K.CONSTRUCTOR or f.spelling == "operator="):
+                for a in list(x.get_arguments())[0 if f.kind == K.CONSTRUCTOR else 1:]: self.link_to(x, a)
+                return
+            if f.kind in (K.CONSTRUCTOR, K.DESTRUCTOR) and owner in ("Scope", "GrowBuf"): return
             if owner == "GrowBuf" and f.spelling in BUFFER_READ | BUFFER_WRITE: return
             if owner in LINKS or f.spelling == "operator==": return
             raise Refused(x, f"`{f.spelling}` isn't supported inside a task")
+        if (f.kind == K.CONSTRUCTOR or f.spelling == "operator=") and f.semantic_parent is not None and has_link(f.semantic_parent.type) and any(noref(a.type).kind == TK.RECORD for a in x.get_arguments()):
+            raise Refused(x, f"a task can't copy a `{f.semantic_parent.spelling}`: its links may lead to another stack")
         if f.kind not in (K.FUNCTION_DECL, K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR, K.CONVERSION_FUNCTION): raise Refused(x, "a task can only call a function by its name")
         if self.mine(f):
             d = f.get_definition()
@@ -321,8 +502,10 @@ class Rewrite:
         self.tu, self.path, self.src = tu, path, path.read_bytes()
         self.starts = [0] + [m.end() for m in re.finditer(rb"\n", self.src)]
         self.edits, self.found = [], []                              # (from, to, [text or (from, to) of the original])
+        self.bodies = []
+        self.marks = []                                              # (from, to, text): small changes inside what is copied
 
-    def text(self, c): return self.src[c.extent.start.offset:c.extent.end.offset].decode(errors="replace")
+    def text(self, c): return "".join(p if isinstance(p, str) else self.src[p[0]:p[1]].decode(errors="replace") for p in self.piece(c.extent.start.offset, c.extent.end.offset))
 
     def as_type(self, c, t):
         """c's text, converted by name if its type isn't t's (the subset has no hidden conversions that can change a value)."""
@@ -333,25 +516,67 @@ class Rewrite:
     def body(self, b, k, slot, index, extra=()):
         """The lambda's block as pieces, with the slot's name replaced by its element."""
         refs = sorted({(x.extent.start.offset, x.extent.end.offset) for x, _ in walk(b.block) if slot is not None and x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.hash == slot.hash})
-        refs = [(a, e, f"{index[0]}[{index[1]}]") for a, e in refs] + list(extra)
+        box = ".p" if slot is not None and canon(noref(slot.type)).kind == TK.POINTER else ""
+        refs = [(a, e, f"{index[0]}[{index[1]}]{box}") for a, e in refs] + list(extra)
         for x, _ in walk(b.block):
             if x.kind == K.VAR_DECL and canon(x.type).kind == TK.POINTER and canon(canon(x.type).get_pointee()).kind == TK.RECORD and canon(x.type).get_pointee().is_const_qualified():
                 m = re.compile(rb"const\s+").match(self.src, x.extent.start.offset)
                 if m: refs.append((m.start(), m.end(), ""))
         out, at = [], b.block.extent.start.offset
-        for a, e, t in sorted(refs): out += [(at, a), t]; at = e
-        return out + [(at, b.block.extent.end.offset)]
+        for a, e, t in sorted(refs): out += [*self.piece(at, a), t]; at = e
+        return out + self.piece(at, b.block.extent.end.offset)
+
+    def named(self, t):
+        """bare(t), with a buffer of pointers by its new name."""
+        return re.sub(r"GrowBuf<(?:struct )?(\w+) \*>", r"GrowBuf<topstack_box_\1>", bare(t))
 
     def parameters(self, b):
         ps, args = [], []
         for d in b.captured.values():
             t, n = noref(d.type), d.spelling
             ref = "&" if t.kind == TK.RECORD else ""
-            ps.append(f"{bare(d.type)}{ref} {n}"); args.append(n)
+            ps.append(f"{self.named(d.type)}{ref} {n}"); args.append(n)
         return ps, args
 
+    def boxes(self):
+        """`GrowBuf<Node*>` as a buffer of structs with one pointer, which is what the subset has. The same memory, by another name."""
+        types = {}
+        def boxed(t):
+            t = noref(t)
+            if topstack_name(t) != "GrowBuf": return None
+            e = canon(t.get_template_argument_type(0))
+            return canon(e.get_pointee()) if e.kind == TK.POINTER and canon(e.get_pointee()).kind == TK.RECORD and not e.get_pointee().is_const_qualified() else None
+        for c, ps in walk(self.tu.cursor):
+            if c.location.file is None or c.location.file.name != str(self.path): continue
+            if c.kind in (K.VAR_DECL, K.PARM_DECL, K.FIELD_DECL) and boxed(c.type) is not None:
+                d = boxed(c.type).get_declaration().get_definition()
+                if d is None or d.location.file is None or d.location.file.name != str(self.path) or d.semantic_parent.kind != K.TRANSLATION_UNIT: raise Refused(c, "a buffer of pointers is supported for structs of this file, outside namespaces")
+                types[d.spelling] = d
+                m = re.compile(rb"GrowBuf\s*<\s*(?:struct\s+)?" + d.spelling.encode() + rb"\s*\*\s*>").search(self.src, c.extent.start.offset, c.extent.end.offset)
+                if m is None: raise Refused(c, f"write the type out: `topstack::GrowBuf<{d.spelling}*>`")
+                self.marks.append((m.start(), m.end(), f"GrowBuf<topstack_box_{d.spelling}>"))
+            if c.kind == K.CALL_EXPR and c.referenced is not None and in_topstack(c.referenced):
+                a = list(c.get_arguments())
+                if c.referenced.spelling == "operator[]" and a and boxed(a[0].type) is not None: self.marks.append((c.extent.end.offset, c.extent.end.offset, ".p"))
+                if c.referenced.spelling == "push" and kids(c) and kids(kids(c)[0]) and boxed(kids(kids(c)[0])[0].type) is not None:
+                    if len(a) != 1: raise Refused(c, "push one pointer")
+                    n = boxed(kids(kids(c)[0])[0].type).get_declaration().spelling
+                    self.marks += [(a[0].extent.start.offset, a[0].extent.start.offset, f"topstack_box_{n}{{"), (a[0].extent.end.offset, a[0].extent.end.offset, "}")]
+        for n, d in types.items():
+            m = re.compile(rb"[^;]*;").match(self.src, d.extent.end.offset)
+            self.marks.append((m.end(), m.end(), f" struct topstack_box_{n} {{ {n}* p = nullptr; }};"))
+
+    def piece(self, a, b):
+        """The original's text from a to b as pieces, with the marks in it."""
+        out, at = [], a
+        for x, y, t in sorted(self.marks):
+            if a <= x and y <= b and x >= at: out += [(at, x), t]; at = y
+        return out + [(at, b)]
+
     def run(self, uses_of):
+        self.boxes()
         for k, (call, ps) in enumerate(uses_of, 1): self.one(call, ps, k)
+        keeps(self.tu, self.path, self.bodies)
         # The subset has no `const GrowBuf<T>&` and no `const Node*`. Without the const the copy does the same; that nobody writes
         # through it is checked by the compiler, in the original.
         for c, _ in walk(self.tu.cursor):
@@ -362,6 +587,9 @@ class Rewrite:
                 if m and not any(a <= m.start() < b for a, b, _ in self.edits): self.edits.append((m.start(), m.end(), [""]))
         self.edits += [(m.start(), m.end(), ["#include <topstack/grow_buf.hpp>"])
                        for m in re.finditer(rb"#[ \t]*include[ \t]*<topstack/parallel\.hpp>", self.src)]
+        inside = [(a, b) for a, b, _ in self.edits if a < b]
+        for a, b, t in self.marks:
+            if not any(x <= a and b <= y for x, y in inside): self.edits.append((a, b, [t]))
         out, lines, at = [], [], 0
         def put(t, line, original):
             for part in t.splitlines(keepends=True):
@@ -409,15 +637,15 @@ class Rewrite:
             out, l = buffer(args[0]), lam(args[1])
             p = [c for c in kids(l) if c.kind == K.PARM_DECL]
             if len(p) != 2 or canon(p[0].type).kind != TK.ULONG or not is_ref(p[1].type) or noref(p[1].type).is_const_qualified(): raise Refused(l, "parallel_for's function takes `(std::size_t i, T& slot)`")
-            b = Body(self.tu, self.path, l, [p[1]], out); b.check(); aliases(out, b, call)
+            b = Body(self.tu, self.path, l, [p[1]], out); b.check(); self.bodies.append(b); aliases(out, b, call)
             qs, xs = self.parameters(b); o = f"topstack_out{k}"
-            head = f"static void {w}(std::size_t {p[0].spelling or i}, {bare(out.type)}& {o}{''.join(', ' + q for q in qs)}) "
+            head = f"static void {w}(std::size_t {p[0].spelling or i}, {self.named(out.type)}& {o}{''.join(', ' + q for q in qs)}) "
             self.helper(fn, head, self.body(b, k, p[1], (o, p[0].spelling or i)))
             loop = f"std::size_t {i} = 0; while ({i} < {out.spelling}.size()) {{ {w}({', '.join([i, out.spelling, *xs])}); {i} = {i} + 1; }}"
         elif name == "parallel_sum":
             l = lam(args[1]); p = [c for c in kids(l) if c.kind == K.PARM_DECL]
             if len(p) != 1 or canon(p[0].type).kind != TK.ULONG: raise Refused(l, "parallel_sum's function takes `(std::size_t i)`")
-            b = Body(self.tu, self.path, l, [], None); b.check()
+            b = Body(self.tu, self.path, l, [], None); b.check(); self.bodies.append(b)
             qs, xs = self.parameters(b); R = bare(call.type)
             self.helper(fn, f"static {R} {w}({', '.join([f'std::size_t {p[0].spelling or i}', *qs])}) ", self.body(b, k, None, None))
             t = bare(var.type); t = R if t == R else t
@@ -432,8 +660,8 @@ class Rewrite:
         p = [c for c in kids(ask) if c.kind == K.PARM_DECL]; q = [c for c in kids(app) if c.kind == K.PARM_DECL]
         if len(p) != 2 or canon(p[0].type).kind != TK.ULONG or topstack_name(p[1].type) != "Changes": raise Refused(ask, "update_all's first function takes `(std::size_t i, topstack::Changes<C>& change)`")
         if len(q) != 2 or not is_ref(q[0].type) or noref(q[0].type).is_const_qualified() or is_ref(q[1].type): raise Refused(app, "update_all's second function takes `(T& item, C value)`")
-        a = Body(self.tu, self.path, ask, [], None, changes=p[1]); a.check()
-        b = Body(self.tu, self.path, app, [q[0]], items); b.check(); aliases(items, b, call)
+        a = Body(self.tu, self.path, ask, [], None, changes=p[1]); a.check(); self.bodies.append(a)
+        b = Body(self.tu, self.path, app, [q[0]], items); b.check(); self.bodies.append(b); aliases(items, b, call)
         C = bare(q[1].type)
         for t in (q[1].type,):
             r = Reach(); r.add(t, q[1])
@@ -454,7 +682,7 @@ class Rewrite:
         qa, xa = self.parameters(a); qb, xb = self.parameters(b)
         i, j = p[0].spelling or f"topstack_i{k}", f"topstack_j{k}"
         self.helper(fn, f"static void topstack_ask{k}({', '.join([f'std::size_t {i}', f'topstack::GrowBuf<std::size_t>& {at}', f'topstack::GrowBuf<{C}>& {val}', *qa])}) ", self.body(a, k, None, None, extra))
-        self.helper(fn, f"static void topstack_apply{k}({', '.join([f'std::size_t {j}', f'{bare(items.type)}& {it}', f'{C} {q[1].spelling}', *qb])}) ", self.body(b, k, q[0], (it, j)))
+        self.helper(fn, f"static void topstack_apply{k}({', '.join([f'std::size_t {j}', f'{self.named(items.type)}& {it}', f'{C} {q[1].spelling}', *qb])}) ", self.body(b, k, q[0], (it, j)))
         batch = self.text(args[4]) if len(args) > 4 and args[4].kind != K.UNEXPOSED_EXPR and self.text(args[4]) else "65536"
         n, f, i = f"topstack_n{k}", f"topstack_from{k}", f"topstack_i{k}"
         return (f"std::size_t {n} = {self.as_type(args[1], p[0].type)}; std::size_t topstack_b{k} = {batch}; if (topstack_b{k} == 0) {{ topstack_b{k} = 1; }} std::size_t {f} = 0; "
@@ -497,6 +725,7 @@ def certify_parallel(certify, path: Path, include: Path, goose, cxx, flags, keep
     names = {f"topstack_{p}{k}": f"{n} at line {l}" for k, (l, n) in enumerate(w.found, 1) for p in ("task", "ask", "apply")}
     def say(s):
         s = re.sub(r"\bline (\d+)", lambda m: f"line {line(int(m[1]))}", s)
+        s = re.sub(r"outside the certified subset: name \w+ \[ .+? \] \. p\b", "a pointer read from a buffer can't be used inside a larger expression: put it in a variable of its own first", s)
         s = re.sub(r"\btopstack_(?:out|items)(\d+)\[(\w+)\]", lambda m: "the slot", s)
         return re.sub(r"\btopstack_(?:task|ask|apply)\d+\b", lambda m: names.get(m[0], m[0]), s)
     r["file"] = str(path)

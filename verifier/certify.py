@@ -1451,6 +1451,9 @@ class Parser:
             # V77: in a function or method that opens no Scope the object is on the stack of the caller's innermost Scope
             # ($up, as for heap_new; Coq's mu_file). A root, constructor or destructor has no caller in the certified code.
             if not self.scopes and self.kind in ("root", "ctor", "dtor"): raise NotCertifiable("topstack::make without an open Scope")
+            made = plain_ty(ctype(init.type)).rstrip(" *")
+            if not list(init.get_arguments()) and FIELDDFLT.get(made):                 # V84: a refusal that says what to write
+                raise NotCertifiable(f"make<{made}>() with no values: give every field one, `topstack::make<{made}>(a, b)`")
             return (self.scopes[-1] if self.scopes else "$up"), self.arg_values(init.get_arguments())
         if init.kind == K.CALL_EXPR and init.spelling in ("make", "push") and not own_method(init):
             mref = strip(kids(init)[0])
