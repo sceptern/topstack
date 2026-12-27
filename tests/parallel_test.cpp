@@ -24,7 +24,11 @@ template <class T> static void loop(std::size_t n, int cost) {
         CHECK(runs == n);
     }
     bool ok = true;
-    for (std::size_t i = 0; i < n; ++i) ok &= out[i] == T(3 * T(work(i, cost + int(i % 7) * cost)) + 3);
+    for (std::size_t i = 0; i < n; ++i) {
+        T want{};                                // the same additions: `3 * w + 3` is rounded once on ARM, where Clang makes it one instruction
+        for (int round = 0; round < 3; ++round) want = T(want + T(work(i, cost + int(i % 7) * cost)) + 1);
+        ok &= out[i] == want;
+    }
     CHECK(ok);
 }
 
