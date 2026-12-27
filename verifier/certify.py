@@ -70,6 +70,7 @@ def kids(c):
     return res
 import astcmp
 import parallel
+import virtual_calls
 import translation_evidence as evidence
 
 HERE = Path(__file__).resolve().parent
@@ -2347,8 +2348,8 @@ class Parser:
         hd = re.fullmatch(r"topstack::heap_delete\((\w+)\);?", t)               # V30
         if hd:
             ref = [x for x in cc.walk_preorder() if x.kind == K.DECL_REF_EXPR and x.spelling == hd[1]]
-            if not ref or ref[0].referenced is None or ref[0].referenced.kind != K.VAR_DECL:
-                raise NotCertifiable("topstack::heap_delete takes a local pointer variable made by topstack::heap_new")
+            if not ref or ref[0].referenced is None or ref[0].referenced.kind not in (K.VAR_DECL, K.PARM_DECL):
+                raise NotCertifiable("topstack::heap_delete takes a pointer variable or parameter")
             return [f"(heapdel {self.name(ref[0])})"], 0
         if self.is_call(cc):
             return [self.call(cc, "none")], 0
@@ -2632,7 +2633,7 @@ def bool_predicates(cert, cert_structs) -> set:
         preds |= more
 
 def ret_kind(rt: str, called_void: bool, pred: bool = False) -> str:
-    rt = re.sub(r"\bstruct ", "", rt).replace(" ", "")
+    rt = re.sub(r"\bstruct ", "", rt).replace("(anonymous namespace)::", "").replace(" ", "")      # V91: as ctype does
     if rt == "void": return "void" if called_void else "root"
     if rt == "bool": return "(val bool)" if pred else "helper"
     if rt in ("int", "char"): return rt
@@ -3283,6 +3284,10 @@ def goose_name(x: str) -> str:
 BOUNDS_TIMEOUT = float(os.environ.get("TOPSTACK_PROOF_SECONDS") or 300)
 BOUNDS_MEMORY = 1536 << 20           # bytes
 
+def _emit_limits():
+    import resource
+    resource.setrlimit(resource.RLIMIT_AS, (4 << 30, 4 << 30))
+
 def _bounds_limits():
     import resource
     resource.setrlimit(resource.RLIMIT_AS, (BOUNDS_MEMORY, BOUNDS_MEMORY))
@@ -3523,6 +3528,15 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
         rep.update(result="NOT_CERTIFIED", problems=["C++ parse failure: " + "; ".join(errors[:3])]); return rep
     headers, header_problems = check_headers(tu, include)
     rep["problems"] += header_problems + file_level_ok(path, tu, flags)
+    def certified_code():
+        ds = list(source_declarations(path, tu))
+        fs, ss = certified_sets([c for c in ds if c.kind == K.FUNCTION_DECL and c.is_definition()], [c for c in ds if c.kind in (K.STRUCT_DECL, K.CLASS_DECL) and c.is_definition()], include)
+        return [*fs, *ss]
+    if (virt := virtual_calls.calls(tu, path, include, certified_code)):      # V91, TRUSTED: virtual_calls.py. Before the parallel calls: a task's rules don't know them
+        if emit_certificate is not None or replay is not None: rep["problems"].append("translation certificates don't cover virtual functions")
+        if parallel.calls(tu, path): rep["problems"].append("virtual functions and parallel calls in one file aren't supported yet")
+        return virtual_calls.certify_virtual(certify, path, include, goose, cxx, flags, keep, tu, virt, rep["problems"], native=native,
+                                             summaries=summaries, summary_out=summary_out)
     if (par := parallel.calls(tu, path)):                                      # V80, TRUSTED: parallel.py
         if emit_certificate is not None or replay is not None: rep["problems"].append("translation certificates don't cover parallel calls")
         return parallel.certify_parallel(certify, path, include, goose, cxx, flags, keep, tu, par, rep["problems"], native=native,
@@ -3925,11 +3939,13 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
                           for sec, k in (("tmpls", "tmpl"), ("globals", "global"), ("stmpls", "stmpl")) if items(k))
                 + ")\n")
             src.write_text(program)
-            p = subprocess.run([str(TSCERT), "emit", str(src), str(wd)], capture_output=True, text=True)
+            p = subprocess.run([str(TSCERT), "emit", str(src), str(wd)], capture_output=True, text=True, preexec_fn=_emit_limits)
             lines = p.stdout.splitlines()
             decision = lines[0] if lines else None
             if p.returncode != 0 or decision not in ("CHECK_OK", "CHECK_DIRECT", "CHECK_FAIL"):
                 detail = p.stderr[-500:] if p.returncode else "native checker did not return a decision"
+                if "out of memory" in detail or p.returncode < 0:      # V93
+                    detail = "the checker needs more than 4 GB for this file. It goes through a function again at each call of it, so functions that call each other in many ways (such as several virtual functions that recurse through each other) take too much: split the file, or call fewer of them from each other"
                 rep["roots"].append({"function": path.name, "line": 0, "status": "TOOL_ERROR", "detail": detail})
             elif decision == "CHECK_FAIL":
                 # The Coq checker said no. tscert then explains (untrusted, advisory): the first
@@ -4055,6 +4071,9 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
                             rep["problems"].append(f"line {c.location.line}: {c.spelling}: a call of a template inside it "
                                                    f"names another instance than the canonical text")
                 # TRUSTED: plain arithmetic means wrapping arithmetic, so the build must say so.
+                # V94: a pointer used after its heap_delete: safe, but it may lead to a newer object
+                rep["stale"] = [dict(zip(("function", "line", "pointer", "deleted"), (x[1], int(x[2]), x[3], int(x[4]))))
+                                   for x in (y.split("\t") for y in lines if y.startswith("STALE\t"))]
                 if "USES_WRAP" in lines and not wrapv_effective(flags):
                     rep["problems"].append("the file uses + - * on int: compile it with -fwrapv")
                 # TRUSTED: each float operation rounds on its own (the model gives every operation
@@ -4285,6 +4304,10 @@ def main():
             if (oc := r.get("ordinary")) and oc["lines"]:
                 n = len(oc["lines"]); print(f"  NOT PROVED: {n} statement{'s' if n > 1 else ''} of ordinary C++, which can still go wrong, at line{'s' if n > 1 else ''} "
                       + ", ".join(map(str, oc["lines"][:20])) + (", ..." if n > 20 else "") + (f" (and {oc['io']} that read or print)" if oc["io"] else ""))
+            for u in r.get("stale", ()):                                                      # V94
+                print(f"  WARNING: line {u['line']}: `{u['pointer']}` is used after it was deleted at line {u['deleted']}: safe, but it may be a newer object by then")
+            if (un := r.get("virtual", {}).get("uncalled")):                                 # V91
+                print("  NOT CHECKED, because nothing calls it: " + ", ".join(f"{u['method']} (line {u['line']})" for u in un))
             if (sl := r.get("slot_checks")):
                 print(f"  SlotArray: a slot that is empty, full or out of range ends the program at line{'s' if len(sl) > 1 else ''} "
                       + ", ".join(map(str, sl)) + " (get, emplace, erase, mark, set_mark)")

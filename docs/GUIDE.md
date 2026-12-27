@@ -463,8 +463,9 @@ pointer that does.
   writable. `topstack::heap_trim()` gives this thread's empty memory back now, and
   `heap_resident_bytes()` says how much is in use.
 - **Certified code** can use `heap_new`, `heap_delete` and `Escape`: the verifier checks
-  that no `heap_new` pointer outlives its Scope and that nothing is used after it is
-  deleted. A function or method that opens no Scope may make objects for its caller, such
+  that no `heap_new` pointer outlives its Scope. It also lets you delete a node you found, in a
+  table or a tree: a leftover pointer can't corrupt memory, but it may lead to a newer node, and
+  the report warns only about the plain cases (`verifier/README.md`, "Deleting a node you found"). A function or method that opens no Scope may make objects for its caller, such
   as a list's `push_back` that links a new node into the object; the caller's Scope owns
   them. Pointers can be compared (`p == q`), and a queue or stack of node pointers is a
   `GrowBuf` of a one-field struct (`struct NodeRef { Node* p = nullptr; };`).

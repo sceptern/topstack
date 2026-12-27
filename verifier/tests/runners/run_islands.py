@@ -37,10 +37,10 @@ def run(work, include, goose, cxx):
     # V89: ordinary statements are not proved, and the report must say which, unless they only read or print plain values
     head = "#include <cstdio>\n#include <cstdlib>\n#include <cmath>\n#include <vector>\n#include <topstack/stack.hpp>\n#include <topstack/grow_buf.hpp>\n"
     for name, before, body, want in (
-            ("virtual_call", "struct C { virtual int area(int k) { return 10 / k; } };", "C c;\nint a = c.area(0); std::printf(\"%d\\n\", a);", [9, 10]),
+            ("library_call", "", "std::vector<int> v;\nint a = v.at(500000); std::printf(\"%d\\n\", a);", [9, 10]),      # V91: a virtual call is checked now (n385, n401)
             ("vector_index", "", "std::vector<int> v;\nint a = v[500000]; std::printf(\"%d\\n\", a);", [9, 10]),
             ("index_in_print", "", "std::vector<int> v;\nstd::printf(\"%d\\n\", v[500000]);", [9, 10]),
-            ("call_in_print", "struct C { virtual int area(int k) { return 10 / k; } };", "C c;\nstd::printf(\"%d\\n\", c.area(0));", [9, 10]),
+            ("call_in_print", "", "std::vector<int> v;\nstd::printf(\"%d\\n\", v.at(500000));", [9, 10]),
             ("deref_in_print", "", "std::vector<int> v;\nstd::printf(\"%d\\n\", *v.begin());", [9, 10]),
             ("only_io", "", "int n = 0;\n{ int n_ = n; if (std::scanf(\"%d\", &n_) != 1) std::abort(); n = n_; } std::printf(\"%d / 2\\n\", n);", [])):
         f = work / f"ordinary_{name}.cpp"

@@ -337,9 +337,6 @@ HINTS = [
      "the delete can't be shown safe here; drop it and let the Scope free the object", True),
     (r"made by topstack::heap_new in an enclosing block",
      "the delete is in an inner block; drop it and let the Scope free the object", True),
-    (r"heap_delete takes a local pointer variable made by topstack::heap_new",
-     "this function frees an object it was handed: if the caller uses the object afterwards, "
-     "the original has a use after free; drop this delete and let the caller's Scope free it", False),
     (r"may be null here",
      "a pointer parameter has to be checked for null before use: wrap the uses in "
      "if (p != nullptr) { ... }, or take a reference", False),
@@ -415,6 +412,7 @@ def run_verify(args, path, vflags):
     if args.goose: cmd += ["--goose", args.goose]
     p = subprocess.run(cmd + ["--"] + vflags, capture_output=True, text=True)
     out = p.stdout + p.stderr
+    args.warned = re.findall(r"^\s+WARNING: (.*)$", out, re.M)          # V94: a leftover pointer that is used: safe, and most likely a bug
     problems = []
     for l in out.splitlines():
         m = re.match(r"\s*problem: line (\d+): ((?:[^:]|::)+): ([A-Z_]+): (.*)", l)
@@ -1432,6 +1430,7 @@ def main():
         opened = []
         if not any(kind == "NOT_PROVED" for _, _, kind, _ in problems):
             for c in certified: print("  verifier:", c)
+            for w in getattr(a, "warned", ()): print(f"  verifier: WARNING: {w}. The original program has this bug too: there it is a use after free")
         for line, fn, kind, msg in problems:
             hint = None if any(u[0] == line for u in uaf) else next((h for p, h, _ in HINTS if re.search(p, msg)), None)
             if kind == "NOT_PROVED": opened.append((line, fn, msg)); continue
@@ -1441,7 +1440,7 @@ def main():
             print("  not certified: nothing was added to the program for these lines. Each needs a test of yours, or a fix:")
             for line, fn, msg in opened: print(f"    line {line} in {fn}: not proved: {msg}")
         if a.auto_certify: shapes.show_result(got, certified, problems)
-        return 0 if not problems and not uaf else 1
+        return 1 if getattr(a, "warned", ()) else 0 if not problems and not uaf else 1
     return 1
 
 

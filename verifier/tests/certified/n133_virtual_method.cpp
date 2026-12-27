@@ -1,6 +1,6 @@
 #include <topstack/grow_buf.hpp>
 
-// V26: inheritance is non-virtual: a virtual function (dynamic dispatch) is not certified.
+// V26, V91: a class with virtual functions holds numbers and pointers, not a buffer.
 namespace {
 struct Shape {
     topstack::GrowBuf<int> pts;

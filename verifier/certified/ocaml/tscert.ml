@@ -391,6 +391,40 @@ let rec follows_pointers s = match s with
 let budget = match Sys.getenv_opt "TOPSTACK_PROOF_SECONDS" with
   | Some x -> (try float_of_string x with _ -> 300.) | None -> 300.
 
+(* V94, untrusted: the first condition of [dl_ok] that a file with a heap_delete misses *)
+let dl_why found f =
+  let ds = List.sort_uniq compare (List.concat_map (fun h -> List.map (pt_of (fn_ptrs h)) (List.concat_map dl_names h.fn_body)) (all_fns f)) in
+  let nm t = match t with TyStruct s -> s | _ -> "the type" in
+  let scopes b = List.length (List.filter (fun it -> match it with IScope _ -> true | _ -> false) b) in
+  if List.mem None ds then if not found then None else Some "each pointer that is deleted to have one type: two pointers of one name have different types in a function"
+  else
+    let ds = List.filter_map Fun.id ds in
+    let bad_t = List.find_opt (fun t -> match dl_fields f.fl_structs t with Some (_ :: _) -> false | _ -> true) ds in
+    let root_ptr h = h.fn_kind = FRoot && List.exists (fun q -> match q with PPtr _ | PStruct _ | PObjV _ | PBuf (TyStruct _, _) | PSlots _ | PPool _ -> true | _ -> false) h.fn_params in
+    match bad_t with
+    | Some (TyStruct _ as t) when found -> Some (Printf.sprintf "`%s` to be a plain struct of numbers, Str and pointers: no methods, constructor, destructor, buffers or nested structs" (nm t))
+    | Some _ -> None
+    | None ->
+        match List.find_opt root_ptr (all_fns f) with
+        | Some h -> Some (Printf.sprintf "the root `%s` to take no pointers, objects or buffers of structs: they come from outside, and what they point to may not be heap_new's" h.fn_name)
+        | None ->
+          match List.find_opt (fun h -> let root = h.fn_kind = FRoot in
+              (root && scopes h.fn_body > 1) || List.exists (dl_bad ds root) (List.filter (fun it -> not (root && scopes [it] > 0)) h.fn_body)) (all_fns f) with
+          | Some h -> Some (Printf.sprintf "every `%s` to come from topstack::heap_new under the root's one topstack::Scope: no local, buffer element, Escape or make, no Scope inside a loop or block of the root, and no lambda or handler (see `%s`)" (String.concat "`, `" (List.map nm ds)) h.fn_name)
+          | None -> if dl_ok f ds && dl_cd f ds then Some "no constructor or destructor that deletes or makes such an object, itself or in a function it calls" else if dl_ok f ds then Some "no topstack::heap_new of such an object, nor a call that makes one, under a Scope that a function opens for itself, and each pointer given to heap_new to be a variable or nullptr" else Some "no templates and no Ref or Link8 fields in the file"
+
+(* untrusted, for messages: what the careful search cannot show; [None]: it did not end. V92: with
+   what is stored in the buffers, what is left is often less. *)
+let left_open pt fl p =
+  match Search.search Search.careful pt fl p (Sys.time () +. budget *. 0.5) with
+  | None -> None
+  | Some ([], _) -> Some []
+  | Some (l, _) ->
+    let l = List.sort_uniq compare l in
+    (match Search.search Search.careful pt (fst fl, Search.tracked p) p (Sys.time () +. budget *. 0.2) with
+     | Some (l', _) -> let l' = List.sort_uniq compare l' in Some (if List.length l' < List.length l then l' else l)
+     | None -> Some l)
+
 let () =
   match Array.to_list Sys.argv with
   | _ :: "debug" :: prog :: [] ->
@@ -648,6 +682,9 @@ not named by a make_index result; or a RecordBuf both marked and edited" in
             let ln, why = match hd_why f0.fl_structs tps h.fn_body with
               | Some (it, w) -> ((try List.assq it !lines with Not_found -> 0), w)
               | None -> (0, "it does not meet heap_delete's rule") in
+            (* V94: deleting a node from anywhere: which part of dl_ok fails (untrusted, a report) *)
+            let found = (try ignore (Str.search_forward (Str.regexp_string "was not made by") why 0); true with Not_found -> false) in
+            let why = match dl_why found f0 with Some w -> why ^ ". A node that was found, not made just before in the same block, can be deleted too, but that needs " ^ w | None -> why in
             Printf.printf "DIAG\t%s\t%d\ttopstack::heap_delete is refused here: %s\n" h.fn_name ln why
           | None ->
             (* the first heap_new that stands where hn_scope refuses it (untrusted, a report) *)
@@ -721,6 +758,38 @@ not named by a make_index result; or a RecordBuf both marked and edited" in
        | Some f' when ok -> List.iter (fun h -> if h.fn_kind = FRoot then
            Printf.printf "DIRECT\t%s\t%d\n" h.fn_name (if direct_check None (elab_root f' h) then 1 else 0)) f'.fl_fns
        | _ -> ());
+      (* V94: a leftover pointer used after its heap_delete, where that is plain to see: safe, and most likely a mistake *)
+      let pars h = List.map (fun q -> match q with PPtr (_, x) -> x | _ -> "") h.fn_params in
+      (* the functions that delete a parameter in their outermost block, themselves or through a call: name, place *)
+      let args_del ds c args = match c with
+        | CFree g -> List.concat (List.mapi (fun i a -> match a with AName x when List.mem (g, i) ds -> [x] | _ -> []) args) | _ -> [] in
+      let more ds = List.concat_map (fun h -> let ps = pars h in
+        List.concat_map (fun it -> let xs = match it with IHeapDel x -> [x] | ICall (_, c, _, args) -> args_del ds c args | _ -> [] in
+          List.concat (List.mapi (fun i x -> if x <> "" && List.mem x xs then [(h.fn_name, i)] else []) ps)) h.fn_body) f0.fl_fns in
+      let rec fix ds = let n = List.sort_uniq compare (ds @ more ds) in if n = ds then ds else fix n in
+      let ds = if ok then fix [] else [] in
+      if ok then List.iter (fun h ->
+        let ln it = try List.assq it !lines with Not_found -> 0 in
+        let again p it = match it with
+          | IPtrSet (_, x, y) -> x = p && y <> p | IPtrSetNull (_, x) -> x = p
+          | IPtrLoad (_, false, x, src) -> x = p && not (mentions p [ISet ("$", src)])
+          | ICall (_, _, DPtrSet (_, x), args) -> x = p && not (List.exists (fun a -> a = AName p) args)
+          | _ -> false in
+        let rec blk b = match b with
+          | [] -> ()
+          | (ICall (_, c, dst, args) as d) :: r when args_del ds c args <> [] ->
+            List.iter (fun p -> if dst <> DPtrSet ((match dst with DPtrSet (t, _) -> t | _ -> TyInt), p) then
+              match List.find_opt (fun it -> again p it || mentions p [it]) r with
+              | Some it when not (again p it) -> Printf.printf "STALE\t%s\t%d\t%s\t%d\n" h.fn_name (ln it) p (ln d)
+              | _ -> ()) (args_del ds c args); blk r
+          | (IHeapDel p as d) :: r ->
+            (match List.find_opt (fun it -> again p it || mentions p [it]) r with
+             | Some it when not (again p it) -> Printf.printf "STALE\t%s\t%d\t%s\t%d\n" h.fn_name (ln it) p (ln d)
+             | _ -> ()); blk r
+          | IIf (_, x, y) :: r -> blk x; blk y; blk r
+          | (IFor (_, _, _, x) | IWhile (_, x)) :: r -> blk x; blk r
+          | _ :: r -> blk r in
+        blk h.fn_body) (all_fns f0);
       if uses_wrap f then print_endline "USES_WRAP"
       ;if uses_rec f then print_endline "USES_REC"
   | _ :: "direct" :: prog :: [] ->
@@ -732,10 +801,14 @@ not named by a make_index result; or a RecordBuf both marked and edited" in
         let p = elab_root f' h in
         direct_check None p ||
         (let pt = follows_pointers p && arena_root f' h and fl = flags_of p in
-         let shows way time = match Search.search way pt fl p (Sys.time () +. time) with
+         let shows ?(fl = fl) way time = match Search.search way pt fl p (Sys.time () +. time) with
            | Some ([], hint) -> direct_root_given pt fl hint f' h
            | _ -> false in
-         shows Search.quick (budget *. 0.15) || shows Search.careful (budget *. 0.5) || shows Search.thorough (budget *. 0.15) || direct_root_check f' h) in
+         (* V92: failing that, the same with what is stored in the buffers *)
+         let fl' = (fst fl, Search.tracked p) in
+         shows Search.quick (budget *. 0.15) || shows Search.careful (budget *. 0.4)
+         || (snd fl' <> [] && shows ~fl:fl' Search.careful (budget *. 0.3))
+         || shows Search.thorough (budget *. 0.1) || direct_root_check f' h) in
       let roots f = match desugar_file f with
         | Some f' -> List.filter_map (fun h -> if h.fn_kind = FRoot then Some (h.fn_name, shown f' h) else None) f'.fl_fns
         | None -> [] in
@@ -754,10 +827,11 @@ not named by a make_index result; or a RecordBuf both marked and edited" in
       (match split_file f0 with
        | Some f' -> List.iter (fun h -> if h.fn_kind = FRoot then begin
            let p = elab_root f' h in let fl = flags_of p in
-           let shows way time = match Search.search way true fl p (Sys.time () +. time) with
+           let shows ?(fl = fl) way time = match Search.search way true fl p (Sys.time () +. time) with
              | Some ([], hint) -> split_root_given fl hint f' h
              | _ -> false in
-           let ok = shows Search.quick (budget *. 0.15) || shows Search.careful (budget *. 0.5) || shows Search.thorough (budget *. 0.15) in
+           let fl' = (fst fl, Search.tracked p) in
+           let ok = shows Search.quick (budget *. 0.15) || shows Search.careful (budget *. 0.4) || (snd fl' <> [] && shows ~fl:fl' Search.careful (budget *. 0.3)) || shows Search.thorough (budget *. 0.1) in
            Printf.printf "DIRECT\t%s\t%d\n%!" h.fn_name (if ok then 1 else 0) end) f'.fl_fns
        | None -> ())
   | _ :: "openidx" :: prog :: [] ->
@@ -769,8 +843,8 @@ not named by a make_index result; or a RecordBuf both marked and edited" in
       (match (match with_mark with Some w -> desugar_file (w (file sx)) | None -> None) with
        | Some f' -> List.iter (fun h -> if h.fn_kind = FRoot then begin
            let ns = Array.of_list (names f' h) and p = elab_root f' h in
-           let l = match Search.search Search.careful true (flags_of p) p (Sys.time () +. budget *. 0.8) with
-             | Some (l, _) -> l | None -> bounds_fails_pt p in
+           let l = match left_open true (flags_of p) p with
+             | Some l -> l | None -> bounds_fails_pt p in
            List.iter (fun x -> Printf.printf "OPEN\t%s\t%s\t%d\t%s\n%!" h.fn_name (Zbig.to_string x.f_line) x.f_kind
                (if x.f_own < Array.length ns then ns.(x.f_own) else "")) (List.sort_uniq compare l) end) f'.fl_fns
        | None -> ())
@@ -835,8 +909,8 @@ not named by a make_index result; or a RecordBuf both marked and edited" in
          (* V71: what the careful search could not show; the checker's own search if that did not end *)
          let open_of h p =
            let pt = follows_pointers p && arena_root f' h and fl = flags_of p in
-           match Search.search Search.careful pt fl p (Sys.time () +. budget *. 0.8) with
-           | Some (l, _) -> List.sort_uniq compare l
+           match left_open pt fl p with
+           | Some l -> l
            | None -> List.sort_uniq compare ((if pt then bounds_fails_pt else bounds_fails) p) in
          let roots = List.filter (fun h -> h.fn_kind = FRoot) f'.fl_fns in
          let all = List.map (fun h ->

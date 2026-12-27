@@ -9,7 +9,8 @@ then optionally adds Scopes (with topstack-scopes) and runs the verifier. See
         [--drop-refused-deletes]] -- <compiler flags>
 
 Exit code 0: nothing found (and, with --verify, everything certified). 1: a use after
-free, a double delete or a verifier refusal was reported. 2: the file doesn't parse.
+free, a double delete or a verifier refusal was reported, or (V94) the verifier warned
+that a deleted pointer is used. 2: the file doesn't parse.
 
 Tests: `GOOSE=path/to/goose tests/check.sh`.
 

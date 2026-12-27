@@ -28,6 +28,7 @@ certify.py              parse, Coq check, compare, Goose and the direct check
 topstack_launcher.py    compiler launcher for CMake/Make: every TopStack file must be certified
 auto_restrict.py        marks buffer and pool reference parameters `__restrict` for the launcher
 astcmp.py               the trusted AST comparator (printed canonical C++ vs your code)
+virtual_calls.py        virtual functions: certifies a copy of the file without them (V91, V93, trusted)
 clangutil.py            small libclang helpers (which files use TopStack)
 translation_evidence.py translation certificates (--emit-certificate, --replay-certificate)
 run_tests.py            the quick checks (what CI runs)
@@ -102,7 +103,7 @@ source.
 | Control | `if`/`else if`/`else`, counting `for` (from a literal, an enclosing loop's counter or counter + 1, or a variable that an enclosing `if (x >= 0)` or `if (x > 0)` tests and nothing writes in between), `while`, range `for` over a `GrowBuf`, `break`, `continue`, `return` anywhere |
 | Functions | roots `void f(...)`; `bool` success helpers; value, pointer, struct-by-value and `void` functions, which may push, allocate, read and print too (V76): where one fails it writes `std::abort();`, as in `if (!v.push(x)) std::abort();`, which ends the program as an uncaught `std::bad_alloc` does (a root writes `return;`, a `bool` helper `return false;`); calls inside expressions to pure functions; recursion (direct, groups of functions or methods calling each other, inside expressions); function templates (each instantiation; a struct for `T`, whose body may call `x.m(...)` and use `x.f`; a lambda for `F`, passed as `F f` or `F& f`; one template calling another, such as `apply_one(f, x)` inside `apply_all<F>` or `twice(v)` inside `quad<T>`, where clang deduces each type parameter from a variable or parameter passed for it, or with some or all arguments written, such as `twice<long long>(v)`, `score<Pt>(p)`, `times<T, M>(v)` or `pair<T>(a, b)` with the rest deduced, a written value argument being a literal, the caller's own value parameter, or `M + k`, `M - k`, `M * k` for a signed one); a lambda passed to a function template (`template <class F> int apply(F f, int x)`); lambdas and closure factories (`mutable` ones, copies `auto g = f;`, a deduced result type); function pointers (called inside expressions, as parameters and struct fields); default arguments that are literals; overloaded function templates that each take a different number of parameters (`pick(T, T)` beside `pick(T, T, T)`, called from plain code or from each other); overloaded functions (`int area(int)` beside `int area(int, int)` or `long long area(long long)`), methods (`add(int)` beside `add(int, int)`) and roots (all roots or all helpers), each defined on its own line, all of them certified and called by certified code; `topstack::fail(e)` in a helper and `topstack::catch_from<E>(f, args...)` to catch it, any number of calls away (one integer or `bool` error type per file) |
 | Data | scalar locals, also declared without an initializer when every path assigns them before any read; plain structs (fields with initializers, nested; a brace list `T{}` or `T{a}` may leave out trailing fields whose initializers are number, character or bool literals, and they take those values); objects (one constructor, destructor, methods); single, public, non-virtual inheritance of objects; structs by value; struct templates with scalar or struct arguments (`S<int, 8>`, `Box<Pt>`, where a field `T v;` holds the struct, and instances of each other, `Box<Box<Pt>>`; a field `T v{};`, zero for a number type, so `Box<Box<int>>` too; members defined outside the template, `template <class T, int K> void Acc<T, K>::add(T x) {...}`, with the template's own parameter names; a lambda, as `Op<decltype(f)> op{f};`, when the lambda captures only numbers by copy and is the struct's first field `F f;`; a `mutable` one too, each object holding its own copy of the lambda's state, called as a statement of its own, `int r = f(x);`; copies of such an object, `Op<decltype(f)> c = op;`); fixed-size local arrays (`T a[N] = {...};`) and array fields of structs and objects (`T f[N] = {...};` with literal values; such a struct is passed by reference, not copied, and is not an element of TopStack memory); references to locals (`int& r = x;`); pointers to locals (`int* p = &x;`, re-pointed as `p = &y;` for number and `bool` locals declared before `p`); globals (constants, written scalars, `static topstack::GrowBuf<T> g;`, `static S g;` objects, also used in methods; an object's constructor and destructor may do scalar work on it); string literals; `std::string_view` of a string literal (locals, by-value parameters, copy captures; `s[i]` and `s.size()` with every index checked against `s.size()`) |
-| TopStack | `GrowBuf<T>` (push, index, `size`, `truncate`, `clear`, `std::move`), `Scope`, `Scratch`, `make<T>` (V77: also in a function with no Scope of its own, where the object belongs to the caller's innermost Scope; not in a file with `heap_delete`), HeapPool's `heap_new<T>` inside a Scope (also in `void` and value helpers, since it never fails; in a lambda, a range loop or a handler under a Scope opened there; in templates; V63, in a function or method that opens no Scope, for its caller's Scope: `list.push_back(v)` that links a new node into the object) and `heap_delete(p)` before the Scope ends, on a pointer made earlier in the same block that is used only as `*p` or `p->f` until then and never after, HeapPool's `Escape<T> e(args)` directly under two Scopes open in the same function (its object belongs to the outer one, so it outlives the inner Scope and not the outer one; or, V59, returned from a function with one Scope into its caller's Scope; `e` is used as the `T*` it holds, and `heap_delete(e)` follows the same rule as a pointer), pointers into TopStack memory (as parameters of recursive functions too, V54; a pointer field `q->f` of a pointer known non-null can be tested against nullptr, passed to a non-recursive function, copied to another pointer field or returned, V53), `__restrict` on a function's or method's `GrowBuf` or `SlotPool` reference parameter (the checker already proves nothing else reaches it during the call; the launcher adds it by itself); links: optional (`OptRef`, `OptRef16`, `OptLink8`) and non-null (`Ref`, `Ref16`, `Link8`), where `topstack::Ref<S> f{this};` makes a link to its own element when the element is built without it (Goose's `self`); an optional one can be tested, `p->f != nullptr` (V78) |
+| TopStack | `GrowBuf<T>` (push, index, `size`, `truncate`, `clear`, `std::move`), `Scope`, `Scratch`, `make<T>` (V77: also in a function with no Scope of its own, where the object belongs to the caller's innermost Scope; not in a file with `heap_delete`), HeapPool's `heap_new<T>` inside a Scope (also in `void` and value helpers, since it never fails; in a lambda, a range loop or a handler under a Scope opened there; in templates; V63, in a function or method that opens no Scope, for its caller's Scope: `list.push_back(v)` that links a new node into the object) and `heap_delete(p)` before the Scope ends, on a pointer made earlier in the same block that is used only as `*p` or `p->f` until then and never after, or (V94) on a pointer from anywhere, such as an entry found in a table (see [deleting a node you found](#deleting-a-node-you-found-v94)), HeapPool's `Escape<T> e(args)` directly under two Scopes open in the same function (its object belongs to the outer one, so it outlives the inner Scope and not the outer one; or, V59, returned from a function with one Scope into its caller's Scope; `e` is used as the `T*` it holds, and `heap_delete(e)` follows the same rule as a pointer), pointers into TopStack memory (as parameters of recursive functions too, V54; a pointer field `q->f` of a pointer known non-null can be tested against nullptr, passed to a non-recursive function, copied to another pointer field or returned, V53), `__restrict` on a function's or method's `GrowBuf` or `SlotPool` reference parameter (the checker already proves nothing else reaches it during the call; the launcher adds it by itself); links: optional (`OptRef`, `OptRef16`, `OptLink8`) and non-null (`Ref`, `Ref16`, `Link8`), where `topstack::Ref<S> f{this};` makes a link to its own element when the element is built without it (Goose's `self`); an optional one can be tested, `p->f != nullptr` (V78) |
 | `SlotPool<T>` | `make`, `make_index`, `free`, `free_index`, `index_of`, `pool[i]`; passed to functions by reference |
 | `HashMap<K, V>` (V65) | scalar keys and values, as a local or a `HashMap<K, V>&` parameter: `if (!m.put(k, v)) return ...;`, `V x = m.get_or(k, d);`, `bool x = m.contains(k);`, `m.remove(k);`, `m.size()`, `m.clear()`. Checked as a GrowBuf of key-value pairs (nothing in the subset can see the table's order) |
 | `SlotArray<T>` (V68) | scalar or plain-struct items, as a local, a global, a field or a `SlotArray<T>&` parameter: `if (!s.resize(n)) return ...;`, `has`, `get` (read, written or by field), `emplace`, `erase`, `mark`, `set_mark`, `truncate`, `clear`, `size`, `count`. No index needs a test: SlotArray stops the program on a bad one. Not `for_each`, `marks()`, references to items or captures |
@@ -123,7 +124,7 @@ slices; tagged unions; global objects with pointers or links, or whose construct
 destructor does more than scalar work; pointers to locals that are handed on, or re-pointed at a struct or at a local declared after the pointer or in an inner block; `fail` in a root, method or template, or in a function holding a pool, scratch area, record buffer, text view, lambda or value with a destructor;
 `SafePtr` of structs, standalone `Tracked` values, pools of `Tracked` values passed to
 functions; RecordBuf `room`, `open`, offsets other than `bytes()` right before a push, and
-`mark` with `Text` or `Array` records; virtual functions, multiple or non-public
+`mark` with `Text` or `Array` records; virtual functions beyond the ones below, multiple or non-public
 inheritance, derived structs as elements of TopStack memory, fields that hide a base's;
 GrowBuf-owning structs inside TopStack memory; names containing `$rg`; a HashMap of struct or `string_view` keys, its
 index API (`find`, `found`, `value`, `find_or_put`) and `for_each`; `Queue`, and threads other than those
@@ -162,6 +163,42 @@ p.cpp:9: PARALLEL: a task only reads what it didn't make: `total` is from outsid
 - **`parallel_sum`** certifies for integers, as `long long total = topstack::parallel_sum(n, [&](std::size_t i) { ... });`.
 - **Refused for now:** parallel calls in methods and templates, `parallel_sum` of doubles, a recursive function that builds a
   tree in a `Scope` of the task (leave the `Scope` out, and the tree stays), and `--certificate` for such files.
+
+**Virtual functions (V91, V93).** You write ordinary `virtual` code, and it is certified as it is:
+
+```cpp
+namespace {
+struct Expr { virtual int eval() const = 0; virtual ~Expr() {} };
+struct Num : Expr { int value; explicit Num(int v) : value(v) {} int eval() const override { return value; } };
+struct Neg : Expr {
+    const Expr* a;
+    explicit Neg(const Expr* x) : a(x) {}
+    int eval() const override { const Expr* p = a; if (!p) return 0; int v = p->eval(); return 0 - v; }
+};
+}
+...
+    Num* n = topstack::make<Num>(2); if (!n) return;
+    Neg* m = topstack::make<Neg>(n); if (!m) return;
+    const Expr* e = m;
+    int r = e->eval();          // checked as: any of the overrides may run
+```
+
+`virtual_calls.py` (trusted) makes a copy of the file in which the classes of a family are one struct with a `kind`, each method and constructor is a function, and a
+virtual call tests the kind. The copy goes through the usual check; what you compile is your file. `--keep DIR` shows it as `expanded_<file>`.
+
+- **Every override counts,** also of a class that is never made. A mistake in one is reported at its line, whoever calls it.
+- **The call itself needs an object:** `p->area()` is refused where `p` may be null, also if no `area` reads a field.
+- **The classes** are in one file, in an unnamed namespace, before the code that uses them: then nobody else can add an override. Any number of levels, abstract classes
+  (`= 0`), empty destructors and bodies written outside the class are fine.
+- **Fields** are numbers and pointers. Each has a plain first value (`int r = 0;`), or every constructor sets it, in its list or in the first statements of its body.
+- **Objects** are made with `topstack::make<C>(...)` and `if (!p) return;` right after it, with `C* p = topstack::heap_new<C>(...);`, or as a local `C x(...);`.
+- **A call** is a statement of its own on a named object: `int a = p->area();`, where `p` is a variable, a parameter or `this`. Read a pointer field into a variable and
+  test it first. `Shape::area()` works too.
+- **Refused for now,** with the status `VIRTUAL` and the reason: two constructors with the same number of parameters, constructors that call another one, buffers of such
+  objects or of pointers to them (a struct with the pointer in it works), `char*` and `Str` fields, methods that return a reference, classes in headers, parallel calls in the same file.
+- **Refused:** a virtual call in a constructor, `this` handed on in one, multiple and virtual inheritance, destructors that do something, copying or assigning objects, casts,
+  `dynamic_cast`, `typeid`, pointers to members, giving an object to a template.
+- A method that nothing calls isn't checked; the report names it (`NOT CHECKED`). A family that only ordinary code uses stays ordinary code.
 
 **Pointer programs without Goose (V68).** When Goose refuses a file, its roots are also tried with
 the proof in `topstack_proofs/proofs/Arena.v`: every pointer followed is null-tested, and what it
@@ -207,6 +244,8 @@ these trusted items:
 - About 650 lines of trusted Python: the AST comparator and island confinement
   (`astcmp.py`); and in `certify.py`, the file, header, flag, name, typedef and glue rules,
   and the header pins.
+- For files with parallel calls or virtual functions, the rewriting in `parallel.py`, `slot_arrays.py` and `virtual_calls.py`: that the original
+  does what the copy they certify does. `topstack_proofs/experiments/virtual` compares the two on random class families.
 - An LP64 target (x86-64 Linux): `long` and `long long` are 64 bits (checked per file).
 - clang 18's parser, used by the comparator; the build rules keep clang and the real compiler
   on the same text (no conditional compilation, every `#include` before the first `#define`).
@@ -270,7 +309,36 @@ bad line 6: UNSUPPORTED - `b.push(n)`: an allocation can fail, so its result is 
 shadow line 12: MISMATCH - this name refers to a different variable than in the checked code
 ```
 
-A refused `topstack::heap_delete(p)` names which part of its rule failed (V50):
+### Deleting a node you found (V94)
+
+```cpp
+Node* e = find(table, key);        // found by following links, not made here
+unlink(table, e);
+topstack::heap_delete(e);          // certified
+```
+
+What is proved is that a leftover pointer to the deleted node is **harmless**: it still leads to a proper `Node` of the same
+`Scope`. It is **not** proved that it is the same node: HeapPool gives the slot to a later `heap_new<Node>`, so the leftover may
+show, or change, a newer node. That is a bug in the program, though not one that corrupts memory. The report warns about the plain
+cases (`WARNING: line 12: c is used after it was deleted at line 11`): the same variable, in the same block, deleted there or by a function that is called there. A second delete of
+one node is not proved absent either: HeapPool stops the program, or deletes the node that lives there by then.
+
+For this, in the whole file:
+
+- The node is a plain struct of numbers, `Str` and pointers, without methods, a constructor or a destructor. A class with virtual
+  functions works too, if no class of its family has a constructor or a destructor, not even `virtual ~Shape() {}`: a destructor
+  changes the deleted object, so a leftover pointer could then crash.
+- Every such node comes from `heap_new`: no `make`, `Escape`, local, or element of a buffer or a pool that a pointer could lead to,
+  and a root takes no pointers or objects.
+- The root opens one `Scope`, not in a loop, and it owns the nodes. Other functions may open their own and delete nodes under it,
+  but not make such nodes there.
+- No constructor or destructor, of any struct, makes or deletes such nodes, also not through a function it calls.
+- No templates, `Ref` or `Link8` fields, lambdas or handlers in the file, and not inside a parallel task.
+- A field that was tested has to be tested again after a `heap_new`, which may have reused the node: copy it to a variable first.
+
+A file that misses one of these keeps the older rule, where the pointer has to be made in the same block.
+
+A refused `topstack::heap_delete(p)` names which part of its rule failed (V50, V94):
 
 ```
 bad line 9: CHECK_FAIL - topstack::heap_delete is refused here: `p` is used again at line 10,
@@ -320,7 +388,7 @@ can only describe rules the checker has.
   with `<=` or a step other than 1 as a `while`.
 - **Ordinary statements are not proved, and the report lists them** (V89): `NOT PROVED: 1 statement of ordinary C++, which can
   still go wrong, at line 9`. `CERTIFIED` means the TopStack code never faults, whatever those lines compute. They can still crash by
-  themselves: `int a = v[500000];` on a `std::vector`, or a call of a **virtual** function, whose body is not checked. Statements that
+  themselves, like `int a = v[500000];` on a `std::vector`. (V91: a call of a virtual function is no longer such a statement.) Statements that
   only read or print plain values are counted, not listed. Only a file without this line is proved apart from its input and output.
 - **An island is all-or-nothing per statement.** A statement that mixes TopStack memory with
   ordinary code (`b.push(v[i])`) must be split (`int t = v[i]; b.push(t);`). Islands are
@@ -334,9 +402,11 @@ can only describe rules the checker has.
   lengths, products of two variables (`r * cols + c`), division, remainder and shifts by constants,
   `&`, wrapping casts, 0/1 flags, `break`, early returns, nested loops, counters with a constant limit (V79: `k <= 10`
   after `while (k < 10) k++;`) and recursive functions that
-  grow no buffer of their caller's. It does not follow the values stored in a buffer: an element
-  used as an index needs a test (read it into a variable, then test that), and so does a value
-  from outside that the program relies on being small enough not to wrap. It proves whole roots
+  grow no buffer of their caller's. A value from outside that the program relies on being small enough
+  not to wrap needs a test. (V92) It also follows the largest and smallest value stored in a buffer (for structs,
+  per field), so `count[a[i]]` needs no test when what was put in `a` shows it, or when `count` was made as long
+  as the largest value that a loop found. A buffer that comes from outside, or is filled from input, still needs
+  one, and so do sums of stored values and indexes stored in linked nodes. It proves whole roots
   without pointers; a root that reads through pointers is Goose's. It has 300 s
   (`TOPSTACK_PROOF_SECONDS=900` gives it more) and 1.5 GB per file; running out proves nothing.
   (V71, V72) The loop invariants are found by an untrusted search, and the checker tests them in

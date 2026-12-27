@@ -1,4 +1,4 @@
-// V67: an element used as an index: nothing shows its range
+// V92: an element used as an index: the buffer holds 0 to n - 1, so each is in range (refused before V92)
 #include <cstdio>
 #include <topstack/grow_buf.hpp>
 void f(int n) {

@@ -103,6 +103,8 @@ let own_facts ops s extra d =
   let changed = Hashtbl.create 97 in
   List.iter (fun x -> Hashtbl.replace changed (AV x) ()) (mods s);
   List.iter (fun o -> put (AL o); Hashtbl.replace changed (AL o) ()) (lost ops s);
+  (* V92: what is known about contents is not put back after the loop, so all of it is kept *)
+  List.iter (fun (_, (_, ts)) -> if List.exists (fun (a, _) -> is_c a) ts then List.iter (fun (a, _) -> put a) ts) d;
   let rec inside t a = Hashtbl.mem t a || (match a with AP (b, c) -> inside t b || inside t c | _ -> false) in
   List.iter (fun (_, (_, ts)) -> if List.exists (fun (a, _) -> inside changed a) ts then List.iter (fun (a, _) -> put a) ts) d;
   (* a size that is a product, `n * cols`, is of use only with what is known about `n` and `cols` *)
@@ -135,10 +137,43 @@ let leave flags path h ds =
   List.iter (List.iter (fun c -> Hashtbl.replace kept c ())) outs;
   (norm flags outs, List.sort_uniq compare (fmap (List.filter (fun c -> not (Hashtbl.mem kept c))) ins))
 
-let rec an way flags pt cx ops ln ds h path s : anr * hint =
+(* V92: what to keep track of inside buffers: for each place a program reads, `b[k * i + m]`, the
+   largest and smallest value there, the first, and with a variable [x] as the index the same up to
+   [x] and the value at [x]. With [k > 1] (structs), also how many times [k] cells there are. *)
+let tracked p =
+  let rec split e = match e with
+    | EMod (_, _, a) -> split a
+    | ELin (k, m, a) when Zbig.sign m >= 0 && Zbig.compare m k < 0 && Zbig.compare k (Zbig.of_int 1000) < 0 -> (Zbig.to_int k, Zbig.to_int m, a)
+    | _ -> (1, 0, e) in
+  let rec var e = match e with EMod (_, _, a) -> var a | EVar x -> Some x | _ -> None in
+  let rec ex e = match e with
+    | EIndex (o, i) -> let (k, m, a) = split i in ((o, k, m), var a) :: ex i
+    | EAdd (a, b) | ELt (a, b) | EAnd (a, b) | EArith (_, a, b) | EWrap (_, a, b) | EQuot (_, a, b) | EFits (_, a, b)
+    | EBin (_, a, b) | EBits (_, a, b) | EShift (_, _, a, b) | EFl (_, a, b) -> ex a @ ex b
+    | ENot a | ELin (_, _, a) | EMod (_, _, a) -> ex a
+    | _ -> [] in
+  let rec st s = match s with
+    | SSeq (a, b) -> st a @ st b
+    | SIf (c, a, b) -> ex c @ st a @ st b
+    | SWhile (c, b) -> ex c @ st b
+    | SOwner (_, _, _, b) | SInputOr (_, b) -> st b
+    | SCallF (_, args, _, _, b) -> fmap (fun x -> ex (snd x)) args @ st b
+    | SRecur (args, _) -> fmap (fun x -> ex (snd x)) args
+    | SAssign (_, e) | SStore (_, e) | SPtrLoad (_, e, _) | SAlloc (_, _, e) | SAddr (_, _, e) | STruncate (_, e) -> ex e
+    | SWriteIdx (_, i, e) -> ex i @ ex e
+    | _ -> [] in
+  let l = List.sort_uniq compare (st p) in
+  let classes = List.sort_uniq compare (List.map fst l) in
+  fmap (fun (o, k, m) -> let at x = [ZP (true, o, k, m, x); ZP (false, o, k, m, x); ZC (o, k, m, x)] in
+         at None @ fmap (fun (c, x) -> if c = (o, k, m) && x <> None then at x else []) l) classes
+  @ List.map (fun (o, k) -> ZQ (o, k)) (List.sort_uniq compare (fmap (fun (o, k, _) -> if k > 1 then [(o, k)] else []) classes))
+
+let rec an way flags trk pt cx ops ln ds h path s : anr * hint =
   if Sys.time () > !deadline then raise Out_of_time;
-  let an' = an way flags pt in
-  let conds ds c = List.map (fun d -> ev pt ln ops d 0 c) ds in
+  let an' = an way flags trk pt in
+  let own o a = c_own0 a = o in
+  let lose x d = dropc (c_dep x) (drops [AV x] d) in
+  let conds ds c = List.map (fun d -> ev trk pt ln ops d 0 c) ds in
   let taken t rs = norm flags (fmap (fun r -> r.r_c t) rs) in
   match s with
   | SSeq (a, b) ->
@@ -159,7 +194,7 @@ let rec an way flags pt cx ops ln ds h path s : anr * hint =
       let rs = conds (List.map tidy j) c in
       let (r, hb) = an' cx ops ln (taken true rs) (h1 h) (0 :: path) b in
       let (back, cut2) = leave flags (1 :: path) (h2 h) r.a_outs in
-      let (outs, cut) = leave flags path (if cx = None then HN else h) (fmap (fun r -> r.r_c false) rs) in
+      let (outs, cut) = leave flags path (if cx = None then HN else h) (List.map (closed trk ops) (fmap (fun r -> r.r_c false) rs)) in
       (back, ({ a_fs = fmap (fun e -> e.r_f) rs @ r.a_fs; a_outs = outs; a_recs = r.a_recs; a_ln = ln },
               HL (Some j, cut, hd0 h, hb, HL (None, cut2, hd0 (h2 h), HN, HN)))) in
     let ms = List.filter (notflag flags) (List.map (fun x -> AV x) (mods b) @ List.map (fun x -> AL x) (omods b))
@@ -170,33 +205,45 @@ let rec an way flags pt cx ops ln ds h path s : anr * hint =
       | AV _ -> List.filter (ent d) (fmap (fun z -> [ge (constl z) (atl x); ge (constl (Zbig.add z one)) (atl x);
                                                      ge (atl x) (constl z); ge (atl x) (constl (Zbig.sub z one))]) ks)
       | _ -> []) ms in
-    let seed o d = seeds d o ms bs @ ends d in
+    (* how what is stored compares with the variables, the lengths and the limits, and the variables with it *)
+    let ys = if trk = [] then [] else List.sort_uniq compare (bs @ (if List.length ms <= 12 then ms else [])) in
+    let news d = if trk = [] then [] else
+      let read = List.sort_uniq compare (List.filter_map (fun a -> match a with AL o -> Some o | _ -> None) (uses b)) in
+      let mine = List.filter (fun a -> memn (c_own0 a) ops && (List.mem (c_own0 a) read || List.exists (fun x -> c_dep x a) (mods b))) trk in
+      List.filter (ent d) (fmap (fun a -> match a with
+        | ZP (u, _, _, _, x) ->
+          fmap (fun y -> let y = atl y in if u then [ge y (atl a); ge (addl y (constl (Zbig.neg one))) (atl a)] else [ge (atl a) y; ge (atl a) (addl y (constl one))]) ys
+          @ fmap (fun z -> if u then [ge (constl z) (atl a); ge (constl (Zbig.sub z one)) (atl a)] else [ge (atl a) (constl z); ge (atl a) (constl (Zbig.add z one))]) (Zbig.zero :: one :: ks)
+          @ (if x <> None || List.length ms > 16 then [] else
+             List.filter_map (fun m -> match m with AV _ -> Some (if u then ge (atl a) (atl m) else ge (atl m) (atl a)) | _ -> None) ms)
+        | _ -> []) mine) in
+    let seed o d = seeds d o ms bs @ ends d @ news d in
     if cx <> None || ds = [] then invariant way path flags run seed ds else
     let pre = norm flags (List.map (own_facts ops s (reads c)) ds) in
     let (r, hint) = reuse way path pre (fun () -> invariant way path flags run seed pre) in
     ({ r with a_outs = norm flags (framed cx ops hint s ds r.a_outs); a_ln = ln }, hint)
   | SInputOr (x, b) ->
     let (r, hb) = an' cx ops ln ds (h1 h) (0 :: path) b in
-    ({ r with a_outs = norm flags (List.map (drops [AV x]) ds @ r.a_outs); a_ln = ln }, HS (hd0 h, hb, h2 h))
+    ({ r with a_outs = norm flags (List.map (lose x) ds @ r.a_outs); a_ln = ln }, HS (hd0 h, hb, h2 h))
   | SOwner (o, _, _, b) ->
-    let opened d = add0 (eqc (atl (AL o)) (constl Zbig.zero)) (drops [AL o] d) in
+    let opened d = add0 (eqc (atl (AL o)) (constl Zbig.zero)) (drops [AL o] (change trk (own o) open_how d)) in
     let (r, hb) = an' cx (o :: ops) ln (List.map opened ds) (h1 h) (0 :: path) b in
     ({ r with a_fs = (if memn o ops then [{ f_kind = 6; f_own = o; f_line = ln }] else []) @ r.a_fs;
-              a_outs = List.map (drops [AL o]) r.a_outs }, HS (hd0 h, hb, h2 h))
+              a_outs = List.map (fun d -> dropc (fun a -> is_c a && own o a) (drops [AL o] d)) r.a_outs }, HS (hd0 h, hb, h2 h))
   | SCallF (fr, args, res, dst, b) ->
-    let es = List.map (enter pt ln ops args) ds in
+    let es = List.map (enter trk pt ln ops args) ds in
     let cx' = Some (((fr, res), b), ops) in
     let run j = let (r, hb) = an' cx' ops ln (List.map tidy j) (h1 h) (0 :: path) b in
       (r.a_recs, (r, HL (Some j, [], hd0 h, hb, h2 h))) in
     let ms = List.map (fun x -> AV (fst x)) args and bs = batoms b in
     let (r, hint) = invariant way path flags run (fun o d -> seeds d o ms bs) (List.map snd es) in
     ({ a_fs = fmap fst es @ (if reopens ops b then [{ f_kind = 5; f_own = 0; f_line = ln }] else []) @ r.a_fs;
-       a_outs = List.map (drops (call_drop ops fr (List.map fst args) dst b)) ds; a_recs = []; a_ln = ln }, hint)
-  | _ -> (Fastcore.an flags pt cx ops ln ds h s, h)
+       a_outs = List.map (fun d -> dropc is_c (drops (call_drop ops fr (List.map fst args) dst b) d)) ds; a_recs = []; a_ln = ln }, hint)
+  | _ -> (Fastcore.an flags trk pt cx ops ln ds h s, h)
 
 (* (what could not be shown, the hint for the checker); [None]: out of time *)
-let search way pt flags p until =
+let search way pt (flags, trk) p until =
   full := way.full; Hashtbl.reset last; Hashtbl.reset proofs; Hashtbl.reset seen; count := 0; deadline := until;
-  match an way flags pt None [] Zbig.zero [[]] (hints p) [] p with
+  match an way flags trk pt None [] Zbig.zero [[]] (hints p) [] p with
   | (r, hint) -> Some (r.a_fs, hint)
   | exception Out_of_time -> None
