@@ -386,6 +386,13 @@ can only describe rules the checker has.
   `NULL` is read as `nullptr` wherever C++ converts it to a pointer (V56, E26).
   Forms it lacks must be rewritten: a loop from a computed start as a loop from 0, a loop
   with `<=` or a step other than 1 as a `while`.
+- **A refused file, function by function** (V96): `certify.py file.cpp --functions ...` adds which functions are proved and what stops
+  each of the others. The verdict stays `NOT_CERTIFIED`. A function is `proved` if the whole file is followed and every open line is in
+  other functions, or if a temporary copy of the file is `CERTIFIED`: the copy leaves out the functions that aren't proved, and calls each
+  of the others with any values (numbers, buffers and texts of any length, lists of any length or null, an object after any calls of its
+  methods). Globals and private fields that the left-out code changes can hold anything too. It means: safe as long as the rest of the
+  program is right. Code that isn't proved can still write where it shouldn't, or hand over a pointer that is no longer good. It takes from
+  half a minute to a few minutes, and gives up after five. The code is `by_function.py`, which no verdict depends on.
 - **Ordinary statements are not proved, and the report lists them** (V89): `NOT PROVED: 1 statement of ordinary C++, which can
   still go wrong, at line 9`. `CERTIFIED` means the TopStack code never faults, whatever those lines compute. They can still crash by
   themselves, like `int a = v[500000];` on a `std::vector`. (V91: a call of a virtual function is no longer such a statement.) Statements that

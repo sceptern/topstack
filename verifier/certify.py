@@ -28,6 +28,9 @@ from __future__ import annotations
 import argparse, ctypes, hashlib, json, os, re, subprocess, sys, tempfile
 from pathlib import Path
 from clang import cindex as cl
+for _k, _n in ((155, "CXX_PAREN_LIST_INIT_EXPR"), (156, "PACK_INDEXING_EXPR")):      # V96: kinds clang 18 has and its Python
+    if len(cl.CursorKind._kinds) <= _k or cl.CursorKind._kinds[_k] is None:           # bindings may not name: refused with a line, not a crash
+        setattr(cl.CursorKind, _n, cl.CursorKind(_k))
 from clangutil import K, kids as _kids, system_includes, walk, topstack_node
 
 
@@ -3292,6 +3295,26 @@ def _bounds_limits():
     import resource
     resource.setrlimit(resource.RLIMIT_AS, (BOUNDS_MEMORY, BOUNDS_MEMORY))
 
+def struct_probe(sd, names, include) -> tuple:
+    """V96, for by_function.py (advisory): why the struct sd is outside the certified subset, or None; and where it is
+    the types of some methods, (line, reason) for each of those."""
+    class Names(set):
+        def __contains__(self, x): return set.__contains__(self, x) or isinstance(x, str) and bool(re.fullmatch(r"[A-Za-z_]\w*<[\w ,~<>-]*>", x))
+    try:
+        struct_sexp(sd, {"fns": {}, "structs": Names(names), "include": include, "islands": [], "island_ids": [0], "objects": set(), "called": set()})
+        return None, None
+    except NotCertifiable as e: why = str(e)
+    except (IndexError, AttributeError): why = "not in the certified subset"
+    if re.match(r"line \d+: ", why): return why, None
+    at = []
+    for m in kids(sd):
+        if m.kind not in (K.CXX_METHOD, K.CONSTRUCTOR): continue
+        try:
+            for q in m.get_arguments(): param_sexp(q)
+            if m.kind == K.CXX_METHOD: ret_kind(m.result_type.get_canonical().spelling, True)
+        except (NotCertifiable, IndexError, AttributeError) as e: at.append((m.location.line, str(e)))
+    return why, at or None
+
 def tscert_lines(mode: str, src: Path) -> list:
     try:
         p = subprocess.run([str(TSCERT), mode, str(src)], capture_output=True, text=True, timeout=BOUNDS_TIMEOUT,
@@ -4242,6 +4265,16 @@ def certify_cached(path: Path, include: Path, goose: str, cxx="g++", flags=(), *
     tmp.write_text(json.dumps({"rep": rep, "summary": summary})); os.replace(tmp, entry)
     return rep
 
+def function_report(path: Path, include: Path, goose: str, cxx, flags, rep: dict) -> dict | None:
+    """V96 (untrusted, advisory): by_function.py. It never changes the verdict."""
+    import by_function
+    user = [f for f in normalize_flags(flags) if f.startswith(("-D", "-U", "-I", "-iquote", "-isystem", "-std="))]
+    args = ["-std=c++20", *user, "-I" + str(include), *system_includes(cxx), "-iquote", str(path.parent)]
+    def parse(f): return cl.Index.create().parse(str(f), args=args, options=cl.TranslationUnit.PARSE_DETAILED_PROCESSING_RECORD)
+    try: return by_function.report(certify, path, include, goose, cxx, flags, rep, parse, lambda sd, names: struct_probe(sd, names, include))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as e:
+        return {"proved": [], "open": [], "note": f"no report by function: {e}"} if not os.environ.get("TOPSTACK_DEBUG") else (_ for _ in ()).throw(e)
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("source", type=Path)
@@ -4259,6 +4292,8 @@ def main():
                    "code may call their roots")
     p.add_argument("--summary-out", type=Path, help="V46: write this file's summary (its checked program and exported roots)")
     p.add_argument("--cache", type=Path, help="V46: reuse the verdict of an identical earlier run stored here")
+    p.add_argument("--functions", action="store_true", help="V96: also report, function by function, which parts of a refused "
+                   "file are proved and what stops the others (slower: it certifies copies of the file; the verdict stays the same)")
     p.add_argument("--json", action="store_true")
     p.add_argument("flags", nargs="*", help="the compile command's flags (after --)")
     # Everything after `--` is the compiler's. Python before 3.13 refuses it when an option stands between the file and `--`.
@@ -4285,6 +4320,8 @@ def main():
                         summary_out=a.summary_out.resolve() if a.summary_out else None)
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         r = {"result": "NOT_CERTIFIED", "roots": [], "problems": [str(exc)]}
+    if a.functions and r["result"] in ("CERTIFIED", "NOT_CERTIFIED"):
+        r["functions"] = function_report(a.source.resolve(), a.include.resolve(), a.goose, a.cxx, a.flags, r)
     if a.json:
         print(json.dumps(r, indent=1))
     else:
@@ -4312,9 +4349,16 @@ def main():
                 print(f"  SlotArray: a slot that is empty, full or out of range ends the program at line{'s' if len(sl) > 1 else ''} "
                       + ", ".join(map(str, sl)) + " (get, emplace, erase, mark, set_mark)")
         for x in r["roots"]:
+            if r.get("functions") and r["result"] != "CERTIFIED" and x["status"] == "CERTIFIED": continue      # only that it was read right
             print(f"  {x['function']} line {x['line']}: {x['status']}" + (f" - {x['detail']}" if x.get("detail") else ""))
         for x in r["problems"]:
             print("  problem: " + x)
+        if (fr := r.get("functions")):                                                       # V96
+            n, m = len(fr["proved"]), len(fr["proved"]) + len(fr["open"])
+            print(f"  FUNCTIONS: {n} of {m} proved" + (", as long as the rest of the program is right" if r["result"] != "CERTIFIED" and n else "")
+                  + (" (the file itself is NOT certified)" if r["result"] != "CERTIFIED" else ""))
+            for x in fr["proved"]: print(f"    proved      {x['function']} (line {x['line']})")
+            for x in fr["open"]: print(f"    not proved  {x['function']} (line {x['line']}): " + (f"line {x['at']}: " if x["at"] != x["line"] else "") + x["why"])
     return 0 if r["result"] in ("CERTIFIED", "ORDINARY") else 1
 
 if __name__ == "__main__":
