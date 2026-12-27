@@ -176,7 +176,8 @@ def _iterators(u, path, flags, params):
             if set(home) < set(its): raise Refuse("unknown vector")
             for v in {w for w in home.values()}:
                 n = re.escape(v)
-                if re.search(rf"(?<![\w.]){n}\s*(?:\.\s*(?:erase|insert|swap|assign)\b|=[^=])", u.text(_body(f))) : raise Refuse("the vector changes place")
+                b0 = _body(f).extent.start.offset; own = {x.location.offset - b0 for x, _ in _walk(f) if x.kind == K.VAR_DECL}      # V95: `const vector<int> l = f();` is where it starts
+                if any(m.start() not in own for m in re.finditer(rf"(?<![\w.]){n}\s*(?:\.\s*(?:erase|insert|swap|assign)\b|=[^=])", src[b0:_body(f).extent.end.offset].decode("latin-1"))): raise Refuse("the vector changes place")
             seen = set()
             def cut(e, t): edits.append((e.extent.start.offset, e.extent.end.offset, t)); seen.update(nid(x) for x, _ in _walk(e))
             def visit(x, p):
@@ -428,6 +429,17 @@ def const_vectors(path, flags):
     return 0 if refused(path, src, flags, "const_vectors") else len(fills)
 
 
+PADDED = """// what std::setw(n) puts in front of a text
+static std::string topstack_padded(const std::string& s, int n) {
+    std::string t;
+    int k = static_cast<int>(s.size());
+    while (k < n) { t += ' '; k = k + 1; }
+    t += s;
+    return t;
+}
+"""
+
+
 def string_streams(path, flags):
     """A local std::ostringstream that only ever has text, characters and whole numbers put in it, and is read
     with str(), is a std::string added to."""
@@ -438,8 +450,8 @@ def string_streams(path, flags):
     for f in u.fns:
         for v, p in _walk(_body(f)):
             if v.kind != K.VAR_DECL or v.type.get_canonical().spelling not in ("std::basic_ostringstream<char>", "std::basic_stringstream<char>") or p.kind != K.DECL_STMT or len(_kids(p)) != 1: continue
-            if src[v.location.offset + len(v.spelling):v.extent.end.offset].strip(): continue
-            ed = [(*_whole(u, p), f"std::string {v.spelling};")]; ok = True; done = set()
+            if src[v.location.offset + len(v.spelling):v.extent.end.offset].strip() not in (b"", b'("")'): continue
+            ed = [(*_whole(u, p), f"std::string {v.spelling};")]; ok = True; done = set(); padded = False
             for x, _ in _walk(_body(f)):
                 if x.kind != K.DECL_REF_EXPR or x.referenced is None or x.referenced.hash != v.hash or x.extent.start.offset in done: continue
                 q = u.up(x)
@@ -457,21 +469,31 @@ def string_streams(path, flags):
                 while _strip(y).kind == K.CALL_EXPR and _strip(y).spelling == "operator<<":
                     a = list(_strip(y).get_arguments()); ops.insert(0, a[1]); y = a[0]
                 if u.text(y).strip() != v.spelling: ok = False; break
-                out = []
+                out, wide = [], None
                 for o in ops:
-                    z = _strip(o)
+                    z = _strip(o); w = re.fullmatch(r"(?:std\s*::\s*)?(setw|setfill)\s*\((.*)\)", u.text(o).strip(), re.S)       # V95
+                    if w and w[1] == "setw": wide = w[2]; continue
+                    if w: ok = False; break
                     while z.kind == K.UNEXPOSED_EXPR and len(_kids(z)) == 1: z = _strip(_kids(z)[0])
                     k = z.type.get_canonical(); s = re.sub(r"^const ", "", k.spelling); t = u.text(o)
+                    if wide is not None:
+                        x_ = t if s == "std::basic_string<char>" else f"std::string({t})" if z.kind == K.STRING_LITERAL else f"std::to_string({t})" if k.kind in INT else None
+                        if x_ is None: ok = False; break
+                        out.append(f"{v.spelling} += topstack_padded({x_}, {wide});"); wide = None; padded = True; continue
                     if s in ("char", "std::basic_string<char>") or z.kind == K.STRING_LITERAL or k.kind == TK.POINTER and "char" in s: out.append(f"{v.spelling} += {t};")
                     elif k.kind in INT: out.append(f"{v.spelling} += std::to_string({t});")
                     elif t.strip() in ("std::endl", "endl"): out.append(f"{v.spelling} += '\\n';")
                     else: ok = False; break
                 if not ok: break
                 done.add(x.extent.start.offset); lo, hi = _whole(u, top); ed.append((lo, hi, f"\n{_indent_at(src, lo)}".join(out)))
-            if ok: edits += ed; n += 1
+            if ok:
+                edits += ed; n += 1
+                if padded and b"topstack_padded(" not in src:
+                    from common_forms import _before_functions
+                    o = _before_functions(u.tu, path); edits.append((o, o, PADDED))
     if not edits: return 0
     if b"#include <string>" not in src: edits.append((0, 0, "#include <string>\n"))
-    _apply(path, src, edits)
+    _apply(path, src, list(dict.fromkeys(edits)))
     return 0 if refused(path, src, flags, "string_streams") else n
 
 

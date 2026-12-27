@@ -34,6 +34,8 @@ GSTRUCT = "TopStackGlobals"
 GVAR = "globals"
 
 
+for _k, _n in ((155, "CXX_PAREN_LIST_INIT_EXPR"), (156, "PACK_INDEXING_EXPR")):                          # V95: what this clang has and its Python bindings may not name: without a name every rule stops there
+    if len(cl.CursorKind._kinds) <= _k or cl.CursorKind._kinds[_k] is None: setattr(cl.CursorKind, _n, cl.CursorKind(_k))
 cl.conf.lib.clang_getNumOverloadedDecls.argtypes = [cl.Cursor]
 cl.conf.lib.clang_getOverloadedDecl.argtypes = [cl.Cursor, ctypes.c_uint]
 cl.conf.lib.clang_getOverloadedDecl.restype = cl.Cursor
@@ -614,7 +616,7 @@ def cout_args(path, flags):
             if x.kind in (K.DECL_REF_EXPR, K.OVERLOADED_DECL_REF) and not glob: continue
             ty = x.type.get_canonical().spelling.replace("const ", "")
             if x.type.get_canonical().kind not in (cl.TypeKind.INT, cl.TypeKind.UINT, cl.TypeKind.LONG, cl.TypeKind.ULONG,
-                                                   cl.TypeKind.LONGLONG, cl.TypeKind.ULONGLONG, cl.TypeKind.SHORT,
+                                                   cl.TypeKind.LONGLONG, cl.TypeKind.ULONGLONG, cl.TypeKind.SHORT, cl.TypeKind.USHORT,
                                                    cl.TypeKind.USHORT, cl.TypeKind.CHAR_S, cl.TypeKind.SCHAR,
                                                    cl.TypeKind.UCHAR, cl.TypeKind.BOOL, cl.TypeKind.DOUBLE,
                                                    cl.TypeKind.FLOAT):
@@ -1046,7 +1048,7 @@ def array_len(path, flags):
 
 def _scalar(t):
     return t.get_canonical().kind in (cl.TypeKind.INT, cl.TypeKind.LONG, cl.TypeKind.LONGLONG, cl.TypeKind.UINT,
-                                      cl.TypeKind.ULONG, cl.TypeKind.ULONGLONG, cl.TypeKind.SHORT, cl.TypeKind.CHAR_S,
+                                      cl.TypeKind.ULONG, cl.TypeKind.ULONGLONG, cl.TypeKind.SHORT, cl.TypeKind.USHORT, cl.TypeKind.CHAR_S,
                                       cl.TypeKind.SCHAR, cl.TypeKind.UCHAR, cl.TypeKind.BOOL, cl.TypeKind.DOUBLE,
                                       cl.TypeKind.FLOAT)
 
@@ -1659,7 +1661,7 @@ def _apply_passes(path, flags, good):
     for name, fn in array_rewrites.install(list(PASSES)):
         before = path.read_bytes()
         try: k = fn(path, flags)
-        except (AttributeError, IndexError, KeyError, StopIteration, TypeError, UnboundLocalError, ValueError) as e:       # V78: one rule that fails leaves the text to the others
+        except Exception as e:       # V78: one rule that fails leaves the text to the others
             path.write_bytes(before); done.append((name + " failed (" + type(e).__name__ + "):", 1)); continue
         if k and ok and not good():
             if array_rewrites.DEBUG: array_rewrites.refused(path, before, flags, name)
@@ -2772,7 +2774,7 @@ PASSES.insert(PASSES.index(("inline_value", inline_value)) + 1, ("dummy_params",
 
 # ---------------------------------------------------------------- main_split
 _SCALARS = (cl.TypeKind.INT, cl.TypeKind.UINT, cl.TypeKind.LONG, cl.TypeKind.ULONG, cl.TypeKind.LONGLONG,
-            cl.TypeKind.ULONGLONG, cl.TypeKind.BOOL, cl.TypeKind.DOUBLE, cl.TypeKind.FLOAT, cl.TypeKind.SHORT,
+            cl.TypeKind.ULONGLONG, cl.TypeKind.BOOL, cl.TypeKind.DOUBLE, cl.TypeKind.FLOAT, cl.TypeKind.SHORT, cl.TypeKind.USHORT,
             cl.TypeKind.CHAR_S, cl.TypeKind.UCHAR)
 
 

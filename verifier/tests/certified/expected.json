@@ -528,6 +528,12 @@
  "c244_virtual_delete_found.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
+ "c245_recursive_search.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c246_template_and_print.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c24_floats_bits.cpp -fwrapv": {
   "problem": "-ffp-contract=off",
   "result": "NOT_CERTIFIED"
@@ -2907,6 +2913,30 @@
   "line": 10,
   "result": "NOT_CERTIFIED",
   "root": "CHECK_FAIL"
+ },
+ "n483_recursive_search_writes.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`b`",
+  "line": 12,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n484_recursive_search_writes_in_call.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`b`",
+  "line": 13,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
+ },
+ "n485_recursive_search_pointer.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`visit` calls itself, so a pointer made here (a new object, an address",
+  "line": 9,
+  "result": "NOT_CERTIFIED",
+  "root": "CHECK_FAIL"
+ },
+ "n486_template_and_print.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "cannot show that an index on this line is in range",
+  "line": 6,
+  "result": "NOT_CERTIFIED",
+  "root": "NOT_PROVED"
  },
  "n48_impure_nested_call.cpp -fwrapv": {
   "result": "NOT_CERTIFIED",

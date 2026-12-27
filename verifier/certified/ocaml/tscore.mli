@@ -2838,6 +2838,10 @@ val only : oname list -> oname list -> stmt -> bool
 
 val lost : oname list -> stmt -> oname list
 
+val wonly : oname list -> oname list -> stmt -> bool
+
+val wrote : oname list -> stmt -> oname list
+
 val eatoms : expr -> atom list
 
 val batoms : stmt -> atom list
@@ -2893,6 +2897,9 @@ val mark : Zbig.t
 type ctx = ((var list * var) * stmt) * oname list
 
 val call_drop : oname list -> var list -> var list -> var -> stmt -> atom list
+
+val call_gone :
+  oname list -> var list -> var list -> var -> stmt -> atom -> bool
 
 val reopens : oname list -> stmt -> bool
 

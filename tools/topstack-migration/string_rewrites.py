@@ -327,7 +327,11 @@ class Strs:
         head = self.u.text(x)
         if x.kind != K.DECL_REF_EXPR or x.spelling != "cout": self.no(c, f"a string written to `{head}`")
         if not self.u.is_stmt(c): self.no(c, "a print inside an expression")
-        if any(re.search(r"\b(setw|setfill|left|right|quoted)\b", self.u.text(o)) for o in ops): self.no(c, "a string printed with a width")
+        wide = False                                                                        # V95: a width that goes to a number stays with it
+        for o in ops:
+            t = self.u.text(o)
+            if re.search(r"\bquoted\b", t) or wide and _strict(_strip(o).type): self.no(c, "a string printed with a width")
+            wide = re.search(r"\bsetw\b", t) is not None or wide and re.search(r"\b(setfill|left|right|internal|fixed|scientific|setprecision|boolalpha|noboolalpha|hex|dec|oct|showpos)\b", t) is not None
         parts, seg = [], []
         # each part keeps its own text (and the edits inside it): only the `<<` between them change
         prev = x.extent.end.offset; open_ = True; first = True

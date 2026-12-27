@@ -1007,7 +1007,9 @@ def tkey(c):
         # long and long long are one 64-bit type here, as everywhere else in the comparator
         # (the canonical text prints int64_t parameters as long long); template_args fails
         # closed if two definitions of the file come out with the same key
-        return c.spelling + "|" + ",".join(re.sub(r"\blong long\b", "long", a.type.get_canonical().spelling)
+        # (V95) __restrict on the parameter itself is not part of a function's type; the canonical
+        # text leaves it out, and `compare` judges it
+        return c.spelling + "|" + ",".join(re.sub(r"\blong long\b", "long", re.sub(r"\s*\b__restrict$", "", a.type.get_canonical().spelling))
                                            for a in c.get_arguments())
     return c.spelling
 
@@ -1043,6 +1045,16 @@ def tmpl_marks(tu, path, canonical):
             if (len(d) > 1 and (None in ms or len(set(ms)) != len(ms))) or (len(d) == 1 and ms != [None]):
                 raise Mismatch(f"E25: the overloads of the template {g} are not each marked once in the canonical text")
     return by, data
+
+def _std_text_print(f, path):
+    """V95: is it std::operator<<(std::ostream&, const char* or char), declared outside the file?"""
+    ns = f.semantic_parent
+    if f.spelling != "operator<<" or ns is None or ns.spelling != "std" or ns.semantic_parent is None \
+            or "TRANSLATION_UNIT" not in str(ns.semantic_parent.kind) and ns.semantic_parent.spelling != str(path) \
+            or f.location.file is None or f.location.file.name == str(path): return False
+    t = [a.type.get_canonical().spelling for a in f.get_arguments()]
+    return len(t) == 2 and t[0] in ("std::basic_ostream<char> &", "std::basic_ostream<char, std::char_traits<char>> &") and t[1] in ("const char *", "char")
+
 
 def template_args(path, args, names, canonical=False):
     """E14 (V21): for each named top-level declaration of [path] (by tkey, V48), the
@@ -1108,7 +1120,9 @@ def template_args(path, args, names, canonical=False):
             for x in top.walk_preorder():
                 if x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.kind == K.FUNCTION_DECL \
                         and x.referenced.get_num_template_arguments() > 0:
-                    calls.append(spec(x.referenced, lams))
+                    # E14 (V95): `std::cout << ", "` is the library's own function on a text, whatever stands
+                    # around it; the canonical text leaves such prints out, and `compare` checked that they are prints
+                    if not _std_text_print(x.referenced, path): calls.append(spec(x.referenced, lams))
                 # E25 (V48): a reference to an instance of a template of the file names the
                 # definition taking its parameter count, and carries that definition's mark
                 if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.kind == K.FUNCTION_DECL \

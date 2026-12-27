@@ -163805,6 +163805,28 @@ let lost ops s =
   filter (fun o ->
     let a = filter (fun x -> negb ((=) o x)) ops in negb (only a a s)) ops
 
+(** val wonly : oname list -> oname list -> stmt -> bool **)
+
+let rec wonly a l = function
+| SSeq (a0, b) -> (&&) (wonly a l a0) (wonly a l b)
+| SIf (_, a0, b) -> (&&) (wonly a l a0) (wonly a l b)
+| SWhile (_, b) -> wonly a l b
+| SOwner (o, _, _, b) -> wonly a (o :: l) b
+| SAlloc (_, o, _) -> memn o l
+| SStore (_, _) -> false
+| SWriteIdx (o, _, _) -> memn o l
+| STruncate (o, _) -> memn o l
+| SInputOr (_, b) -> wonly a l b
+| SLinkStore (_, _) -> false
+| SCallF (_, _, _, _, b) -> wonly a a b
+| _ -> true
+
+(** val wrote : oname list -> stmt -> oname list **)
+
+let wrote ops s =
+  filter (fun o ->
+    let a = filter (fun x -> negb ((=) o x)) ops in negb (wonly a a s)) ops
+
 (** val eatoms : expr -> atom list **)
 
 let rec eatoms = function
@@ -164153,6 +164175,15 @@ let call_drop ops fr ps dst b =
               (map (fun x -> AV x)
                 (filter (fun x -> negb (memn x fr)) (app ps (mods b))))
               (map (fun x -> AL x) (lost ops b)))
+
+(** val call_gone :
+    oname list -> var list -> var list -> var -> stmt -> atom -> bool **)
+
+let call_gone ops fr ps dst b a =
+  (&&) (is_c a)
+    ((||) ((||) (negb (memn (c_own0 a) ops)) (memn (c_own0 a) (wrote ops b)))
+      (existsb (fun x -> c_dep x a)
+        (dst :: (filter (fun x -> negb (memn x fr)) (app ps (mods b))))))
 
 (** val reopens : oname list -> stmt -> bool **)
 
@@ -164549,8 +164580,9 @@ let rec an flags trk pt0 cx ops ln ds h s =
                  f_line = ln } :: []
           else []) r.a_fs)); a_outs =
      (map (fun d ->
-       dropc is_c (drops (call_drop ops fr (map fst args) dst b) d)) ds);
-     a_recs = []; a_ln = ln }
+       dropc (call_gone ops fr (map fst args) dst b)
+         (drops (call_drop ops fr (map fst args) dst b) d)) ds); a_recs = [];
+     a_ln = ln }
    | SRecur (args, dst) ->
      (match cx with
       | Some c ->
@@ -164572,8 +164604,9 @@ let rec an flags trk pt0 cx ops ln ds h s =
                     0))))); f_own = 0; f_line = ln } :: []
              else []))); a_outs =
         (map (fun d ->
-          dropc is_c (drops (call_drop ops fr (map fst args) dst b0) d)) ds);
-        a_recs = (map snd es); a_ln = ln }
+          dropc (call_gone ops fr (map fst args) dst b0)
+            (drops (call_drop ops fr (map fst args) dst b0) d)) ds); a_recs =
+        (map snd es); a_ln = ln }
       | None -> { a_fs = []; a_outs = []; a_recs = []; a_ln = ln })
    | _ -> { a_fs = []; a_outs = ds; a_recs = []; a_ln = ln })
 

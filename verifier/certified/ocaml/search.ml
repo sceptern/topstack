@@ -238,7 +238,7 @@ let rec an way flags trk pt cx ops ln ds h path s : anr * hint =
     let ms = List.map (fun x -> AV (fst x)) args and bs = batoms b in
     let (r, hint) = invariant way path flags run (fun o d -> seeds d o ms bs) (List.map snd es) in
     ({ a_fs = fmap fst es @ (if reopens ops b then [{ f_kind = 5; f_own = 0; f_line = ln }] else []) @ r.a_fs;
-       a_outs = List.map (fun d -> dropc is_c (drops (call_drop ops fr (List.map fst args) dst b) d)) ds; a_recs = []; a_ln = ln }, hint)
+       a_outs = List.map (fun d -> dropc (call_gone ops fr (List.map fst args) dst b) (drops (call_drop ops fr (List.map fst args) dst b) d)) ds; a_recs = []; a_ln = ln }, hint)
   | _ -> (Fastcore.an flags trk pt cx ops ln ds h s, h)
 
 (* (what could not be shown, the hint for the checker); [None]: out of time *)

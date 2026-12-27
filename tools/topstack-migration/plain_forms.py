@@ -100,6 +100,10 @@ def stream_ops(tu, src, path):
         elif d.kind not in (K.STRUCT_DECL, K.CLASS_DECL) or not _mine(d, path): return None
         ops.setdefault(f.canonical.hash, []).append((f, ps, d))
     if not ops: return None
+    kinds = [fs[0][2].spelling for fs in ops.values()]
+    def part(q):                                                                            # V95: one for vector<int> and one for vector<double>
+        t = q.type.get_canonical(); t = t.get_pointee() if t.kind == TK.LVALUEREFERENCE else t; n = re.match(r"(?:const )?std::(vector|pair)<", t.spelling)
+        return "_" + re.sub(r"\W+", "_", t.get_template_argument_type(0).get_canonical().spelling) if n and kinds.count("topstack_" + n[1]) > 1 else ""
     edits = []
     for h, fs in ops.items():
         for f, ps, d in fs:
@@ -114,9 +118,9 @@ def stream_ops(tu, src, path):
             last = _kids(sts[-1])[0]; ra = sts[-1].extent.start.offset
             if _strip(last).kind == K.DECL_REF_EXPR: edits = [e for e in edits if not ra <= e[0] < sts[-1].extent.end.offset] + [(ra, _semi_end(src, sts[-1].extent.end.offset), "")]
             else: edits.append((ra, last.extent.start.offset, ""))
-            edits.append((f.extent.start.offset, f.get_arguments and next(iter(f.get_arguments())).extent.start.offset, f"void {d.spelling}_print("))
+            edits.append((f.extent.start.offset, f.get_arguments and next(iter(f.get_arguments())).extent.start.offset, f"void {d.spelling}{part(ps[1])}_print("))
             edits.append((ps[0].extent.start.offset, ps[1].extent.start.offset, ""))
-    names = {h: fs[0][2].spelling + "_print" for h, fs in ops.items()}
+    names = {h: fs[0][2].spelling + part(fs[0][1][1]) + "_print" for h, fs in ops.items()}
     if any(re.search(rb"\b" + n.encode() + rb"\b", src) for n in names.values()): return None
     done = set()
     for s in _stmts(tu, path):
@@ -1088,6 +1092,9 @@ def idle_stream_ops(tu, src, path):
 _INT = {"bool": (0, 1), "char": (0, 1), "signed char": (0, 1), "unsigned char": (0, 1), "short": (0, 1), "unsigned short": (0, 1), "int": (0, 1), "unsigned int": (1, 0), "long": (2, 1), "long long": (2, 1), "unsigned long": (3, 0), "unsigned long long": (3, 0)}
 
 
+_UNSIGNED = ("unsigned int", "unsigned long", "unsigned long long")
+
+
 @_again
 def mixed_updates(tu, src, path):
     """`total += count * v[k];` where the right side is unsigned long and total is not: C++ adds as unsigned long and converts back, which is written out."""
@@ -1099,6 +1106,8 @@ def mixed_updates(tu, src, path):
         while y.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR) and len(_kids(y)) == 1: y = _kids(y)[0]
         U = y.type.get_canonical().spelling.replace("const ", "")
         if T not in ("int", "unsigned int", "long", "long long", "unsigned long") or U not in _INT or op not in ("+=", "-=", "*=", "/=", "%=") or not _pure(l, src): continue
+        if T in _UNSIGNED and U in ("int", "long", "short", "signed char", "char") and _INT[U][0] <= _INT[T][0] and not re.fullmatch(r"\(?\s*\d+\s*\)?", _txt(src, r)):      # V95: C++ converts the number first
+            return [(r.extent.start.offset, r.extent.end.offset, f"static_cast<{T}>({_txt(src, r)})")]
         if _INT[U][0] <= _INT[T][0]: continue
         C = {1: "unsigned int", 2: "long", 3: "unsigned long"}[_INT[U][0]]
         return [(s.extent.start.offset, s.extent.end.offset, f"{_txt(src, l)} = static_cast<{T}>(static_cast<{C}>({_txt(src, l)}) {op[0]} ({_txt(src, r)}))")]

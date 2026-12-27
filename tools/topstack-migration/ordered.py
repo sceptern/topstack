@@ -259,7 +259,7 @@ def _convert(u, path, kd):
                     elif z not in ("!=0", ">0", ">=1", "==1"): raise Refuse("a count compared")
                     edits.append((s1, q.extent.end.offset, ""))
                 edits += [(s0, a[0].extent.start.offset, f"{no}topstack_has_{N}({bt}, ")]; continue
-            if m == "at" and len(a) == 1 and ismap and b"catch" not in src and not (u.up(call) is not None and (u.up(call).kind in (K.UNARY_OPERATOR, K.COMPOUND_ASSIGNMENT_OPERATOR) or u.up(call).kind == K.BINARY_OPERATOR and u.op(u.up(call)) == "=" and u.up(call).extent.start.offset == s0 or u.up(call).spelling in ("operator=", "operator+="))):
+            if m == "at" and len(a) == 1 and ismap and b"catch" not in src and not (u.up(call) is not None and (u.up(call).kind == K.UNARY_OPERATOR or u.up(call).kind == K.COMPOUND_ASSIGNMENT_OPERATOR and u.up(call).extent.start.offset == s0 or u.up(call).kind == K.BINARY_OPERATOR and u.op(u.up(call)) == "=" and u.up(call).extent.start.offset == s0 or u.up(call).spelling in ("operator=", "operator+="))):
                 use(N, "get"); edits += [(s0, a[0].extent.start.offset, f"topstack_get_{N}({bt}, ")]; continue                      # V85
             if m == "contains" and len(a) == 1: use(N, "has"); edits += [(s0, a[0].extent.start.offset, f"topstack_has_{N}({bt}, ")]; continue
             if m == "find" and len(a) == 1:
@@ -283,7 +283,7 @@ def _convert(u, path, kd):
         if c.kind == K.CALL_EXPR and c.spelling in ("operator==", "operator!=") and len(list(c.get_arguments())) == 2 and _kind(list(c.get_arguments())[0].type) == kd: raise Refuse("two compared")
         if c.kind == K.CALL_EXPR and c.referenced is not None and not _mine(c.referenced, path) and c.referenced.kind != K.CONSTRUCTOR and not c.spelling.startswith("operator") and any(_kind(x.type) == kd or is_it(x.type) for x in c.get_arguments()): raise Refuse(f"handed to {c.spelling}")
     if "unordered" in kd and walked: raise Refuse("the program goes through it, and its order would show")
-    if kd in ("map", "unordered_map") and not walked and not any(c.kind == K.FIELD_DECL and _kind(c.type) == kd for c, _ in _walk(u.tu.cursor)) and all(all(t[0] != "std::string" and "{" not in t[2] for t in T) for N, T in info.values()): raise Refuse("a HashMap does")
+    if kd in ("map", "unordered_map") and not walked and not any(c.kind == K.FIELD_DECL and _kind(c.type) == kd for c, _ in _walk(u.tu.cursor)) and all(all(t[0] != "std::string" and "{" not in t[2] for t in T) for N, T in info.values()) and not any({"get", "add", "find"} & set(used.get(N, ())) for N, T in info.values()): raise Refuse("a HashMap does")
     # the helpers, each before what uses it
     out, ahead = [], {"put": ("slot",), "add": ("has", "slot"), "remove": ("find",), "get": ("find",), "has": (), "find": (), "slot": ()}
     first = min([f.extent.start.offset for f in u.fns] + [c.extent.start.offset for c in u.tu.cursor.get_children() if _mine(c, path) and c.kind in (K.CLASS_DECL, K.STRUCT_DECL, K.VAR_DECL, K.NAMESPACE)] or [0])

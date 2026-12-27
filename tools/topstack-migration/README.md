@@ -274,8 +274,16 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
 - (V78) A rule that fails is skipped; it used to end the conversion. A function whose last statement is a call of itself with the `return` forgotten
   returns that call, and the tool says so.
 
+- (V95) **Pointers that several functions change** (`cells.py`): `Node*& last` and `Node** last` in a recursive function, or beside another result, go through a
+  small node that holds the pointer. In a loop that node is freed again. A recursive function may change the program's global pointers.
+- (V95) **Everyday forms** (`common_forms.py`, which lists them all): functions given to functions (`sum(4, square)`, by pointer or `std::function`); class templates
+  with their methods outside; `std::next_permutation`, `std::unique`, `assign` and `insert` of ranges; `s.find(t)`, `s.compare(t)`, `std::setw` on a text; constant tables
+  of texts or structs; global and static texts and vectors that change; `const char*` that is only read; `std::vector<int>*` parameters; loops from `rbegin`.
+- (V95) Fixed: a comment after an `#include` made the tool drop a program's whole vector conversion; so did `a.push_back(b.back())`. C++20's `Point(1, 2)` of a plain
+  struct made every rule fail.
+
 Not converted: arrays of `std::complex`; iterators kept in variables across changes, `splice`; pointer arithmetic on arrays (`a + k`
-handed on); exceptions; most templates; virtual functions; `std::map` with a comparison of its own.
+handed on); exceptions; some templates; virtual functions; `std::map` with a comparison of its own.
 
 Every rewrite keeps the program's behaviour, except that a failed `push` or an added null test
 stops where the original would run out of memory or crash. The tool still adds null tests for

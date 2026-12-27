@@ -1807,13 +1807,13 @@ def split_fields(path, flags):
     if u.errs: return 0
     edits = []
     for d, _ in _walk(u.tu.cursor):
-        if d.kind not in (K.STRUCT_DECL, K.CLASS_DECL) or not _mine(d, path) or not d.is_definition(): continue
+        if d.kind not in (K.STRUCT_DECL, K.CLASS_DECL, K.CLASS_TEMPLATE) or not _mine(d, path) or not d.is_definition(): continue
         rows = {}
         for f in d.get_children():
             if f.kind == K.FIELD_DECL and _mine(f, path): rows.setdefault(f.extent.start.offset, []).append(f)
         for a, fs in rows.items():
-            b = fs[-1].extent.end.offset; t = re.match(r"(?:std::)?(?:vector|string|deque|list|map|unordered_map|set|unordered_set)\b", u.src[a:b].decode(errors="replace"))
-            if len(fs) < 2 or not t or fs[0].type.get_canonical().kind != TK.RECORD or any(f.type.spelling != fs[0].type.spelling for f in fs): continue
+            b = fs[-1].extent.end.offset; t = re.match(r"(?:std::)?(?:vector|string|deque|list|map|unordered_map|set|unordered_set|stack|queue|priority_queue|multiset|multimap)\b", u.src[a:b].decode(errors="replace"))
+            if len(fs) < 2 or not t or d.kind != K.CLASS_TEMPLATE and fs[0].type.get_canonical().kind != TK.RECORD or any(f.type.spelling != fs[0].type.spelling for f in fs): continue
             head = u.src[a:fs[0].location.offset].decode(errors="replace").rstrip()
             names = [u.src[f.location.offset:f.extent.end.offset].decode(errors="replace").strip() for f in fs]
             if head.endswith(("*", "&")) or u.src[b:b + 1] != b";" or not all(re.fullmatch(r"\w+", n) for n in names): continue
@@ -2636,7 +2636,7 @@ def _vectors_to_bufs(path, flags, only, groups):
             if p.spelling == "operator=" and u.is_stmt(p) and len(args) == 2 and _strip(args[0]).hash == c.hash and f is not None and fail_of(f):
                 r = _strip(args[1]); ind = _indent_at(src, p.extent.start.offset); s0, s1 = _whole(u, p)
                 il = next((x for x, _ in _walk(args[1]) if x.kind == K.INIT_LIST_EXPR), None)
-                if il is not None and u.text(args[1]).startswith("{"):
+                if il is not None and re.match(r"(?:std::vector\s*<[^{}()]*>\s*)?\{", u.text(args[1])):
                     g.edit(k, s0, s1, f"{nm}.clear();\n{ind}" + pushes(k, nm, _kids(il), fail_of(f), ind)); continue
                 if r.kind == K.DECL_REF_EXPR and key(r.referenced) in keys and key(r.referenced) != k and T not in structs:
                     join(k, key(r.referenced)); t = fresh(src, "x")
@@ -2678,7 +2678,7 @@ def _vectors_to_bufs(path, flags, only, groups):
 def _line_start(src, o):
     """The start of the line at o, before any comment lines directly above it."""
     s = src.rfind(b"\n", 0, o) + 1
-    m = re.search(rb"(?:/\*(?:(?!\*/).)*\*/[ \t]*\n|(?:[ \t]*//[^\n]*\n)+)\Z", src[:s], re.S)
+    m = re.search(rb"(?:/\*(?:(?!\*/).)*\*/[ \t]*\n|(?:(?:(?<=\n)|(?<![\s\S]))[ \t]*//[^\n]*\n)+)\Z", src[:s], re.S)
     return m.start() if m else s
 
 
@@ -3030,4 +3030,14 @@ def install(passes):
     passes.insert(at("text_numbers"), ("string_ops", string_ops.string_ops))
     passes.insert(at("text_numbers"), ("read_chars", string_ops.read_chars))
     passes.insert(at("static_locals"), ("returned_texts", string_ops.returned_texts))
+    import cells, common_forms as cof                                                               # V95
+    passes.insert(at("lone_virtuals"), ("direct_ctors", cof.direct_ctors))
+    passes[0:0] = [(f.__name__, f) for f in (cof.paren_lists, cof.std_names, cof.listed_loops, cof.named_lists, cof.made_texts, cof.number_params, cof.literal_names, cof.text_params, cof.shared_arrays, cof.inline_words, cof.range_names, cof.range_puts, cof.uniques, cof.padded_texts, cof.vector_orders, cof.min_lists, cof.vector_ptr_params, cof.permutations, cof.compares, cof.finds, cof.reversed_results, cof.const_fields, cof.value_results, cof.bool_tests, cof.moves, cof.number_locals, cof.array_sizes, cof.const_texts, cof.passed_texts, cof.struct_tables, cof.array_ranges, cof.choice_places, cof.best_elements, cof.lent_letters, cof.reverse_loops, cof.copied_params, cof.range_tests, cof.template_methods, cof.default_members, cof.same_named_templates, cof.printed_templates)]
+    passes.insert(at("flat_namespaces") + 1, ("function_params", cof.function_params)); passes.insert(at("strs"), ("letter_steps", cof.letter_steps)); passes.insert(at("strs"), ("float_tests", cof.float_tests)); passes.insert(at("strs"), ("lent_letters", cof.lent_letters)); passes.insert(at("strs"), ("plain_tables", cof.plain_tables)); passes.append(("math_steps", cof.math_steps)); i = at("write_instances") + 1
+    passes[i:i] = [(f.__name__, f) for f in (cof.string_names, cof.std_names, cof.made_texts, cof.number_params, cof.range_names, cof.uniques, cof.range_puts, cof.permutations, cof.compares, cof.finds, cof.padded_texts, cof.vector_orders, cof.best_elements, cof.reversed_results, cof.bool_tests, cof.default_members, cof.popped_values, cof.value_results, cof.vector_ptr_params, cof.copied_params, cof.range_tests)]      # what a template's text held
+    passes.insert(at("vectors_to_bufs"), ("range_puts", cof.range_puts)); passes.insert(at("vectors_to_bufs"), ("moved_elements", cof.moved_elements))
+    i = at("assert") + 1; passes[i:i] = [("range_names", cof.range_names), ("min_lists", cof.min_lists), ("permutations", cof.permutations), ("compares", cof.compares), ("finds", cof.finds), ("bool_tests", cof.bool_tests)]      # what stood in an assert
+    passes.insert(at("ref_field_args") + 1, ("pointer_cells", cells.pointer_cells)); passes.insert(at("valued_ref_params"), ("recursive_cells", cells.recursive_cells))
+    passes.insert(at("lists_as_vectors") + 1, ("passed_texts", cof.passed_texts))                       # what was a deque
+    passes.insert(at("chain_reads"), ("global_cell", cells.global_cell)); passes.append(("letter_steps", cof.letter_steps)); passes.append(("double_nots", cof.double_nots))
     return passes
