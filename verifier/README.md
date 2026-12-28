@@ -29,6 +29,8 @@ topstack_launcher.py    compiler launcher for CMake/Make: every TopStack file mu
 auto_restrict.py        marks buffer and pool reference parameters `__restrict` for the launcher
 astcmp.py               the trusted AST comparator (printed canonical C++ vs your code)
 virtual_calls.py        virtual functions: certifies a copy of the file without them (V91, V93, trusted)
+everyday.py             ordinary C++ spellings: certifies a copy of the file in the checker's words (V98, trusted)
+suggest.py              tries which tests would make a refused file certify (V98, untrusted)
 clangutil.py            small libclang helpers (which files use TopStack)
 translation_evidence.py translation certificates (--emit-certificate, --replay-certificate)
 run_tests.py            the quick checks (what CI runs)
@@ -96,6 +98,23 @@ source.
 
 ## The certified subset
 
+You can write ordinary C++ (V98). These are not in the table below because the verifier reads them as something that is: `everyday.py` (trusted) makes a
+copy of the file, on the same lines, with each written the longer way, and the copy goes through the usual check. What you compile is your file.
+
+| You write | It is read as |
+|---|---|
+| any `for` (`<=`, down, by 2, `size_t`, two counters, no head, `i < b.size()`) | the variable, then a `while` |
+| `do { } while (c);` | `while (true)` with the test at its end |
+| `switch` whose cases end in `break`, `return` or `continue` (the last one may just end) | `if` ... `else if` |
+| `if (int x = f(); x > 0)`, `int a = 1, b = 2;` | one declaration each, before it |
+| `const Node* p`, `const GrowBuf<int>& b`, `int get() const` | the same without `const` |
+| `const Str& s`, `const int& n`, where nothing can change what it names | a copy |
+| `assert(c);` | `if (!(c)) std::abort();` (nothing with `-DNDEBUG`) |
+| `std::swap(a[i], a[j]);`, `std::max(x, y)`, `std::min(x, y)` on numbers | three assignments, `? :` |
+| `printf("%d", a[i]);`, `std::cout << p->v;` | the value in a variable first |
+| `enum`, `enum class` | `int` |
+| two variables with one name in a function | two names |
+
 | Area | Supported |
 |---|---|
 | Scalars | `int`, `char`, `bool`, `unsigned`, `long long`, `unsigned long long`, `signed char`, `unsigned char`, `short`, `unsigned short` (and their `<cstdint>` names, `size_t`), `float`, `double`. Implicit conversions must keep the value; otherwise `static_cast` (to `char` too, V69, where the direct proof covers the file) |
@@ -107,7 +126,7 @@ source.
 | `SlotPool<T>` | `make`, `make_index`, `free`, `free_index`, `index_of`, `pool[i]`; passed to functions by reference |
 | `HashMap<K, V>` (V65) | scalar keys and values, as a local or a `HashMap<K, V>&` parameter: `if (!m.put(k, v)) return ...;`, `V x = m.get_or(k, d);`, `bool x = m.contains(k);`, `m.remove(k);`, `m.size()`, `m.clear()`. Checked as a GrowBuf of key-value pairs (nothing in the subset can see the table's order) |
 | `SlotArray<T>` (V68) | scalar or plain-struct items, as a local, a global, a field or a `SlotArray<T>&` parameter: `if (!s.resize(n)) return ...;`, `has`, `get` (read, written or by field), `emplace`, `erase`, `mark`, `set_mark`, `truncate`, `clear`, `size`, `count`. No index needs a test: SlotArray stops the program on a bad one. Not `for_each`, `marks()`, references to items or captures |
-| `Str` (V69) | a string as a local, a parameter by value or `Str&`, a result, a field of a struct in a GrowBuf or of a heap object, a `GrowBuf<Str>`, and a root's `Str` parameter. Made from a literal, `copy()`, `substr`, `+` or `Str::keep`; `+=` (not `append` or `push_back`), `append_int`, `pop_back`, `clear`, `truncate`, `reserve`, `free`; `size`, `empty`, `find`, `alive`, the comparisons, `write(stdout)`. These changes and `write` go through a variable (`topstack::Str w = v[k];` names the same string). `s[i]` needs `i` in range, proved or tested (`if (i >= 0 && i < s.size())`); a call or a change through any other name makes the size unknown again, a `+=` can only raise it. Everything else is checked by the library itself, a freed string included. Only the direct proof covers it, not Goose. Not `view()`, `reader()`, `for (char c : s)`, `const Str&`, global strings, captures, or a `HashMap` with `Str` keys |
+| `Str` (V69) | a string as a local, a parameter by value or `Str&`, a result, a field of a struct in a GrowBuf or of a heap object, a `GrowBuf<Str>`, and a root's `Str` parameter. Made from a literal, `copy()`, `substr`, `+` or `Str::keep`; `+=` (not `append` or `push_back`), `append_int`, `pop_back`, `clear`, `truncate`, `reserve`, `free`; `size`, `empty`, `find`, `alive`, the comparisons, `write(stdout)`. These changes and `write` go through a variable (`topstack::Str w = v[k];` names the same string). `s[i]` needs `i` in range, proved or tested (`if (i >= 0 && i < s.size())`); (V98) the size is known from a literal, through `+`, `+=`, `copy()`, a call and a return; a change through another name makes it unknown again, except that `+=` can only raise it. Everything else is checked by the library itself, a freed string included. Only the direct proof covers it, not Goose. Not `view()`, `reader()`, `for (char c : s)`, `const Str&`, global strings, captures, or a `HashMap` with `Str` keys |
 | `SlotPool<Tracked<T>>` + `SafePtr<T>` | `make_index`, `SafePtr<T> s(pool[i])`, `*s`, `*s = e`, `s.alive()`, `*pool[i]`, `free_index`: a stale handle is TopStack's rule_violation, never a wrong value |
 | `RecordBuf<K...>` | `push`, `for_each`, `edit`, `clear`, `empty`; `mark`/`truncate` for records without `Text` or `Array` fields; `bytes()` right before a push and `read_at` of that offset; `Text` fields; `Array<T, Len>` fields (pushed as `{e1, e2}`, read with `a[i]`, `a.size()`, written with `a.set(i, v)`) |
 | Input and ordinary code | `std::cin >> x`; islands (ordinary C++ statements that touch no TopStack state) in any function (V76). (V70) Where the direct proof covers the file, an island may set `float`, `double`, `unsigned` and 64-bit variables as well as `int` ones, and `std::cin >> x` reads them too. An island may call a function of the file that takes or returns a pointer certified code never holds (`static FILE*& input() {...}`): it stays ordinary code, and may not reach certified code again or name a global certified code uses |
@@ -198,7 +217,7 @@ virtual call tests the kind. The copy goes through the usual check; what you com
   objects or of pointers to them (a struct with the pointer in it works), `char*` and `Str` fields, methods that return a reference, classes in headers, parallel calls in the same file.
 - **Refused:** a virtual call in a constructor, `this` handed on in one, multiple and virtual inheritance, destructors that do something, copying or assigning objects, casts,
   `dynamic_cast`, `typeid`, pointers to members, giving an object to a template.
-- A method that nothing calls isn't checked; the report names it (`NOT CHECKED`). A family that only ordinary code uses stays ordinary code.
+- A method that nothing calls isn't checked; the report names it. A family that only ordinary code uses stays ordinary code.
 
 **Pointer programs without Goose (V68).** When Goose refuses a file, its roots are also tried with
 the proof in `topstack_proofs/proofs/Arena.v`: every pointer followed is null-tested, and what it
@@ -244,8 +263,9 @@ these trusted items:
 - About 650 lines of trusted Python: the AST comparator and island confinement
   (`astcmp.py`); and in `certify.py`, the file, header, flag, name, typedef and glue rules,
   and the header pins.
-- For files with parallel calls or virtual functions, the rewriting in `parallel.py`, `slot_arrays.py` and `virtual_calls.py`: that the original
-  does what the copy they certify does. `topstack_proofs/experiments/virtual` compares the two on random class families.
+- For files with parallel calls, virtual functions or the spellings above, the rewriting in `parallel.py`, `slot_arrays.py`, `virtual_calls.py` and
+  `everyday.py`: that the original does what the copy they certify does. `topstack_proofs/experiments/virtual` and `experiments/everyday` compare the two
+  on random programs.
 - An LP64 target (x86-64 Linux): `long` and `long long` are 64 bits (checked per file).
 - clang 18's parser, used by the comparator; the build rules keep clang and the real compiler
   on the same text (no conditional compilation, every `#include` before the first `#define`).
@@ -308,6 +328,23 @@ bad line 6: UNSUPPORTED - `b.push(n)`: an allocation can fail, so its result is 
   `if (!b.push(...)) return;`
 shadow line 12: MISMATCH - this name refers to a different variable than in the checked code
 ```
+
+### Which tests are enough (V98)
+
+If only indexes, divisions and pointers are left, the verifier also tries the tests it names, on a copy, and tells you which of them are enough:
+
+```
+bank.cpp: NOT_CERTIFIED (3 of 4 functions proved)
+  not proved:
+    line 31, pay: cannot show that `to` is between 0 and `accounts.size()` - 1 here; test it first: `if (to >= 0 && to < accounts.size())`
+    ...
+  with these 2 tests it certifies (tried on a copy; your file is as it was, and what to do when a test fails is up to you):
+    line 31, pay: `to >= 0 && to < accounts.size()` before it
+    line 40, main_loop: `if (n < 1 || n > 1000000) return;` where n comes in
+```
+
+It never changes your file. Often one test where a value comes in replaces several further on, and if a test can't fail in your program, say so with a
+better limit at the start. This takes at most a minute and a half more (`TOPSTACK_SUGGEST_SECONDS`). The code is `suggest.py`, which no verdict depends on.
 
 ### Deleting a node you found (V94)
 
@@ -384,19 +421,21 @@ can only describe rules the checker has.
   `-fstack-clash-protection` and on each thread's stack having a guard page.
 - **Spelling** is free within the comparator's equivalences and the forms the subset has.
   `NULL` is read as `nullptr` wherever C++ converts it to a pointer (V56, E26).
-  Forms it lacks must be rewritten: a loop from a computed start as a loop from 0, a loop
-  with `<=` or a step other than 1 as a `while`.
-- **A refused file, function by function** (V96): `certify.py file.cpp --functions ...` adds which functions are proved and what stops
-  each of the others. The verdict stays `NOT_CERTIFIED`. A function is `proved` if the whole file is followed and every open line is in
-  other functions, or if a temporary copy of the file is `CERTIFIED`: the copy leaves out the functions that aren't proved, and calls each
-  of the others with any values (numbers, buffers and texts of any length, lists of any length or null, an object after any calls of its
-  methods). Globals and private fields that the left-out code changes can hold anything too. It means: safe as long as the rest of the
-  program is right. Code that isn't proved can still write where it shouldn't, or hand over a pointer that is no longer good. It takes from
-  half a minute to a few minutes, and gives up after five. The code is `by_function.py`, which no verdict depends on.
-- **Ordinary statements are not proved, and the report lists them** (V89): `NOT PROVED: 1 statement of ordinary C++, which can
-  still go wrong, at line 9`. `CERTIFIED` means the TopStack code never faults, whatever those lines compute. They can still crash by
+  What `everyday.py` reads is listed above the table of the subset. Not there: a `case` that runs into the next, `goto`,
+  a comma in a condition, and functions that use a macro of the file.
+- **The report** (V97) has one shape for every file: the verdict with how many functions are proved, `not proved:` with a line and a reason
+  each, what the proof leaves out, warnings, and the names of what is proved. `--json` has all of it, and how each root was proved.
+- **A refused file can have proved functions** (V96). The verdict stays `NOT_CERTIFIED`. A function counts if the whole file is followed and
+  every open line is in other functions, or if a temporary copy of the file is `CERTIFIED`: the copy leaves out the functions that aren't
+  proved, and calls each of the others with any values (numbers, buffers and texts of any length, lists of any length or null, an object
+  after any calls of its methods). Globals and private fields that the left-out code changes can hold anything too. The first way costs
+  nothing and is always reported. The second is for files with code outside the subset; `--functions` asks for it, since it takes from half a
+  minute to a few minutes (at most five). It means: safe as long as the rest of the program is right. Code that isn't proved can still write
+  where it shouldn't, or hand over a pointer that is no longer good. The code is `by_function.py`, which no verdict depends on.
+- **Ordinary statements are not proved, and the report lists them** (V89): `not part of the proof: ordinary C++ at line 9, which
+  can still go wrong`. `CERTIFIED` means the TopStack code never faults, whatever those lines compute. They can still crash by
   themselves, like `int a = v[500000];` on a `std::vector`. (V91: a call of a virtual function is no longer such a statement.) Statements that
-  only read or print plain values are counted, not listed. Only a file without this line is proved apart from its input and output.
+  only read or print plain values are not listed. Only a file without this line is proved apart from its input and output.
 - **An island is all-or-nothing per statement.** A statement that mixes TopStack memory with
   ordinary code (`b.push(v[i])`) must be split (`int t = v[i]; b.push(t);`). Islands are
   allowed only in roots and `bool` helpers, and the TopStack variables an island assigns or

@@ -66,7 +66,7 @@ original() {     # c22 and c36 are C, and not C++ at all
   elif [ "$1" = c36_modern_c ]; then "${CC:-cc}" -x c -std=gnu2x -w "$here/$1.cpp" -o "$out/$1.orig"
   else "$cxx" "${flags[@]}" "$here/$1.cpp" -o "$out/$1.orig"; fi
 }
-for b in c1_arrays c2_vectors c3_list_idioms c4_objects_and_queues c5_strings c6_maps c7_heap_arrays c8_array_classes c10_map_find c11_struct_arrays c12_tree c13_list_class c14_queue_class c16_std_string c17_strings_in_structs c19_small_forms c20_c_program c21_out_of_memory c22_old_c c23_c_forms c24_idioms c25_iterators c26_lists c27_maps_sets c28_vector_results c29_c_stack c30_pointer_tables c34_arena c35_lookups c36_modern_c c37_links c38_trie c39_hash_map c40_c_strings c41_c_heap c42_realloc c43_objects c44_sorts c45_text_numbers c46_smart_nodes c47_small_links c49_string_ops c50_read_strings c51_heads c53_read_chars c56_growing_c_stack c57_matrix_in_struct c58_counted c59_default_text c60_accessors c61_parser c62_hash_table c63_ast_arena c64_pmr_list c65_events c66_queens c67_erases c68_primes c69_recursive_results c71_shared_pointers c72_shared_c_pointers c73_two_pointers c74_phrases c75_global_texts c76_struct_tables c77_read_texts c78_class_templates c79_more_phrases; do
+for b in c1_arrays c2_vectors c3_list_idioms c4_objects_and_queues c5_strings c6_maps c7_heap_arrays c8_array_classes c10_map_find c11_struct_arrays c12_tree c13_list_class c14_queue_class c16_std_string c17_strings_in_structs c19_small_forms c20_c_program c21_out_of_memory c22_old_c c23_c_forms c24_idioms c25_iterators c26_lists c27_maps_sets c28_vector_results c29_c_stack c30_pointer_tables c34_arena c35_lookups c36_modern_c c37_links c38_trie c39_hash_map c40_c_strings c41_c_heap c42_realloc c43_objects c44_sorts c45_text_numbers c46_smart_nodes c47_small_links c49_string_ops c50_read_strings c51_heads c53_read_chars c56_growing_c_stack c57_matrix_in_struct c58_counted c59_default_text c60_accessors c61_parser c62_hash_table c63_ast_arena c64_pmr_list c65_events c66_queens c67_erases c68_primes c69_recursive_results c71_shared_pointers c72_shared_c_pointers c73_two_pointers c74_phrases c75_global_texts c76_struct_tables c77_read_texts c78_class_templates c79_more_phrases c80_string_groups c81_padded_letters c83_default_copies c84_copied_line c85_whole_floats; do
   python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
     --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes \
     -- "${flags[@]}" > "$out/$b.auto.log" 2>&1
@@ -85,7 +85,7 @@ grep -q "topstack::OptRef16<T>" "$out/c47_small_links.auto.cpp" && ok "c47_small
   [ $rc = 134 ] && ok "c21_out_of_memory: stops" || bad "c21_out_of_memory: rc $rc"
 fi
 # 5b. Rewrites that once changed the output, in programs that need not certify.
-for b in c15_same_output c18_lambda_return c31_same_again c33_rows c48_array_in_struct c52_fill_table c54_input_state c70_moved_cursor; do
+for b in c15_same_output c18_lambda_return c31_same_again c33_rows c48_array_in_struct c52_fill_table c54_input_state c70_moved_cursor c82_container_groups; do
 python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
   --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes \
   -- "${flags[@]}" > "$out/$b.auto.log" 2>&1

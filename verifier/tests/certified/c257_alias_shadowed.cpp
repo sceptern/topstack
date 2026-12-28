@@ -1,3 +1,4 @@
+// V98: refused before for its form (V98 reads these loops and names).
 #include <topstack/grow_buf.hpp>
 
 // A reference to a local, then a new local of the referenced name in an inner block:

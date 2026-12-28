@@ -282,6 +282,13 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
 - (V95) Fixed: a comment after an `#include` made the tool drop a program's whole vector conversion; so did `a.push_back(b.back())`. C++20's `Point(1, 2)` of a plain
   struct made every rule fail.
 
+- (V97) **What must change together** (`flow.py`): variables, parameters, fields and results are linked where one statement uses two of them. One use without a form
+  holds back only what is linked to it: other strings, maps, sets, lists and rows of the program still change. A string given to a stream, read from one, or printed with
+  `std::setw` is copied into a `std::string` for that one statement, so the string itself can be a `topstack::Str`.
+  Where a statement copies a string anyway (`all.push_back(Event{line, y})`), the two sides aren't linked: one can stay and the other change, and the characters go over at that copy.
+  When a program changed only in part and isn't certified, the tool also tries it with those strings and containers left alone, and keeps that if it is certified.
+- (V97) Fixed: a string built with `push_back` and printed after `std::setw` was padded as single letters.
+
 Not converted: arrays of `std::complex`; iterators kept in variables across changes, `splice`; pointer arithmetic on arrays (`a + k`
 handed on); exceptions; some templates; virtual functions; `std::map` with a comparison of its own.
 

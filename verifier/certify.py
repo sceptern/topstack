@@ -73,6 +73,7 @@ def kids(c):
     return res
 import astcmp
 import parallel
+import everyday
 import virtual_calls
 import translation_evidence as evidence
 
@@ -3373,7 +3374,9 @@ def open_accesses(src: Path, path: Path, tu, direct_only=True, how="fails") -> l
     """V67 (untrusted, advisory): every index and division the bounds prover could not show,
     with its source line and a test that would settle it."""
     found, hints, ptrs = {}, [], []
-    for l in tscert_lines(how, src):
+    said = tscert_lines(how, src)
+    if how == "openidx" and any(l.startswith("OPEN\t") for l in said): said += [l for l in tscert_lines("fails", src) if l.startswith("HINT\t")]       # V98
+    for l in said:
         f = l.split("\t")
         if len(f) == 3 and f[0] == "PTR": ptrs.append(int(f[2]))
         if len(f) == 7 and f[0] == "HINT": hints.append(f[1:])
@@ -3532,7 +3535,7 @@ def signature(text: str) -> str:
 
 def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Path | None = None, *, native=False,
             emit_certificate: Path | None = None, replay=None, summaries: Path | None = None,
-            summary_out: Path | None = None) -> dict:
+            summary_out: Path | None = None, respell=True) -> dict:
     flags = normalize_flags(flags)
     sysinc = system_includes(cxx)
     roots = [Path(d).absolute() for d in sysinc[1::2]]
@@ -3555,6 +3558,15 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
         ds = list(source_declarations(path, tu))
         fs, ss = certified_sets([c for c in ds if c.kind == K.FUNCTION_DECL and c.is_definition()], [c for c in ds if c.kind in (K.STRUCT_DECL, K.CLASS_DECL) and c.is_definition()], include)
         return [*fs, *ss]
+    if respell and emit_certificate is None and replay is None and not header_problems and (found := everyday.respelled(tu, path, include, certified_code, args)):      # V98, TRUSTED: everyday.py
+        more = dict(native=native, summaries=summaries, summary_out=summary_out)
+        r = everyday.certify_respelled(certify, path, include, goose, cxx, flags, keep, found, **more)
+        if r["result"] == "CERTIFIED" and not rep["problems"]: return r
+        as_written = certify(path, include, goose, cxx, flags, keep, respell=False, **more)
+        if as_written["result"] != "CERTIFIED" and not rep["problems"]: return r
+        out = set((as_written.get("ordinary") or {}).get("lines", ()))         # what is known to be open in the ordinary C++ beside the proof: only the report and suggest.py use it
+        as_written["outside"] = [o for o in r.get("open") or () if o["line"] in out]; as_written["_copy"] = r
+        return as_written
     if (virt := virtual_calls.calls(tu, path, include, certified_code)):      # V91, TRUSTED: virtual_calls.py. Before the parallel calls: a task's rules don't know them
         if emit_certificate is not None or replay is not None: rep["problems"].append("translation certificates don't cover virtual functions")
         if parallel.calls(tu, path): rep["problems"].append("virtual functions and parallel calls in one file aren't supported yet")
@@ -4257,7 +4269,7 @@ def certify_cached(path: Path, include: Path, goose: str, cxx="g++", flags=(), *
         if summary_out is not None and d.get("summary") is not None:
             write_if_changed(summary_out, d["summary"])
         return rep
-    rep = run()
+    rep = run(); rep.pop("_copy", None)
     summary = summary_out.read_text() if summary_out is not None and rep.get("result") == "CERTIFIED" \
         and summary_out.is_file() else None
     Path(cache).mkdir(parents=True, exist_ok=True)
@@ -4265,15 +4277,69 @@ def certify_cached(path: Path, include: Path, goose: str, cxx="g++", flags=(), *
     tmp.write_text(json.dumps({"rep": rep, "summary": summary})); os.replace(tmp, entry)
     return rep
 
-def function_report(path: Path, include: Path, goose: str, cxx, flags, rep: dict) -> dict | None:
-    """V96 (untrusted, advisory): by_function.py. It never changes the verdict."""
+def report_text(source, r) -> str:
+    """The report people read, in one shape whatever the verdict (V97): the verdict, what is not proved and why, what the
+    proof leaves out, warnings, and what is proved. --json has all of it, and how each root was proved."""
+    fr = r.get("functions") or {}
+    ok, no, res = fr.get("proved", []), fr.get("open", []), r["result"]
+    n = len(ok) + len(no)
+    out = [f"{source}: {res}" + (f" ({len(ok)} of {n} functions proved)" if n else "") + (" (stored verdict)" if r.get("cached") else "")]
+    if res == "ORDINARY": return out[0] + "\n  it uses no TopStack, so there is nothing to certify"
+    def row(line, name, why): return f"    line {line}" + (f", {name}" if name else "") + ": " + why.replace("outside the certified subset: ", "not supported: ")
+    rows, seen = [], set()
+    for x in no:
+        rows.append(row(x["at"], x["function"], x["why"])); seen |= {(x["at"], x["function"]), x["at"]}
+    if res != "CERTIFIED":
+        for x in r["roots"]:
+            if x["status"] != "CERTIFIED" and (x["line"], x["function"]) not in seen and x["line"] not in seen:
+                rows.append(row(x["line"], x["function"], x.get("detail") or x["status"])); seen |= {(x["line"], x["function"]), x["line"]}
+        for p in r["problems"]:
+            m = re.match(r"(?:\S+ )?line (\d+): (?:((?:[^:\s]|::)+): [A-Z_]+: )?(.*)", p, re.S)
+            if m and int(m[1]) in seen: continue
+            rows.append(row(m[1], m[2], m[3]) if m else "    " + p)
+            if m: seen.add(int(m[1]))
+    if rows: out += ["  not proved:"] + rows
+    if (ts := r.get("tests")):                                        # V98, suggest.py
+        k = len(ts); out.append(f"  with {'this test' if k == 1 else f'these {k} tests'} it certifies (tried on a copy; your file is as it was, and what to do when a test fails is up to you):")
+        out += [f"    line {x['line']}, {x['function']}: " + (f"`if ({x['test']}) return;` where {x['value']} comes in" if x["kind"] == "input" else
+                (f"`k = {re.sub(r'^[^[]*[[](.*)[]]$', chr(92) + '1', x['value'])}`, then " if "variable" in x["place"] else "") + f"`{x['test']}`" + (" in the condition" if "condition" in x["place"] else " before it")) for x in ts]
+    if (oc := r.get("ordinary")) and oc["lines"] and res == "CERTIFIED":
+        out.append(f"  not part of the proof: ordinary C++ at line{'s' if len(oc['lines']) > 1 else ''} " + ", ".join(map(str, oc["lines"][:20])) + (", ..." if len(oc["lines"]) > 20 else "") + ", which can still go wrong")
+        for o in {(o["line"], o["detail"]): o for o in r.get("outside", ())}.values(): out.append(f"    line {o['line']}: {o['detail']}")
+    if (un := r.get("virtual", {}).get("uncalled")) and res == "CERTIFIED":
+        out.append("  not checked, because nothing calls it: " + ", ".join(f"{u['method']} (line {u['line']})" for u in un))
+    for u in r.get("stale", ()): out.append(f"  warning: line {u['line']}: `{u['pointer']}` is used after it was deleted at line {u['deleted']}: safe, but it may be a newer object by then")
+    if (sl := r.get("slot_checks")): out.append(f"  SlotArray stops the program at an empty, full or missing slot: line{'s' if len(sl) > 1 else ''} " + ", ".join(map(str, sl)))
+    if ok: out.append("  proved" + ("" if res == "CERTIFIED" else ", as long as the rest of the program is right") + ": " + ", ".join(x["function"] for x in ok))
+    if fr.get("note"): out.append("  " + fr["note"])
+    if res != "CERTIFIED" and not n: out.append("  (--functions also tells which functions are proved; it can take a few minutes)")
+    return "\n".join(out)
+
+def function_report(path: Path, include: Path, goose: str, cxx, flags, rep: dict, quick=False) -> dict | None:
+    """V96 (untrusted, advisory): by_function.py. It never changes the verdict. quick: only where it takes no further runs."""
     import by_function
     user = [f for f in normalize_flags(flags) if f.startswith(("-D", "-U", "-I", "-iquote", "-isystem", "-std="))]
     args = ["-std=c++20", *user, "-I" + str(include), *system_includes(cxx), "-iquote", str(path.parent)]
     def parse(f): return cl.Index.create().parse(str(f), args=args, options=cl.TranslationUnit.PARSE_DETAILED_PROCESSING_RECORD)
-    try: return by_function.report(certify, path, include, goose, cxx, flags, rep, parse, lambda sd, names: struct_probe(sd, names, include))
+    try:
+        fr = by_function.report(certify, path, include, goose, cxx, flags, rep, parse, lambda sd, names: struct_probe(sd, names, include), quick=quick)
+        own = {(x["function"], x["line"]): x.get("detail") or x["status"] for x in rep["roots"] if x["status"] == "NOT_PROVED"}
+        for x in list((fr or {}).get("proved", ())):       # V98: a function with an open line of its own (a virtual method's has another name in the copy)
+            if (x["function"], x["line"]) in own:
+                fr["proved"].remove(x); fr["open"].append({**x, "at": x["line"], "why": own[(x["function"], x["line"])]})
+        return fr
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as e:
         return {"proved": [], "open": [], "note": f"no report by function: {e}"} if not os.environ.get("TOPSTACK_DEBUG") else (_ for _ in ()).throw(e)
+
+def enough_tests(path: Path, include: Path, goose: str, cxx, flags, rep: dict):
+    """V98 (untrusted, advisory): suggest.py. It never changes the verdict."""
+    import suggest
+    user = [f for f in normalize_flags(flags) if f.startswith(("-D", "-U", "-I", "-iquote", "-isystem", "-std="))]
+    args = ["-std=c++20", *user, "-I" + str(include), *system_includes(cxx), "-iquote", str(path.parent)]
+    try: return suggest.enough(certify, path, include, goose, cxx, flags, rep, lambda f: cl.Index.create().parse(str(f), args=args))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, subprocess.TimeoutExpired) as e:
+        if os.environ.get("TOPSTACK_DEBUG"): raise
+        return None
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -4292,8 +4358,8 @@ def main():
                    "code may call their roots")
     p.add_argument("--summary-out", type=Path, help="V46: write this file's summary (its checked program and exported roots)")
     p.add_argument("--cache", type=Path, help="V46: reuse the verdict of an identical earlier run stored here")
-    p.add_argument("--functions", action="store_true", help="V96: also report, function by function, which parts of a refused "
-                   "file are proved and what stops the others (slower: it certifies copies of the file; the verdict stays the same)")
+    p.add_argument("--functions", action="store_true", help="where a file is refused for code outside the subset, also find out which "
+                   "functions are proved: it certifies copies of the file, which can take a few minutes (V96)")
     p.add_argument("--json", action="store_true")
     p.add_argument("flags", nargs="*", help="the compile command's flags (after --)")
     # Everything after `--` is the compiler's. Python before 3.13 refuses it when an option stands between the file and `--`.
@@ -4320,45 +4386,11 @@ def main():
                         summary_out=a.summary_out.resolve() if a.summary_out else None)
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         r = {"result": "NOT_CERTIFIED", "roots": [], "problems": [str(exc)]}
-    if a.functions and r["result"] in ("CERTIFIED", "NOT_CERTIFIED"):
-        r["functions"] = function_report(a.source.resolve(), a.include.resolve(), a.goose, a.cxx, a.flags, r)
-    if a.json:
-        print(json.dumps(r, indent=1))
-    else:
-        print(f"{a.source}: {r['result']}" + (" (stored verdict)" if r.get("cached") else ""))
-        for root, how in sorted(r.get("proof", {}).items()):
-            print(f"  {root}: proved by " + {"goose+direct": "Goose and the direct Coq check",
-                                              "direct": "the direct Coq check (no Goose assumption)",
-                                              "split": "Goose (pointers) and the bounds check proved in Coq (indexes)",
-                                              "goose": "Goose"}[how])
-        if r["result"] == "CERTIFIED":
-            for fn, c in sorted(r.get("claims", {}).items()):
-                print(f"  {fn}: memory safe" + (", no bounds checks (checkfree)" if c["checkfree"] else "")
-                      + (f", {c['stops']} early stop(s)" if c["stops"] else "")
-                      + (f", {c['aborts']} rule check(s)" if c["aborts"] else "")
-                      + (", recursive" if c["recursive"] else "")
-                      + (", always finishes (counted loops only)" if c["bounded"] else ""))
-            if (oc := r.get("ordinary")) and oc["lines"]:
-                n = len(oc["lines"]); print(f"  NOT PROVED: {n} statement{'s' if n > 1 else ''} of ordinary C++, which can still go wrong, at line{'s' if n > 1 else ''} "
-                      + ", ".join(map(str, oc["lines"][:20])) + (", ..." if n > 20 else "") + (f" (and {oc['io']} that read or print)" if oc["io"] else ""))
-            for u in r.get("stale", ()):                                                      # V94
-                print(f"  WARNING: line {u['line']}: `{u['pointer']}` is used after it was deleted at line {u['deleted']}: safe, but it may be a newer object by then")
-            if (un := r.get("virtual", {}).get("uncalled")):                                 # V91
-                print("  NOT CHECKED, because nothing calls it: " + ", ".join(f"{u['method']} (line {u['line']})" for u in un))
-            if (sl := r.get("slot_checks")):
-                print(f"  SlotArray: a slot that is empty, full or out of range ends the program at line{'s' if len(sl) > 1 else ''} "
-                      + ", ".join(map(str, sl)) + " (get, emplace, erase, mark, set_mark)")
-        for x in r["roots"]:
-            if r.get("functions") and r["result"] != "CERTIFIED" and x["status"] == "CERTIFIED": continue      # only that it was read right
-            print(f"  {x['function']} line {x['line']}: {x['status']}" + (f" - {x['detail']}" if x.get("detail") else ""))
-        for x in r["problems"]:
-            print("  problem: " + x)
-        if (fr := r.get("functions")):                                                       # V96
-            n, m = len(fr["proved"]), len(fr["proved"]) + len(fr["open"])
-            print(f"  FUNCTIONS: {n} of {m} proved" + (", as long as the rest of the program is right" if r["result"] != "CERTIFIED" and n else "")
-                  + (" (the file itself is NOT certified)" if r["result"] != "CERTIFIED" else ""))
-            for x in fr["proved"]: print(f"    proved      {x['function']} (line {x['line']})")
-            for x in fr["open"]: print(f"    not proved  {x['function']} (line {x['line']}): " + (f"line {x['at']}: " if x["at"] != x["line"] else "") + x["why"])
+    r.pop("_copy", None)
+    if r["result"] in ("CERTIFIED", "NOT_CERTIFIED") and not r.get("cached"):
+        r["functions"] = function_report(a.source.resolve(), a.include.resolve(), a.goose, a.cxx, a.flags, r, quick=not a.functions)
+        if (tests := enough_tests(a.source.resolve(), a.include.resolve(), a.goose, a.cxx, a.flags, r)): r["tests"] = tests
+    print(json.dumps(r, indent=1) if a.json else report_text(a.source, r))
     return 0 if r["result"] in ("CERTIFIED", "ORDINARY") else 1
 
 if __name__ == "__main__":

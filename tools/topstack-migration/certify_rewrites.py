@@ -597,6 +597,13 @@ def _chain_operands(e):
     return toks in (["std", "::", "cout"], ["cout"], ["std", "::", "cerr"], ["cerr"]), []
 
 
+def whole_const(v):
+    """V98: `const int N = 100;` outside the functions: checked code may read it, and what prints it is ordinary code."""
+    ks = [x for x in _kids(v) if x.kind.is_expression()]
+    return v.type.get_canonical().kind in (cl.TypeKind.INT, cl.TypeKind.UINT, cl.TypeKind.LONG, cl.TypeKind.ULONG, cl.TypeKind.LONGLONG, cl.TypeKind.ULONGLONG) \
+        and v.type.is_const_qualified() and v.semantic_parent.kind in (K.TRANSLATION_UNIT, K.NAMESPACE) and len(ks) == 1 and _strip(ks[0]).kind == K.INTEGER_LITERAL
+
+
 def cout_args(path, flags):
     tu, errs = _parse(path, flags)
     if errs: return 0
@@ -612,7 +619,7 @@ def cout_args(path, flags):
             if x.kind in (K.INTEGER_LITERAL, K.STRING_LITERAL, K.CHARACTER_LITERAL, K.FLOATING_LITERAL): continue
             # a plain variable is printed as it is; a global the checked code writes is copied first
             glob = x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.kind == K.VAR_DECL and _mine(x.referenced, path) \
-                and x.referenced.semantic_parent.kind in (K.TRANSLATION_UNIT, K.NAMESPACE) and not x.type.is_const_qualified()
+                and x.referenced.semantic_parent.kind in (K.TRANSLATION_UNIT, K.NAMESPACE) and (not x.type.is_const_qualified() or whole_const(x.referenced))
             if x.kind in (K.DECL_REF_EXPR, K.OVERLOADED_DECL_REF) and not glob: continue
             ty = x.type.get_canonical().spelling.replace("const ", "")
             if x.type.get_canonical().kind not in (cl.TypeKind.INT, cl.TypeKind.UINT, cl.TypeKind.LONG, cl.TypeKind.ULONG,
@@ -4689,6 +4696,7 @@ def string_bufs(path, flags):
     for f in fns:
         can = _return_for(f) is not None
         for x, par in _walk(f):
+            if x.kind == K.VAR_DECL and x.spelling.startswith("topstack_std"): continue                   # V97: made for one use of the library
             if x.kind == K.VAR_DECL and _is_str(x.type) and x.type.kind != cl.TypeKind.LVALUEREFERENCE and can:
                 lit = [y for y, _ in _walk(x) if y.kind == K.STRING_LITERAL]
                 other = [y for y, _ in _walk(x) if y.kind in (K.DECL_REF_EXPR, K.CALL_EXPR) and y.spelling not in ("basic_string", "")]
@@ -4719,6 +4727,10 @@ def string_bufs(path, flags):
                 p2 = up(p1) if p1 is not None else None
                 stmt_ok = lambda c: c is not None and parents.get(c.hash) is not None and parents[c.hash].kind == K.COMPOUND_STMT
                 if p1 is None: ok = False; break
+                if p1.kind == K.CALL_EXPR and p1.spelling == "operator<<":                                # V97: std::setw pads a text, not its letters one by one
+                    top = p1
+                    while up(top) is not None and up(top).kind == K.CALL_EXPR and up(top).spelling == "operator<<": top = up(top)
+                    if re.search(r"\bsetw\s*\(", _txt(src, top)): ok = False; break
                 if p1.kind == K.CALL_EXPR and p1.spelling == "operator[]":
                     w = p2 is not None and (p2.kind == K.COMPOUND_ASSIGNMENT_OPERATOR or
                                              p2.kind == K.BINARY_OPERATOR and _kids(p2) and _strip(_kids(p2)[0]).hash == p1.hash

@@ -1,3 +1,4 @@
+// V98: refused before; two variables of one name are told apart now (everyday.py)
 // V94: two pointers of one name, to different types
 #include <cstdio>
 #include <cstdlib>

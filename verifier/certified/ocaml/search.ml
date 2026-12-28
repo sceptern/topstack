@@ -95,6 +95,30 @@ let limits c b =
   let all = List.sort_uniq compare (tests c @ within b) in
   if List.length all <= 8 then all else List.filteri (fun i _ -> i < 8) (List.sort_uniq compare (tests c))
 
+(* V98: `while (i * i <= n)`: the variables squared in the tests of a loop and those inside it, what
+   else those tests compare, and how far the loop steps *)
+let squared c b =
+  let sq = ref [] and others = ref [] and steps = ref [Zbig.one] in
+  let rec strip e = match e with EMod (_, _, a) -> strip a | _ -> e in
+  let rec ex e = match e with
+    | EWrap (AMul, a, b) | EArith (AMul, a, b) | EBin (AMul, a, b) ->
+        (match strip a, strip b with EVar x, EVar y when x = y -> sq := x :: !sq | _ -> ex a; ex b)
+    | EAdd (a, b) | ELt (a, b) | EAnd (a, b) | EArith (_, a, b) | EWrap (_, a, b) | EQuot (_, a, b) | EBin (_, a, b) -> ex a; ex b
+    | ENot a | ELin (_, _, a) | EMod (_, _, a) -> ex a
+    | EVar x -> others := AV x :: !others
+    | ELen o -> others := AL o :: !others
+    | _ -> () in
+  let rec st s = match s with
+    | SSeq (a, b) -> st a; st b
+    | SIf (c, a, b) -> ex c; st a; st b
+    | SWhile (_, b) -> st b
+    | SAssign (_, e) -> (match strip e with
+        | EWrap (AAdd, _, EConst z) | EArith (AAdd, _, EConst z) | EBin (AAdd, _, EConst z) | EAdd (_, EConst z) when Zbig.sign z > 0 && Zbig.compare z (Zbig.of_int 1000) < 0 -> steps := z :: !steps
+        | _ -> ())
+    | _ -> () in
+  ex c; st b;
+  (List.sort_uniq compare !sq, List.sort_uniq compare !others, List.sort_uniq compare !steps)
+
 (* what the loop [s] has to know: about the variables in it, and those that the ones it changes are compared with *)
 let own_facts ops s extra d =
   let own = Hashtbl.create 97 in
@@ -201,6 +225,11 @@ let rec an way flags trk pt cx ops ln ds h path s : anr * hint =
     and bs = List.filter (notflag flags) (eatoms c) @ lens (batoms b) in
     (* a counter may end at a limit, or one past it *)
     let one = Zbig.one and ks = limits c b in
+    let (sq, others, steps) = squared c b in
+    let rooty d = if sq = [] then [] else
+      let tops = List.sort_uniq compare (ks @ List.filter_map (topc d) others) in
+      fmap (fun z -> if Zbig.sign z < 0 then [] else
+        let r = Zbig.sqrt z in fmap (fun x -> List.filter (ent d) (List.map (fun k -> ge (constl (Zbig.add r k)) (atl (AV x))) steps)) sq) tops in
     let ends d = fmap (fun x -> match x with
       | AV _ -> List.filter (ent d) (fmap (fun z -> [ge (constl z) (atl x); ge (constl (Zbig.add z one)) (atl x);
                                                      ge (atl x) (constl z); ge (atl x) (constl (Zbig.sub z one))]) ks)
@@ -217,7 +246,7 @@ let rec an way flags trk pt cx ops ln ds h path s : anr * hint =
           @ (if x <> None || List.length ms > 16 then [] else
              List.filter_map (fun m -> match m with AV _ -> Some (if u then ge (atl a) (atl m) else ge (atl m) (atl a)) | _ -> None) ms)
         | _ -> []) mine) in
-    let seed o d = seeds d o ms bs @ ends d @ news d in
+    let seed o d = seeds d o ms bs @ ends d @ rooty d @ news d in
     if cx <> None || ds = [] then invariant way path flags run seed ds else
     let pre = norm flags (List.map (own_facts ops s (reads c)) ds) in
     let (r, hint) = reuse way path pre (fun () -> invariant way path flags run seed pre) in
@@ -232,13 +261,27 @@ let rec an way flags trk pt cx ops ln ds h path s : anr * hint =
               a_outs = List.map (fun d -> dropc (fun a -> is_c a && own o a) (drops [AL o] d)) r.a_outs }, HS (hd0 h, hb, h2 h))
   | SCallF (fr, args, res, dst, b) ->
     let es = List.map (enter trk pt ln ops args) ds in
-    let cx' = Some (((fr, res), b), ops) in
-    let run j = let (r, hb) = an' cx' ops ln (List.map tidy j) (h1 h) (0 :: path) b in
-      (r.a_recs, (r, HL (Some j, [], hd0 h, hb, h2 h))) in
     let ms = List.map (fun x -> AV (fst x)) args and bs = batoms b in
-    let (r, hint) = invariant way path flags run (fun o d -> seeds d o ms bs) (List.map snd es) in
+    (* V98: what holds of the result at every end of the body, given it of the calls inside: start
+       from all of them, drop what an end does not show, and take back what every end shows after all *)
+    let rec try_with n all q =
+      let cx' = Some (((fr, res), b), (ops, q)) in
+      let run j = let (r, hb) = an' cx' ops ln (List.map tidy j) (h1 h) (0 :: path) b in
+        (r.a_recs, (r, HL (Some j, [], hd0 h, hb, HL (Some [q], [], [], HN, HN)))) in
+      let (r, hint) = invariant way path flags run (fun o d -> seeds d o ms bs) (List.map snd es) in
+      let shown = List.filter (fun c -> r.a_outs <> [] && List.for_all (fun d -> ent d c) r.a_outs) in
+      if List.for_all (fun c -> List.mem c (shown q)) q && (n = 0 || r.a_fs = [] || List.length (shown all) = List.length q) then (q, r, hint)
+      else if n = 0 then try_with 0 [] [] else if n <= 3 then try_with (n - 1) q (shown q) else try_with (n - 1) all (shown all) in
+    let guesses = if not (List.mem res (mods b)) then [] else
+      let x = atl (AV res) in
+      let num z = constl (Zbig.of_int z) in
+      let lens = List.sort_uniq compare (List.filter_map (fun a -> match a with AL o when memn o ops -> Some (atl a) | _ -> None) (uses b @ bs)) in
+      [ge x (num 1); ge x (num 0); ge x (num (-1)); ge (num 1) x; ge (constl int_max32) x]
+      @ fmap (fun l -> [ge (addl l (num (-1))) x; ge l x]) lens in
+    let (q, r, hint) = try_with 7 guesses guesses in
+    let gone d = dropc (call_gone ops fr (List.map fst args) dst b) (drops (call_drop ops fr (List.map fst args) dst b) d) in
     ({ a_fs = fmap fst es @ (if reopens ops b then [{ f_kind = 5; f_own = 0; f_line = ln }] else []) @ r.a_fs;
-       a_outs = List.map (fun d -> dropc (call_gone ops fr (List.map fst args) dst b) (drops (call_drop ops fr (List.map fst args) dst b) d)) ds; a_recs = []; a_ln = ln }, hint)
+       a_outs = List.map (fun d -> returned res dst q (gone d)) ds; a_recs = []; a_ln = ln }, hint)
   | _ -> (Fastcore.an flags trk pt cx ops ln ds h s, h)
 
 (* (what could not be shown, the hint for the checker); [None]: out of time *)

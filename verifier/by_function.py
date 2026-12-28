@@ -1,4 +1,4 @@
-"""V96: which functions of a refused file are proved, and what stops the others (certify.py --functions).
+"""V96: which functions of a refused file are proved, and what stops the others (in certify.py's report; --functions).
 
 It decides nothing: the file's own verdict stays what certify.py says. A function is `proved` here only if
 
@@ -272,7 +272,7 @@ def struct_faults(probe, tu, path) -> list:
     return out
 
 
-def report(certify, path: Path, include: Path, goose: str, cxx, flags, rep: dict, parse, probe, budget=300.0) -> dict | None:
+def report(certify, path: Path, include: Path, goose: str, cxx, flags, rep: dict, parse, probe, budget=300.0, quick=False) -> dict | None:
     """{"proved": [...], "open": [{"function", "line", "why"}]}; None where the file does not even parse."""
     tu = parse(path)
     if any(d.severity >= cl.Diagnostic.Error for d in tu.diagnostics): return None
@@ -321,7 +321,7 @@ def report(certify, path: Path, include: Path, goose: str, cxx, flags, rep: dict
     def refuse(line, reason, function=None) -> bool:
         """Blames the functions the line is in; several on one line are all blamed."""
         hit = [f for f in covers(line) if f.get_usr() not in why] or [f for f in fs if not covers(line) and function and f.get_usr() not in why and function.split("::")[-1] == f.spelling and f.kind != K.CONSTRUCTOR]
-        for f in hit: why[f.get_usr()] = (line, re.sub(r"^outside the certified subset: ", "", reason))
+        for f in hit: why[f.get_usr()] = (line, re.sub(r"^outside the certified subset: ", "not supported: ", reason))
         if hit: return True
         for c in tu.cursor.walk_preorder():                       # a struct's own part: none of its methods can stay
             if c.kind in (K.STRUCT_DECL, K.CLASS_DECL, K.CLASS_TEMPLATE) and c.is_definition() and _mine(c, path) and c.extent.start.line <= line <= c.extent.end.line and c.get_usr() not in gone:
@@ -375,6 +375,7 @@ def report(certify, path: Path, include: Path, goose: str, cxx, flags, rep: dict
             if u not in reached and u not in why and f.kind not in (K.CONSTRUCTOR, K.DESTRUCTOR): why[u] = (f.location.line, "nothing that is proved calls it")
         return dict(result(), how="in this program")
 
+    if quick: return None
     end = time.monotonic() + budget
     r, last, why0 = rep, 0, None
     judged = set()                                                # structs whose own faults are known more exactly

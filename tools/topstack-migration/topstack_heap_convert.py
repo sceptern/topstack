@@ -31,7 +31,7 @@ anyway, and the check is run again. Each removal is reported: memory then comes 
 the Scope's brace rather than at the delete.
 """
 from __future__ import annotations
-import argparse, atexit, functools, gc, os, re, shutil, subprocess, sys, tempfile, time
+import json, argparse, atexit, functools, gc, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 from clang import cindex as cl
 
@@ -364,6 +364,7 @@ PRINTS = ("printf", "fprintf", "puts")
 def hoist_print_args(path: Path, flags):
     """The certified subset prints only plain local values. Copy each other argument of a
     printf-style call made as a statement into a local declared just before it."""
+    from certify_rewrites import whole_const
     tu, errs = parse(path, flags)
     if errs: return 0
     src = path.read_bytes()
@@ -383,7 +384,7 @@ def hoist_print_args(path: Path, flags):
         for a in args[first:]:
             x = a
             while x.kind == K.UNEXPOSED_EXPR and len(list(x.get_children())) == 1: x = next(x.get_children())
-            if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.kind in (K.VAR_DECL, K.PARM_DECL): continue
+            if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.kind in (K.VAR_DECL, K.PARM_DECL) and not whole_const(x.referenced): continue
             if x.kind in (K.INTEGER_LITERAL, K.STRING_LITERAL, K.CHARACTER_LITERAL, K.FLOATING_LITERAL): continue
             if x.kind == K.CALL_EXPR and x.spelling == "c_str" and "." in src[a.extent.start.offset:a.extent.end.offset].decode(): continue      # (V78: printed as a string)
             ty = a.type.get_canonical().spelling
@@ -410,9 +411,13 @@ def run_scopes(tool, path, flags):
 def run_verify(args, path, vflags):
     cmd = [sys.executable, args.verify, str(path), "--include", args.include]
     if args.goose: cmd += ["--goose", args.goose]
-    p = subprocess.run(cmd + ["--"] + vflags, capture_output=True, text=True)
-    out = p.stdout + p.stderr
-    args.warned = re.findall(r"^\s+WARNING: (.*)$", out, re.M)          # V94: a leftover pointer that is used: safe, and most likely a bug
+    p = subprocess.run(cmd + ["--json", "--"] + vflags, capture_output=True, text=True, env=dict(os.environ, TOPSTACK_SUGGEST_SECONDS="0"))
+    try:                                                                # V97: from the structured report, one line for each thing it says
+        r = json.loads(p.stdout)
+        out = "\n".join([f"{path}: {r['result']}", *(f"  {x['function']} line {x['line']}: {x['status']}" + (f" - {x['detail']}" if x.get("detail") else "") for x in r["roots"]),
+                         *("  problem: " + x for x in r["problems"])]) + "\n"
+        args.warned = [f"line {u['line']}: `{u['pointer']}` is used after it was deleted at line {u['deleted']}: safe, but it may be a newer object by then" for u in r.get("stale", ())]
+    except (ValueError, KeyError): out, args.warned = p.stdout + p.stderr, []
     problems = []
     for l in out.splitlines():
         m = re.match(r"\s*problem: line (\d+): ((?:[^:]|::)+): ([A-Z_]+): (.*)", l)
@@ -1101,6 +1106,21 @@ def drop_delete(path: Path, flags, line, root_ok=False):
 marked_in = []
 
 
+def whole_groups(a, out):
+    """V97: some strings or containers changed and others stayed, and the result is not certified. Left alone altogether
+    they may be ordinary code beside the TopStack code: when that is certified, it is the better result. Its report, or None."""
+    import flow
+    if not flow.split or flow.WHOLE: return None
+    with tempfile.TemporaryDirectory() as d:
+        t = Path(d) / out.name
+        cmd = sys.argv[1:]; k = cmd.index("--") if "--" in cmd else len(cmd)
+        own = [x for i, x in enumerate(cmd[:k]) if x not in ("-o", "--output", "--in-place") and not (i and cmd[i - 1] in ("-o", "--output"))]
+        p = subprocess.run([sys.executable, os.path.abspath(__file__), *own, "-o", str(t), *cmd[k:]], capture_output=True, text=True, env={**os.environ, "TOPSTACK_WHOLE_GROUPS": "1"})
+        if p.returncode or not t.exists() or "  verifier: " not in p.stdout or re.search(r"^  (verifier refused|not certified|the verifier gave no result)", p.stdout, re.M): return None
+        out.write_bytes(t.read_bytes())
+        return "  the strings and containers that could only partly change were left as they are: that way the program is certified\n" + p.stdout.replace(str(t), str(out)).rstrip()
+
+
 def main():
     if os.environ.get("TOPSTACK_CONVERT_MEMORY"):                       # V78: in MB; a program of deep templates can want more than there is
         import resource
@@ -1427,6 +1447,7 @@ def main():
             if any(yes for _, yes, _ in loops):
                 p2, c2, _ = run_verify(a, out, vflags) if not all(yes for _, yes, _ in loops) or not last else last[0]
                 problems, certified = p2, c2
+        if a.auto_certify and problems and not uaf and (better := whole_groups(a, out)): print(better); return 0
         opened = []
         if not any(kind == "NOT_PROVED" for _, _, kind, _ in problems):
             for c in certified: print("  verifier:", c)

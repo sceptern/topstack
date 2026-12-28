@@ -534,6 +534,15 @@
  "c246_template_and_print.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
+ "c247_loop_from_45.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c248_str_lengths.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c249_str_shared_grows.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c24_floats_bits.cpp -fwrapv": {
   "problem": "-ffp-contract=off",
   "result": "NOT_CERTIFIED"
@@ -556,7 +565,55 @@
   "problem": "-frounding-math",
   "result": "NOT_CERTIFIED"
  },
+ "c250_square_loops.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c251_divided_loop.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c252_remainder_any_sign.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c253_recursive_result.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c254_everyday_loops.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c255_everyday_words.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c256_loop_var_write.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c257_alias_shadowed.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c258_loop_from_any_param.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c259_loop_start_written.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c25_hash_bits.cpp -fwrapv": {
+  "result": "CERTIFIED"
+ },
+ "c260_loop_from_index_plus_two.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c261_loop_index_written_then_start.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c262_nested_same_counter.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c263_delete_same_name_two_types.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c264_island_shadow.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c265_many_cases.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
  "c26_functions.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
@@ -815,12 +872,6 @@
   "note": "V9: ordinary code may touch its own memory",
   "result": "CERTIFIED"
  },
- "n08_loop_var_write.cpp": {
-  "detail": "for loop's counter or bound",
-  "line": 7,
-  "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
- },
  "n09_negative_index.cpp": {
   "detail": "cannot show that `i` is not negative",
   "line": 8,
@@ -871,12 +922,6 @@
  },
  "n108_mutable_lambda.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "`next` cannot be called inside an expression",
-  "line": 10,
-  "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
- },
- "n109_alias_shadowed.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "is declared again here",
   "line": 10,
   "result": "NOT_CERTIFIED",
   "root": "CHECK_FAIL"
@@ -1213,30 +1258,6 @@
   "line": 7,
   "result": "NOT_CERTIFIED",
   "root": "UNSUPPORTED"
- },
- "n165_loop_from_unguarded_param.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "which is not known to be 0 or more",
-  "line": 9,
-  "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
- },
- "n166_loop_start_written.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "which is not known to be 0 or more",
-  "line": 10,
-  "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
- },
- "n168_loop_from_index_plus_two.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "which is not known to be 0 or more",
-  "line": 10,
-  "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
- },
- "n169_loop_index_written_then_start.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "which is not known to be 0 or more",
-  "line": 10,
-  "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
  },
  "n16_reserved_helper.cpp": {
   "problem": "reserved name",
@@ -2513,12 +2534,6 @@
   "result": "NOT_CERTIFIED",
   "root": "VIRTUAL"
  },
- "n40_nested_same_counter.cpp -fwrapv": {
-  "detail": "already declared",
-  "line": 8,
-  "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
- },
  "n410_virtual_static_local.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "`static`",
   "line": 8,
@@ -2540,9 +2555,8 @@
   "root": "VIRTUAL"
  },
  "n414_virtual_call_in_print.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "call the method in a statement of its own",
-  "result": "NOT_CERTIFIED",
-  "root": "UNSUPPORTED"
+  "detail": "is not 0 or -1 here",
+  "result": "NOT_CERTIFIED"
  },
  "n415_virtual_parallel.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "problem": "virtual functions and parallel calls in one file aren't supported yet",
@@ -2786,12 +2800,6 @@
   "result": "NOT_CERTIFIED",
   "root": "CHECK_FAIL"
  },
- "n454_delete_mixed_types.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
-  "detail": "topstack::heap_delete is refused here: `c` was made by topstack::heap_",
-  "line": 19,
-  "result": "NOT_CERTIFIED",
-  "root": "CHECK_FAIL"
- },
  "n460_virtual_call_in_constructor_hidden.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "can't be called in a constructor",
   "line": 7,
@@ -2890,12 +2898,6 @@
   "result": "NOT_CERTIFIED",
   "root": "NOT_PROVED"
  },
- "n47_island_shadow.cpp -fwrapv": {
-  "detail": "shadows",
-  "line": 12,
-  "result": "NOT_CERTIFIED",
-  "root": "MISMATCH"
- },
  "n480_virtual_delete_with_destructor.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "detail": "`Shape` to be a plain struct of numbers",
   "line": 18,
@@ -2938,13 +2940,82 @@
   "result": "NOT_CERTIFIED",
   "root": "NOT_PROVED"
  },
+ "n487_loop_from_45_long.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n488_loop_from_minus_one.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n489_str_length_past.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
  "n48_impure_nested_call.cpp -fwrapv": {
   "result": "NOT_CERTIFIED",
   "root": "CHECK_FAIL"
  },
+ "n490_str_shared_shrinks.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n491_str_call_shrinks.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n492_str_field_is_old.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n493_str_buffer_is_old.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n494_str_result_is_old.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n495_str_zero_byte.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n496_square_no_limit.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n497_square_past.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n498_remainder_negative.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n499_recursive_result_zero.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
  "n49_nested_call_while.cpp -fwrapv": {
   "result": "NOT_CERTIFIED",
   "root": "CHECK_FAIL"
+ },
+ "n500_recursive_result_past.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n501_recursive_result_shrinks.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n502_down_past_zero.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n503_size_t_down.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n504_continue_steps.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n505_do_runs_once.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n506_switch_case_past.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n507_switch_falls.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n508_swap_past.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n509_print_past.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
  },
  "n50_call_in_or.cpp -fwrapv": {
   "detail": "runs only sometimes",
@@ -2952,8 +3023,44 @@
   "result": "NOT_CERTIFIED",
   "root": "CHECK_FAIL"
  },
+ "n510_const_null.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n511_const_ref_changes.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n512_names_twice.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n513_assert_too_weak.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n514_str_braces_are_old.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n515_str_from_factory_is_old.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n516_str_function_pointer.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n517_str_field_pointer.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n518_shadow_index.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n519_shadow_long_double.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
  "n51_conditional_compilation.cpp -fwrapv": {
   "problem": "not allowed (conditional compilation",
+  "result": "NOT_CERTIFIED"
+ },
+ "n520_shadow_after.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n521_shadow_loops.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "NOT_CERTIFIED"
  },
  "n52_project_header_using.cpp -fwrapv": {

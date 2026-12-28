@@ -98,6 +98,16 @@ module Coq_Pos :
 
   val eqb : Zbig.t -> Zbig.t -> bool
 
+  val leb : Zbig.t -> Zbig.t -> bool
+
+  val sqrtrem_step :
+    (Zbig.t -> Zbig.t) -> (Zbig.t -> Zbig.t) -> (Zbig.t * mask) ->
+    Zbig.t * mask
+
+  val sqrtrem : Zbig.t -> Zbig.t * mask
+
+  val sqrt : Zbig.t -> Zbig.t
+
   val coq_Nsucc_double : Zbig.t -> Zbig.t
 
   val coq_Ndouble : Zbig.t -> Zbig.t
@@ -248,6 +258,8 @@ module Z :
 
   val eqb : Zbig.t -> Zbig.t -> bool
 
+  val min : Zbig.t -> Zbig.t -> Zbig.t
+
   val abs : Zbig.t -> Zbig.t
 
   val to_nat : Zbig.t -> int
@@ -275,6 +287,8 @@ module Z :
   val div2 : Zbig.t -> Zbig.t
 
   val log2 : Zbig.t -> Zbig.t
+
+  val sqrt : Zbig.t -> Zbig.t
 
   val shiftl : Zbig.t -> Zbig.t -> Zbig.t
 
@@ -1909,6 +1923,16 @@ val sn : string -> string
 
 val st_max : sx
 
+val st_enc : sx -> sx
+
+val st_none : sx -> sx
+
+val st_vals : sx -> string list
+
+val st_arg_vals : arg -> string list
+
+val st_ivals : item -> string list
+
 val st_uses : sx -> string list
 
 val st_arg_uses : arg -> string list
@@ -1922,6 +1946,10 @@ val st_par : param -> bool
 val st_kind : fkind -> bool
 
 val st_any : item -> bool
+
+val st_fpar : param -> bool
+
+val st_ffd : fdecl -> bool
 
 val st_fd : fdecl -> bool
 
@@ -1953,13 +1981,22 @@ val st_isc : string list -> string -> bool
 
 val st_rng : string -> sx -> sx
 
+val st_sum : string list -> sx -> sx option
+
+val st_isstr : sdecl list -> fn list -> string -> bool
+
 type stp =
 | PQ of string
 | PC of sx
 
 val st_under : sx -> stp list -> stp list
 
-val st_sx : string list -> string -> sx -> stp list * sx
+val st_pstr : sdecl list -> fn list -> string -> int -> bool
+
+val st_give : string list -> bool -> sx -> sx -> sx
+
+val st_sx :
+  sdecl list -> fn list -> string list -> string -> sx -> stp list * sx
 
 val st_fault : item list
 
@@ -1971,19 +2008,35 @@ val st_read : stp list -> item list
 
 val st_len : string -> item list
 
-val st_new : string -> sx -> item list
+val st_new : string -> item list
+
+val st_clamp : string -> item list
+
+val st_flat : sx -> bool
+
+val st_put : string -> sx -> item list
+
+val st_quiet : string -> item
+
+val st_take : string -> item list
 
 val st_grow : string -> string list -> item list
 
 val st_bad : sx -> bool
+
+val st_add : string list -> string list -> sx -> sx option
 
 val st_with : string list -> string -> string list -> string list
 
 val st_ok : sdecl list -> fn list -> string list -> sx list -> bool
 
 val st_item :
-  sdecl list -> fn list -> string list -> string list -> item list -> string
-  list -> string -> item -> (item list * string list) option
+  sdecl list -> fn list -> string list -> string list -> string list -> bool
+  -> item list -> string list -> string -> item -> (item list * string list)
+  option
+
+val st_fn_with :
+  sdecl list -> fn list -> string list -> bool -> fn -> fn option
 
 val st_fn : sdecl list -> fn list -> string list -> fn -> fn option
 
@@ -2779,6 +2832,14 @@ type fail = { f_kind : int; f_own : int; f_line : Zbig.t }
 
 type evr = { r_f : fail list; r_v : r3; r_c : (bool -> facts list) }
 
+val topc : facts -> atom -> Zbig.t option
+
+val squares : facts -> atom list
+
+val roots : facts -> facts
+
+val rooted : facts -> facts
+
 val prune : facts list -> facts list
 
 val num : fail list -> r3 -> evr
@@ -2894,7 +2955,17 @@ val slimh : hint -> facts -> facts
 
 val mark : Zbig.t
 
-type ctx = ((var list * var) * stmt) * oname list
+type ctx = ((var list * var) * stmt) * (oname list * facts)
+
+val post_on : oname list -> var -> con -> bool
+
+val post_as : var -> var -> con -> con
+
+val post_in : oname list -> var -> facts list option -> facts
+
+val post_all : facts -> facts list -> bool
+
+val returned : var -> var -> facts -> facts -> facts
 
 val call_drop : oname list -> var list -> var list -> var -> stmt -> atom list
 
@@ -2969,7 +3040,8 @@ val bounds_ok_pt : stmt -> bool
 
 type hints0 = { ks : (int -> int option list);
                 tp : (pvar -> (int * int) option); tv : (var -> int option);
-                ot : (oname -> int option); rg : (int -> oname option) }
+                ot : (oname -> int option); rg : (int -> oname option);
+                cap0 : int }
 
 type atm =
 | AP0 of pvar
@@ -3060,7 +3132,7 @@ val same_cs : know -> know -> bool
 
 val ins0 : know -> know list -> know list
 
-val norm0 : know list -> know list
+val norm0 : int -> know list -> know list
 
 val pmods : stmt -> pvar list
 
@@ -3083,7 +3155,8 @@ val each : know list -> (know -> know list option) -> know list option
 val chk1 : bool -> know list -> know list option
 
 val loop :
-  int -> (know list -> know list option) -> know list -> know list option
+  hints0 -> int -> (know list -> know list option) -> know list -> know list
+  option
 
 val an0 :
   hints0 -> int -> ctx0 option -> bool -> oname list -> know list -> stmt ->
@@ -3118,6 +3191,8 @@ val has_link : stmt -> bool
 val made_in : hints0 -> stmt -> (int * oname) list
 
 val infer_ot : hints0 -> stmt -> hints0
+
+val with_cap : int -> hints0 -> hints0
 
 val arena_ok : hints0 -> stmt -> bool
 

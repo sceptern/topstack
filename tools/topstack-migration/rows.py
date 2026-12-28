@@ -10,6 +10,8 @@ import certify_rewrites as cr
 from certify_rewrites import K, _walk, _kids, _strip, _apply, _semi_end, _indent_at, _body, _mine, _scalar
 from array_rewrites import Unit, refused, fresh, nid, _whole, DEBUG, _is_ts_str, LOOPS
 
+from flow import held
+
 TK = cl.TypeKind
 
 
@@ -20,6 +22,7 @@ def _inner(t):
     """T of a std::vector<std::vector<T>> (or a reference to one), T a number or a string, else None."""
     t = t.get_pointee() if t.kind == TK.LVALUEREFERENCE else t
     c = t.get_canonical()
+    if held(t): return None
     if not re.match(r"(const )?std::vector<std::vector<", c.spelling): return None
     e = c.get_template_argument_type(0).get_canonical().get_template_argument_type(0).get_canonical()
     if _scalar(e): return e.spelling

@@ -14,6 +14,8 @@ import certify_rewrites as cr
 from certify_rewrites import K, _walk, _kids, _strip, _apply, _semi_end, _indent_at, _body, _mine, _scalar
 from array_rewrites import Unit, refused, fresh, nid, _whole, DEBUG, _plain_struct
 
+from flow import held
+
 TK = cl.TypeKind
 KIND = re.compile(r"^(?:const )?std::(map|set|unordered_map|unordered_set)<")
 
@@ -23,6 +25,7 @@ class Refuse(Exception): pass
 
 def _kind(t):
     t = t.get_pointee() if t.kind == TK.LVALUEREFERENCE else t
+    if held(t): return None
     m = KIND.match(t.get_canonical().spelling)
     return m[1] if m else None
 
@@ -167,7 +170,15 @@ def _convert(u, path, kd):
         raise Refuse(f"of {want}")
     used, walked = {}, False
     def use(N, *h): used.setdefault(N, set()).update(h)
-    is_it = lambda t: "_Rb_tree_" in t.get_canonical().spelling or "_Node_iterator" in t.get_canonical().spelling or "_Node_const_iterator" in t.get_canonical().spelling
+    # what its iterators point at (V97: a container that by_group hides has iterators too)
+    parts = set()
+    for c, _ in _walk(u.tu.cursor):
+        if c.kind in (K.VAR_DECL, K.FIELD_DECL, K.PARM_DECL) and _mine(c, path) and _kind(c.type) == kd:
+            t = (c.type.get_pointee() if c.type.kind == TK.LVALUEREFERENCE else c.type).get_canonical(); x = [t.get_template_argument_type(i).get_canonical().spelling for i in range(2 if ismap else 1)]
+            parts.add(f"<const {x[0]}, {x[1]}>" if ismap else f"<{x[0]}")
+    def is_it(t):
+        n = t.get_canonical().spelling
+        return ("_Rb_tree_" in n or "_Node_iterator" in n or "_Node_const_iterator" in n) and (not parts or any(x in n for x in parts))
     pair = lambda t: (t.get_pointee() if t.kind == TK.LVALUEREFERENCE else t).get_canonical().spelling.replace("const ", "").startswith("std::pair<")
     entry = lambda N, T: f"topstack_kv_{N}" if ismap else T[0][0]
     for a, spans in types.items():
@@ -202,7 +213,7 @@ def _convert(u, path, kd):
                             x = fresh(src, "x"); use(N, "add"); s1 = _semi_end(src, p.extent.end.offset); ind = _indent_at(src, p.extent.start.offset)
                             edits.append((c.location.offset + len(c.spelling), c.extent.end.offset, "")); edits.append((s1, s1, f"\n{ind}for ({T[0][1]} {x} : {m2[1]}) {{ topstack_add_{N}({c.spelling}, {x}); }}"))
                         else: raise Refuse("its first value")
-            elif re.search(rf"std::{kd}<", t.get_canonical().spelling) and not is_it(t): raise Refuse("inside another type")
+            elif re.search(rf"std::{kd}<", t.get_canonical().spelling) and not is_it(t) and not held(t): raise Refuse("inside another type")
         if c.kind == K.CXX_FOR_RANGE_STMT:
             r = next((x for x in _kids(c) if _kind(x.type) == kd), None)
             if r is not None:

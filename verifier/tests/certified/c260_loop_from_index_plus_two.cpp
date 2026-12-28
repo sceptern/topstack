@@ -1,9 +1,10 @@
+// V98: refused before for its form (V98 reads these loops and names); safe, since size() is unsigned.
 #include <cstdint>
 #include <iostream>
 #include <topstack/grow_buf.hpp>
 #include <topstack/stack.hpp>
 
-// V33: only index + 1 is allowed; index + 2 could pass int's maximum.
+// Was, V33: only index + 1 is allowed; index + 2 could pass int's maximum.
 static long long f(topstack::GrowBuf<int>& b, int n) {
     long long s = 0;
     for (int i = 0; i < n; ++i) {

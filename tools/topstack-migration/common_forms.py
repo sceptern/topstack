@@ -14,6 +14,8 @@
   moves              `std::move(x)` of a variable that isn't used again is `x`
   direct_ctors       a struct whose constructor only fills its fields is made with braces
   number_locals      `const double e = 1e-9;` loses its const; an unread `= NAN` is 0
+  whole_floats       `int n = 1e5 + 5;` and `(int)(1e7)` are whole numbers
+  float_points       `1e-9`, `5.` and `.5` are `1.0e-9`, `5.0` and `0.5`
   array_sizes        `int a[limit];` with a named constant is `int a[16];`
   float_tests        `std::abs(e - f(x)) < eps` with a float names `f(x)` first
   const_texts        a global or static text that nothing changes stands in each function that reads it
@@ -454,6 +456,49 @@ def number_locals(tu, src, path):
             if any(q.extent.start.offset <= x.extent.start.offset < q.extent.end.offset for x in refs[1:]): continue
         out.append((v.extent.start.offset + m.start(2), v.extent.start.offset + m.end(2), "0.0"))
     return out
+
+
+@_again
+def whole_floats(tu, src, path):
+    """`int n = 1e5 + 5;` is `int n = 100005;`, `(int)(1e7)` is `10000000`: literals only, and every step is exact."""
+    import ast
+    from fractions import Fraction
+    INTS = (TK.INT, TK.UINT, TK.LONG, TK.ULONG, TK.LONGLONG, TK.ULONGLONG)
+    core = lambda y: core(_kids(y)[0]) if y.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR) and len(_kids(y)) == 1 else y
+    def value(t):
+        def ev(e):
+            if isinstance(e, ast.Constant) and type(e.value) in (int, float): return Fraction(t2[e.col_offset:e.end_col_offset])
+            if isinstance(e, ast.BinOp) and type(e.op) in (ast.Add, ast.Sub, ast.Mult):
+                a, b = ev(e.left), ev(e.right); return a + b if isinstance(e.op, ast.Add) else a - b if isinstance(e.op, ast.Sub) else a * b
+            raise ValueError
+        if not re.fullmatch(r"[\d.eE+\-*() ]+", t) or re.search(r"\b0\d", t): return None
+        t2 = t.strip()
+        try: v = ev(ast.parse(t2, mode="eval").body)
+        except (ValueError, SyntaxError): return None
+        return int(v) if v.denominator == 1 and 0 <= v <= 2147483647 else None
+    out = []
+    for x, _ in _walk(tu.cursor):
+        if not _mine(x, path): continue
+        if x.kind in (K.CSTYLE_CAST_EXPR, K.CXX_STATIC_CAST_EXPR, K.CXX_FUNCTIONAL_CAST_EXPR): e = next((y for y in _kids(x) if y.kind.is_expression()), None); at = x
+        elif x.kind == K.VAR_DECL: e = next((y for y in _kids(x)[::-1] if y.kind.is_expression()), None); at = e
+        else: continue
+        if e is None or x.type.get_canonical().kind not in INTS or core(e).type.get_canonical().kind != TK.DOUBLE: continue
+        n = value(_txt(src, core(e)))
+        if n is not None: out.append((at.extent.start.offset, at.extent.end.offset, str(n)))
+    return out[:1]
+
+
+@_again
+def float_points(tu, src, path):
+    """`1e-9`, `5.` and `.5` are `1.0e-9`, `5.0` and `0.5`: the same numbers, as the checker reads them."""
+    out = {}
+    for x, _ in _walk(tu.cursor):
+        if x.kind != K.FLOATING_LITERAL or not _mine(x, path): continue
+        m = re.match(rb"(\d*)(\.\d*)?([eE][+-]?\d+)?[fF]?(?![\w.])", src[x.extent.start.offset:x.extent.start.offset + 60])
+        if not m or not (m[1] or m[2]) or m[1] and m[2] and len(m[2]) > 1 or not (m[2] or m[3]): continue
+        a = x.extent.start.offset
+        out[a] = (a, a + m.end(2 if m[2] else 1), f"{(m[1] or b'0').decode()}.{(m[2] or b'')[1:].decode() or '0'}")
+    return list(out.values())
 
 
 @_again
@@ -1360,3 +1405,57 @@ def function_params(tu, src, path):
             last = max([a1] + [f.extent.end.offset for f in fns if f.spelling in to and f.extent.end.offset <= first])
             decls = "".join(f"\n\n{t}" for t in text.values())
             return edits + [(a0, a1, ""), (last, last, decls)] if last != a1 else edits + [(a0, a1, decls.strip())]
+
+
+@_again
+def library_tests(tu, src, path):
+    """V97: `if (!in)` and `return std::atof(t.c_str())`, where a standard object is asked: the answer goes into a number first."""
+    def asks(e):
+        """Does e name a local object of the standard library, and nothing of TopStack's?"""
+        hit = False
+        for x, _ in _walk(e):
+            if x.kind in (K.DECL_REF_EXPR, K.MEMBER_REF_EXPR) and x.referenced is not None and x.referenced.kind in (K.VAR_DECL, K.PARM_DECL, K.FIELD_DECL):
+                n = x.referenced.type.get_canonical().spelling
+                if "topstack::" in n: return False
+                hit = hit or re.search(r"\bstd::(basic_[io]?f?stream|basic_[io]?stringstream|basic_string)<", n) is not None
+            if x.kind == K.LAMBDA_EXPR: return False
+        return hit
+    for c, p in _walk(tu.cursor):
+        if not _mine(c, path) or p is None or p.kind != K.COMPOUND_STMT or c.kind not in (K.IF_STMT, K.RETURN_STMT, K.WHILE_STMT) or not _kids(c): continue
+        e = _kids(c)[0]; a, b, o = e.extent.start.offset, e.extent.end.offset, c.extent.start.offset
+        if e.kind == K.DECL_REF_EXPR and c.kind == K.RETURN_STMT or not asks(e) or b"\n" in src[a:b]: continue
+        if c.kind == K.IF_STMT and re.match(rb"if\s*(constexpr|\([^()]*;)", src[o:b]): continue
+        from array_rewrites import fresh; t = fresh(src, "asked"); text = src[a:b].decode(); ind = _indent_at(src, o)
+        if c.kind == K.WHILE_STMT:
+            w = _kids(c)[-1]
+            if w.kind != K.COMPOUND_STMT or e.kind == K.VAR_DECL: continue
+            q = w.extent.start.offset + 1
+            return [(a, b, "true"), (q, q, f"\n{ind}    int {t} = ({text}) ? 1 : 0;\n{ind}    if ({t} == 0) {{ break; }}")]
+        if c.kind == K.IF_STMT: return [(o, o, f"int {t} = ({text}) ? 1 : 0;\n{ind}"), (a, b, f"{t} == 1")]
+        T = e.type.get_canonical()
+        if T.kind in (TK.INT, TK.BOOL): return [(o, o, f"int {t} = {text};\n{ind}"), (a, b, t if T.kind == TK.INT else t + " != 0")]
+    return []
+
+
+def default_copies(path, flags):
+    """V97: `X(const X&) = default;` and `X& operator=(X&&) = default;`: a struct has these by itself. They go when every copy
+    and move that the struct declares is such a line (a deleted or written one would change which of them it has)."""
+    from certify_rewrites import _parse
+    tu, errs = _parse(path, flags)
+    if errs: return 0
+    src = path.read_bytes(); edits = []
+    for c, _ in _walk(tu.cursor):
+        if c.kind not in (K.STRUCT_DECL, K.CLASS_DECL) or not c.is_definition() or not _mine(c, path): continue
+        own = [m for m in _kids(c) if m.kind == K.CONSTRUCTOR and (m.is_copy_constructor() or m.is_move_constructor())
+               or m.kind == K.CXX_METHOD and m.spelling == "operator=" and len(list(m.get_arguments())) == 1 and re.sub(r"\bconst |[ &]", "", next(m.get_arguments()).type.get_canonical().spelling) == c.type.get_canonical().spelling.replace(" ", "")]
+        cut = []
+        for m in own:
+            a = m.extent.start.offset; e = src.find(b";", m.location.offset); t = src[a:e]
+            if not re.fullmatch(rb"[^{};]*\)\s*(noexcept\s*)?=\s*default\s*", t, re.S): cut = []; break
+            cut.append((a, e + 1, ""))
+        # (a move that was asked for beside a destructor of its own would become a copy: only where the fields don't care)
+        if cut and not any(k.kind == K.FIELD_DECL and re.search(r"\bunique_ptr<|\bthread\b|\bfuture<", k.type.get_canonical().spelling) for k in _kids(c)): edits += cut
+    if not edits: return 0
+    _apply(path, src, edits)
+    from array_rewrites import refused
+    return 0 if refused(path, src, flags, "default_copies") else len(edits)

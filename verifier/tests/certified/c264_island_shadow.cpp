@@ -1,3 +1,4 @@
+// V98: refused before; the inner variable is told apart from the outer one now (everyday.py)
 #include <topstack/grow_buf.hpp>
 #include <topstack/stack.hpp>
 #include <iostream>

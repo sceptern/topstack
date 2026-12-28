@@ -1,3 +1,4 @@
+// V98: refused before; two variables of one name are told apart now (everyday.py)
 #include <topstack/grow_buf.hpp>
 #include <topstack/stack.hpp>
 

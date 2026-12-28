@@ -1,8 +1,8 @@
 """V69: std::string becomes topstack::Str.
 
 strs() runs on a file whose strings string_bufs (certify_rewrites.py) cannot make GrowBufs of: strings
-that are joined, cut, compared, searched, returned, or kept in structs and vectors. It converts every
-std::string of the file, or none (then it says what stood in the way).
+that are joined, cut, compared, searched, returned, or kept in structs and vectors. Where one use has no form,
+the strings that are linked to it stay (flow.py), and the others change all the same (V97).
 
 A copy of a std::string is a new string; a copy of a Str is the same string. So a copy gets `.copy()`
 when either side is ever changed in place (`+=`, push_back, clear, `s[i] = c`, ...; see changed()): a
@@ -22,6 +22,8 @@ from clang import cindex as cl
 import array_rewrites as ar
 import certify_rewrites as cr
 from array_rewrites import Unit, nid
+import flow
+from flow import Flow
 from certify_rewrites import K, _apply, _indent_at, _is_str, _kids, _mine, _parse, _semi_end, _strip, _txt, _walk
 
 STR = "topstack::Str"
@@ -33,11 +35,17 @@ DIRECT = ("size", "length", "empty", "substr", "find", "push_back", "append", "c
 why: list = []
 
 
-class No(Exception): pass
+class No(Exception):
+    def __init__(self, what, at=None): super().__init__(what); self.at = at
 
 
 def _strict(t) -> bool:
     return _is_str(t) and t.get_canonical().kind != cl.TypeKind.POINTER
+
+
+def _holds(t) -> bool:
+    """A string, or something that has strings in it (std::smatch only has iterators of one)."""
+    return "basic_string<char" in re.sub(r"__normal_iterator<[^<>]*, ?std::(__cxx11::)?basic_string<char>>", "", t.get_canonical().spelling)
 
 
 def _peel(e):
@@ -69,15 +77,20 @@ def _dkey(d):
     return (d.location.offset, d.spelling)
 
 
+class Tie(Exception):
+    def __init__(self, at): super().__init__(at); self.at = at
+
+
 class Strs:
-    def __init__(self, path, flags):
-        self.path, self.u = path, Unit(path, flags)
+    def __init__(self, path, flags, held=None, across=None):
+        self.across = across or {}                                # V97: copies between a string that stays and one that changes (flow.py)
+        self.path, self.u, self.held = path, Unit(path, flags), held or (lambda o: False)
         self.src, self.edits, self.n = self.u.src, [], 0
         self.nodes = [(c, p) for c, p in _walk(self.u.tu.cursor) if _mine(c, path)]
         self.mut = set()
 
     def no(self, c, what):
-        raise No(f"line {c.location.line}: {what}")
+        raise No(f"line {c.location.line}: {what}", c.extent.start.offset)
 
     # ---- which strings are changed in place ----
     def method(self, c):
@@ -159,6 +172,7 @@ class Strs:
     def copy_if(self, e, dest_mut):
         """A value of type std::string stored or passed on: share it, or copy it."""
         x = _peel(e)
+        if x.extent.start.offset in self.across or self.library_text(e): return
         if self.fresh(x): return
         if dest_mut or self.is_mut(x):
             end = e.extent.end.offset
@@ -170,15 +184,57 @@ class Strs:
         st = self.u.stmt(c)
         if st is None or self.u.maybe(c, st): self.no(c, f"`{self.u.text(c)[:40]}` in a place where nothing can be computed first")
         i = st.extent.start.offset
-        self.put(i, i, text + "\n" + _indent_at(self.src, i))
+        ind = _indent_at(self.src, i)
+        self.put(i, i, text.replace("\n", "\n" + ind) + "\n" + ind)
 
     def name(self, base):
         self.n += 1
         return f"topstack_{base}{self.n}"
 
+    # ---- V97: one use of the library's own, on a std::string of its own ----
+    def std_copy(self, c, e) -> str:
+        """The name of a std::string made just before c's statement with the characters of the string e."""
+        x = _peel(e); t, i = self.name("std"), self.name("i"); src = self.u.text(x)
+        text = ""
+        if x.kind != K.DECL_REF_EXPR: v = self.name("s"); text = f"{STR} {v} = {src};\n"; src = v
+        self.before(c, f"{text}std::string {t};\nint {i}n = static_cast<int>({src}.size());\nfor (int {i} = 0; {i} < {i}n; {i}++) {{ char {i}c = {src}[{i}]; {t} += {i}c; }}")
+        return t
+
+    def from_std(self, t) -> tuple:
+        """(statements, name) of a Str with the characters of the std::string named t."""
+        v, i = self.name("s"), self.name("i")
+        return f"{STR} {v};\nint {i}n = static_cast<int>({t}.size());\nfor (int {i} = 0; {i} < {i}n; {i}++) {{ int {i}c = {t}[{i}]; {v} += static_cast<char>({i}c); }}", v
+
+    def outside(self, c, p, args) -> bool:
+        """A stream's constructor, or a number read from a text (c is the call): each string it is given becomes a std::string."""
+        if not re.fullmatch(r"basic_[io]?f?stream|basic_[io]?stringstream|open|str|sto(i|l|ll|ul|ull|f|d|ld)", c.spelling): return False
+        for a in args:
+            if _strict(a.type) or _strict(_peel(a).type): self.put(a.extent.start.offset, a.extent.end.offset, self.std_copy(c, a))
+        return True
+
+    def library_text(self, e) -> bool:
+        """e is a new std::string that the library returns (`in.str()`, `m[1].str()`): it goes into a Str just before."""
+        x = _peel(e); r = x.referenced if x.kind == K.CALL_EXPR else None
+        if r is None or r.kind not in (K.CXX_METHOD, K.FUNCTION_DECL) or _mine(r, self.path) or x.spelling not in ("str", "string") or not _strict(x.type) or x.type.kind == cl.TypeKind.LVALUEREFERENCE: return False
+        t = self.name("std"); st, v = self.from_std(t)
+        self.before(x, f"std::string {t} = {self.u.text(x)};\n{st}"); self.put(e.extent.start.offset, e.extent.end.offset, v)
+        return True
+
+    def cross(self):
+        """A string that stays, copied into one that changes, or the other way round: the characters go over just before."""
+        for c, _ in self.nodes:
+            o = c.extent.start.offset
+            if c.kind != K.DECL_REF_EXPR or o not in self.across: continue
+            try:
+                if self.across[o]: st, v = self.from_std(c.spelling); self.before(c, st)
+                else: v = self.std_copy(c, c)
+            except No as e: raise Tie(o) from e
+            self.put(o, c.extent.end.offset, v)
+
     def uses(self):
         done = set()
         for c, p in self.nodes:
+            if self.held(c.extent.start.offset): continue
             k = c.kind
             if k == K.VAR_DECL and _strict(c.type):
                 sp = c.semantic_parent
@@ -222,8 +278,11 @@ class Strs:
         o = next(x for x in ks if x.kind not in (K.VAR_DECL, K.COMPOUND_STMT) and _strict(x.type))
         body = ks[-1]
         d = _decl(o)
+        def only_read(v):
+            """V97: every use of v is a read of its value (an implicit conversion, which libclang shows as UNEXPOSED_EXPR)."""
+            return all(p is not None and p.kind == K.UNEXPOSED_EXPR for x, p in _walk(body) if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.location.offset == v.location.offset)
         if d is None or d.kind == K.FIELD_DECL or v.type.get_canonical().spelling.replace("const ", "").rstrip(" &") != "char" \
-                or v.type.kind == cl.TypeKind.LVALUEREFERENCE and not v.type.get_pointee().is_const_qualified(): self.no(c, "this range for over a string")
+                or v.type.get_canonical().kind == cl.TypeKind.LVALUEREFERENCE and not v.type.get_canonical().get_pointee().is_const_qualified() and not only_read(v): self.no(c, "this range for over a string")
         for x, _ in _walk(body):
             m = self.method(x)
             if m is not None and m[0] in CHANGE and _decl(m[1]) is not None and _dkey(_decl(m[1])) == _dkey(d): self.no(c, "a range for that changes its string")
@@ -253,7 +312,11 @@ class Strs:
                 return
             if f not in DIRECT and f != "operator+=" and f not in ("c_str", "data"): self.no(c, f"`{f}` of a string")
             if f in ("c_str", "data"):
-                if nid(c) not in done: self.no(c, f"`{f}()` (a pointer to a string's characters)")
+                if nid(c) in done: return
+                q = self.u.up(c)
+                while q is not None and q.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR): q = self.u.up(q)
+                if q is None or q.kind != K.CALL_EXPR or q.referenced is None or _mine(q.referenced, self.path) or _strict(q.type): self.no(c, f"`{f}()` (a pointer to a string's characters)")
+                self.put(c.extent.start.offset, c.extent.end.offset, self.std_copy(c, o) + f".{f}()")       # handed to the library for this one call
                 return
             ms = _strip(_kids(c)[0]) if not f.startswith("operator") else None
             at = ms.location.offset if ms is not None else 0                 # the member's name
@@ -290,6 +353,10 @@ class Strs:
             return
         if c.spelling == "to_string":
             args = args or list(c.get_arguments())
+            if args and args[0].type.get_canonical().kind in (cl.TypeKind.DOUBLE, cl.TypeKind.FLOAT, cl.TypeKind.ULONGLONG, cl.TypeKind.ULONG):
+                t = self.name("std"); st, v = self.from_std(t)
+                self.before(c, f"std::string {t} = std::to_string({self.u.text(args[0])});\n{st}"); self.put(c.extent.start.offset, c.extent.end.offset, v)
+                return
             if not args or args[0].type.get_canonical().kind in (cl.TypeKind.DOUBLE, cl.TypeKind.FLOAT, cl.TypeKind.LONGDOUBLE, cl.TypeKind.ULONGLONG, cl.TypeKind.ULONG):
                 self.no(c, "to_string of this type")
             t = self.name("num")
@@ -301,12 +368,30 @@ class Strs:
             if not (q is not None and q.kind == K.CALL_EXPR and q.spelling == "operator<<"): self.print_(c)
             return
         if c.spelling in ("operator>>", "getline"):
-            if any(_strict(a.type) for a in args): self.no(c, "reading a string")
+            hit = [a for a in args if _strict(a.type)]
+            if not hit: return
+            w = self.u.up(c)
+            while w is not None and w.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR, K.MEMBER_REF_EXPR, K.CALL_EXPR) and (w.kind != K.CALL_EXPR or w.spelling == "operator bool"): w = self.u.up(w)
+            if len(hit) == 1 and w is not None and w.kind == K.WHILE_STMT and _peel(hit[0]).kind == K.DECL_REF_EXPR and _kids(w)[-1].kind == K.COMPOUND_STMT \
+                    and _kids(w)[0].extent.start.offset <= c.extent.start.offset and c.extent.end.offset <= _kids(w)[0].extent.end.offset and self.is_stmt(w):
+                # `while (std::getline(in, line)) {`, where only the loop uses line
+                d = _peel(hit[0]).referenced
+                inside = all(w.extent.start.offset <= x.extent.start.offset < w.extent.end.offset for x, _ in self.nodes if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.location.offset == d.location.offset)
+                if d.kind == K.VAR_DECL and inside and d.location.offset > 0 and not (w.extent.start.offset <= d.location.offset < w.extent.end.offset):
+                    t = self.name("std"); text, v = self.from_std(t); i = w.extent.start.offset; ind = _indent_at(self.src, i); go = self.name("more")
+                    q = _kids(w)[0]; k = self.src[q.extent.start.offset:q.extent.end.offset]; a0, a1 = (hit[0].extent.start.offset - q.extent.start.offset, hit[0].extent.end.offset - q.extent.start.offset)
+                    head = f"int {go} = ({(k[:a0] + t.encode() + k[a1:]).decode()}) ? 1 : 0;\nif ({go} == 0) break;\n{text}\n{d.spelling} = {v};".replace("\n", "\n" + ind + "    ")
+                    self.put(i, _kids(w)[-1].extent.start.offset + 1, f"std::string {t};\n{ind}while (true) {{\n{ind}    {head}"); return
+            st = self.u.stmt(c)
+            if len(hit) != 1 or st is None or st != c and _strip(st) != c or _peel(hit[0]).kind != K.DECL_REF_EXPR or not self.is_stmt(c): self.no(c, "reading a string")
+            t = self.std_copy(c, hit[0]); a = hit[0]; text, v = self.from_std(t); e = _semi_end(self.src, c.extent.end.offset); ind = _indent_at(self.src, c.extent.start.offset)
+            self.put(a.extent.start.offset, a.extent.end.offset, t); self.put(e, e, f"\n{text}\n{self.u.text(_peel(a))} = {v};".replace("\n", "\n" + ind))
             return
         if r.canonical.hash in self.u.defs or r.kind == K.CXX_METHOD and r.canonical.hash in self.u.defs:
             f = self.u.defs[r.canonical.hash]
             for a, q in zip(c.get_arguments(), f.get_arguments()):
                 if _strict(q.type) and q.type.kind != cl.TypeKind.LVALUEREFERENCE: self.copy_if(a, _dkey(q) in self.mut)
+                elif _strict(q.type) and q.type.get_pointee().is_const_qualified(): self.library_text(a)
             return
         if r.kind == K.CONSTRUCTOR and r.location.file is not None and _mine(r, self.path): return
         if c.spelling in ("push_back", "emplace_back", "push", "insert") and args and _strict(args[0].type):
@@ -314,7 +399,7 @@ class Strs:
             self.copy_if(args[0], "*" in self.mut); return
         if c.spelling in ("operator==", "operator!=", "operator<", "operator>", "operator<=", "operator>=", "operator<=>", "operator[]", "size", "at", "back", "front",
                           "pop_back", "clear", "empty", "begin", "end", "vector", "~vector", "operator=", "endl"): return
-        if any(_strict(a.type) for a in args): self.no(c, f"a string passed to `{c.spelling}`")
+        if any(_strict(a.type) for a in args) and not self.outside(c, p, args): self.no(c, f"a string passed to `{c.spelling}`")
 
     def print_(self, c):
         ops, x = [], c
@@ -327,10 +412,12 @@ class Strs:
         head = self.u.text(x)
         if x.kind != K.DECL_REF_EXPR or x.spelling != "cout": self.no(c, f"a string written to `{head}`")
         if not self.u.is_stmt(c): self.no(c, "a print inside an expression")
+        narrow = set()
         wide = False                                                                        # V95: a width that goes to a number stays with it
         for o in ops:
             t = self.u.text(o)
-            if re.search(r"\bquoted\b", t) or wide and _strict(_strip(o).type): self.no(c, "a string printed with a width")
+            if re.search(r"\bquoted\b", t): self.no(c, "a string printed with a width")
+            if wide and _strict(_strip(o).type): narrow.add(nid(o)); wide = False; continue         # V97: from a std::string, so that the stream pads it
             wide = re.search(r"\bsetw\b", t) is not None or wide and re.search(r"\b(setfill|left|right|internal|fixed|scientific|setprecision|boolalpha|noboolalpha|hex|dec|oct|showpos)\b", t) is not None
         parts, seg = [], []
         # each part keeps its own text (and the edits inside it): only the `<<` between them change
@@ -338,7 +425,8 @@ class Strs:
         for o in ops:
             s = _strip(o)
             a, b = o.extent.start.offset, o.extent.end.offset
-            if _strict(s.type):
+            if nid(o) in narrow: self.put(a, b, self.std_copy(c, o)); open_ = True
+            elif _strict(s.type):
                 v = _peel(o)
                 simple = v.kind == K.DECL_REF_EXPR
                 if first: self.put(x.extent.start.offset, a, "" if simple else f"{STR} {(t := self.name('out'))} = ")
@@ -359,10 +447,12 @@ class Strs:
             j = i + 3 if sp[i:i + 3] == ["std", "::", "string"] else None
             if j is None: i += 1; continue
             a, b = toks[i].extent.start.offset, toks[j - 1].extent.end.offset
+            if self.held(a): i = j; continue
+            if i > 1 and sp[i - 2] in ("istream_iterator", "ostream_iterator") and sp[i - 1] == "<": raise No(f"line {toks[i].location.line}: std::{sp[i - 2]} of strings", a)      # (its errors would be in the library's text)
             if sp[j:j + 2] == ["::", "npos"]: self.put(a, toks[j + 1].extent.end.offset, NPOS); i = j + 2; continue
             if sp[j:j + 2] == ["::", "size_type"]: self.put(a, toks[j + 1].extent.end.offset, "std::size_t"); i = j + 2; continue
-            if sp[j:j + 1] == ["::"]: raise No(f"line {toks[i].location.line}: std::string::{sp[j + 1]}")
-            if sp[j:j + 1] in (["*"],): raise No(f"line {toks[i].location.line}: a pointer to a string")
+            if sp[j:j + 1] == ["::"]: raise No(f"line {toks[i].location.line}: std::string::{sp[j + 1]}", a)
+            if sp[j:j + 1] in (["*"],): raise No(f"line {toks[i].location.line}: a pointer to a string", a)
             lead = i > 0 and sp[i - 1] == "const"
             trail = sp[j:j + 1] == ["const"]
             if trail: b = toks[j].extent.end.offset; j += 1
@@ -391,18 +481,57 @@ def strs(path, flags):
     if s.u.errs: return 0
     if s.u.templates and any("basic_string" in x.type.get_canonical().spelling for t in s.u.templates for x, _ in _walk(t)):
         why.append("a template that uses strings"); return 0
-    try:
-        s.changed(); s.uses(); s.types()
-    except (No, IndexError, AttributeError, ValueError, StopIteration) as e:      # (a form this does not know)
-        why.append(str(e))
-        if ar.DEBUG: print(f"    [strs] left as written: {e}", file=sys.stderr)
-        return 0
-    ed = list(s.edits)
-    if b"topstack/str.hpp" not in src: ed.append((0, 0, "#include <topstack/str.hpp>\n"))
-    if b"topstack/stack.hpp" not in src: ed.append((0, 0, "#include <topstack/stack.hpp>\n"))
-    if b"<cstdio>" not in src and any("stdout" in e[2] for e in ed): ed.append((0, 0, "#include <cstdio>\n"))
-    try: _apply(path, src, ed)
-    except Exception as e:
-        path.write_bytes(src); why.append(f"overlapping changes ({e})"); return 0
-    if ar.refused(path, src, flags, "strs"): why.append("the converted text did not compile"); return 0
-    return len(ed)
+    fl_, tries = None, 0
+    def hold(o) -> bool:
+        """Leaves the strings linked to the one at offset o as they are. False: there is nothing left to change, or no such string."""
+        nonlocal fl_
+        if flow.WHOLE: return False
+        if fl_ is None: fl_ = Flow(s.u.tu, path, _holds, single=_strict)
+        return fl_.freeze(o)
+    for c, _ in _walk(s.u.tu.cursor):                                                   # what an earlier round made for one use of the library stays
+        if c.kind == K.VAR_DECL and c.spelling.startswith("topstack_std") and _mine(c, path): hold(c.location.offset)
+    while tries < 60:
+        tries += 1
+        s = Strs(path, flags, fl_.held if fl_ else None, fl_.across() if fl_ else None)
+        try:
+            s.changed(); s.uses(); s.cross(); s.types()
+        except Tie as e: fl_.tie(e.at); continue
+        except No as e:
+            why.append(str(e))
+            if ar.DEBUG: print(f"    [strs] left as written: {e}", file=sys.stderr)
+            if e.at is not None and hold(e.at): continue
+            return 0
+        except (IndexError, AttributeError, ValueError, StopIteration) as e:           # (a form this does not know)
+            why.append(str(e))
+            if ar.DEBUG: print(f"    [strs] left as written: {e}", file=sys.stderr)
+            return 0
+        ed = list(s.edits)
+        if fl_ and not any(STR in t for _, _, t in ed): return 0
+        if b"topstack/str.hpp" not in src: ed.append((0, 0, "#include <topstack/str.hpp>\n"))
+        if b"topstack/stack.hpp" not in src: ed.append((0, 0, "#include <topstack/stack.hpp>\n"))
+        if b"<cstdio>" not in src and any("stdout" in e[2] for e in ed): ed.append((0, 0, "#include <cstdio>\n"))
+        try: _apply(path, src, ed)
+        except Exception as e:
+            path.write_bytes(src); why.append(f"overlapping changes ({e})"); return 0
+        bad = _errors(path, flags, ed)
+        if not bad:
+            if fl_ and fl_.frozen: flow.split.append("strs")
+            return len(ed)
+        path.write_bytes(src); why.append("the converted text did not compile")
+        if ar.DEBUG: print(f"    [strs] does not compile: {bad[0][1]}", file=sys.stderr)
+        if not any([hold(o) for o, _ in bad]): return 0                                  # (all of them: a list, not a generator)
+    return 0
+
+
+def _errors(path, flags, ed) -> list:
+    """(offset in the text before the edits ed, message) of each error in the file as it is now."""
+    order = sorted(ed, key=lambda e: (e[0], e[1]))
+    def back(o):
+        d = 0
+        for a, b, t in order:
+            n = len(t if isinstance(t, bytes) else t.encode())
+            if a + d + n > o: return max(0, min(o - d, b)) if a + d <= o else o - d
+            d += n - (b - a)
+        return o - d
+    errs = _parse(path, flags)[1]
+    return [(back(x.location.offset), x.spelling) for x in errs if x.location.file is not None and x.location.file.name == str(path)] or [(0, x.spelling) for x in errs]

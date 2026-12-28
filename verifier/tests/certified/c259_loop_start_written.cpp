@@ -1,9 +1,10 @@
+// V98: refused before for its form (V98 reads these loops and names); safe, since size() is unsigned.
 #include <cstdint>
 #include <iostream>
 #include <topstack/grow_buf.hpp>
 #include <topstack/stack.hpp>
 
-// V33: the start variable is written inside the loop's own body.
+// Was, V33: the start variable is written inside the loop's own body.
 static long long f(topstack::GrowBuf<int>& b, int lo, int hi) {
     long long s = 0;
     if (lo >= 0) {
