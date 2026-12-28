@@ -359,20 +359,61 @@ private:
     struct Note { std::uint32_t item; C value; };
     std::size_t items_ = 0;
     unsigned shift_ = 0;
-    std::vector<std::vector<Note>> owners_;      // kept between batches
+    using Lists = std::vector<std::vector<Note>>;
+    Lists owners_;                              // kept between batches
+
+    // One idle list per thread and change type. Swap it out while in use so
+    // nested calls cannot see the outer batch. During thread teardown skip reuse.
+    static Lists* idle() {
+        static thread_local bool retired = false;
+        if (retired) return nullptr;
+        struct Cache {
+            Lists lists;
+            ~Cache() { retired = true; }
+        };
+        static thread_local Cache cache;
+        return &cache.lists;
+    }
+
+    template<class T, class Ask, class Apply>
+    static void small_batch(GrowBuf<T>& items, std::size_t n, const Ask& ask,
+                            const Apply& apply, std::size_t batch) {
+        Changes changes;
+        changes.items_ = items.size();
+        changes.shift_ = 31;                    // all valid indices select list zero
+        auto* cached = idle();
+        if (cached) changes.owners_.swap(*cached);
+        changes.owners_.resize(1);
+        auto& pending = changes.owners_[0];
+        pending.reserve(32);
+        T* const first = items.size() ? &items[0] : nullptr;
+        struct Inside {
+            bool was = detail::parallel::inside;
+            Inside() { detail::parallel::inside = true; }
+            ~Inside() { detail::parallel::inside = was; }
+        } inside;
+        for (std::size_t from = 0; from < n;) {
+            const auto end = from + std::min(batch, n - from);
+            { detail::parallel::HeapOnly own; for (; from < end; ++from) ask(from, changes); }
+            {
+                detail::parallel::HeapOnly own;
+                for (const auto& c : pending) apply(first[c.item], c.value);
+                pending.clear();
+            }
+        }
+        // A request can emit many changes. Never retain an oversized spill.
+        if (cached && cached->empty() && pending.capacity() <= 256)
+            changes.owners_.swap(*cached);
+    }
     template <class T, class A, class B> friend void update_all(GrowBuf<T>&, std::size_t, const A&, const B&, std::size_t);
+    template <class T, class Ask, class Apply>
+    static void general(GrowBuf<T>&, std::size_t, const Ask&, const Apply&, std::size_t);
 };
 
-// Changes shared items without locks, in two rounds per batch of requests. Round 1: ask(i, change) for each request, in parallel, with
-// everything read-only. Round 2: apply(item, value) for each change, in parallel, every item with one owner at a time.
-//
-// Requests of a later batch see the changes, requests of the same batch don't. Changes to one item are applied in the order of the
-// requests. Batches are cut by count, never by time, so the result is the same on every run and for any number of threads. `apply` must
-// test again what `ask` tested if an earlier change can have made it untrue: two requests can both see the last $10.
+template <class C>
 template <class T, class Ask, class Apply>
-void update_all(GrowBuf<T>& items, std::size_t n, const Ask& ask, const Apply& apply, std::size_t batch = 65536) {
+void Changes<C>::general(GrowBuf<T>& items, std::size_t n, const Ask& ask, const Apply& apply, std::size_t batch) {
     namespace p = detail::parallel;
-    using C = typename p::Second<decltype(&Apply::operator())>::type;
     const std::size_t size = items.size();
     if (!n) return;
     if (size > 0xffffffffu) rule_violation("update_all: more than 4294967295 items");
@@ -469,6 +510,26 @@ void update_all(GrowBuf<T>& items, std::size_t n, const Ask& ask, const Apply& a
         }
         from += m;
     }
+}
+
+// Changes shared items without locks, in two rounds per batch of requests. Round 1: ask(i, change) for each request, in parallel, with
+// everything read-only. Round 2: apply(item, value) for each change, in parallel, every item with one owner at a time.
+//
+// Requests of a later batch see the changes, requests of the same batch don't. Changes to one item are applied in the order of the
+// requests. Batches are cut by count, never by time, so the result is the same on every run and for any number of threads. `apply` must
+// test again what `ask` tested if an earlier change can have made it untrue: two requests can both see the last $10.
+template <class T, class Ask, class Apply>
+void update_all(GrowBuf<T>& items, std::size_t n, const Ask& ask, const Apply& apply, std::size_t batch = 65536) {
+    namespace p = detail::parallel;
+    using C = typename p::Second<decltype(&Apply::operator())>::type;
+    // Test once, outside the original algorithm. A nested call always runs locally.
+    // A busy team can still fall back to one worker in general(), just as before.
+    if constexpr (sizeof(typename Changes<C>::Note) <= 16 && std::is_trivially_copyable_v<C>) {
+        if (n && std::min(n, batch) <= 256 && items.size() <= 0x80000000u &&
+            (p::inside || parallel_threads() == 1))
+            return Changes<C>::small_batch(items, n, ask, apply, batch ? batch : 1);
+    }
+    Changes<C>::general(items, n, ask, apply, batch);
 }
 
 } // namespace topstack

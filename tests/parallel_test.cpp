@@ -144,6 +144,75 @@ static void neighbours(std::size_t items, std::size_t n, std::size_t batch, int 
 struct Near { std::uint64_t h = 1; };
 struct Wide { std::uint64_t h = 1; char rest[90] = {}; };
 
+// Small batches on one thread, and in a task, take a shorter way with a list kept between calls (up to 256 requests). The result is what
+// the two rounds give when written out by hand, for either way, any batch size, and calls inside each other's functions.
+struct Hop { int from, by; };                              // the small one: 12 bytes with its item
+struct Wider { std::uint64_t a, b, c; };                        // too big for the shorter way
+static void by_hand(std::vector<std::uint64_t>& v, std::size_t n, std::size_t batch, std::size_t each) {
+    if (!batch) batch = 1;
+    for (std::size_t from = 0; from < n; from += batch) {
+        const std::vector<std::uint64_t> before = v;
+        for (std::size_t i = from; i < n && i < from + batch; ++i) for (std::size_t k = 0; k < each; ++k) {
+            std::uint64_t& x = v[work(i + k * 977, 2) % v.size()];
+            x = x * 31 + before[(i + k) % v.size()];            // the order of the changes to one item shows
+        }
+    }
+}
+template <class C> static bool like_by_hand(std::size_t size, std::size_t n, std::size_t batch, std::size_t each) {
+    topstack::GrowBuf<std::uint64_t> b;
+    std::vector<std::uint64_t> want;
+    for (std::size_t i = 0; i < size; ++i) { if (!b.push(i + 1)) return false; want.push_back(i + 1); }
+    topstack::update_all(b, n, [&](std::size_t i, topstack::Changes<C>& change) {
+        for (std::size_t k = 0; k < each; ++k) {
+            C c{}; if constexpr (std::is_same_v<C, Wider>) c.a = b[(i + k) % size]; else c = b[(i + k) % size];
+            change(work(i + k * 977, 2) % size, c);
+        }
+    }, [](std::uint64_t& x, const C& c) { if constexpr (std::is_same_v<C, Wider>) x = x * 31 + c.a; else x = x * 31 + c; }, batch);
+    by_hand(want, n, batch, each);
+    bool ok = true;
+    for (std::size_t i = 0; i < size; ++i) ok &= b[i] == want[i];
+    return ok;
+}
+static bool small_batches(std::size_t some) {
+    bool ok = true;
+    for (std::size_t size : {1, 2, 40}) for (std::size_t n : {1, 3, 255, 256, 257}) for (std::size_t batch : {0, 1, 7, 256, 257, 65536})
+        if (!some || (size + n + batch) % 5 == some % 5) for (std::size_t each : {1, 3}) ok &= like_by_hand<std::uint64_t>(size, n, batch, each) && like_by_hand<Wider>(size, n, batch, each);
+    ok &= like_by_hand<std::uint64_t>(9, 200, 200, 40);          // 8,000 changes: a list that isn't kept
+    return ok && like_by_hand<std::uint64_t>(9, 5, 5, 1);
+}
+// A call of the same kind inside the first and the second function of another: neither sees the other's list.
+static bool small_inside_small() {
+    topstack::GrowBuf<int> b;
+    for (int i = 0; i < 8; ++i) if (!b.push(0)) return false;
+    const auto inner = [](int k) {
+        topstack::GrowBuf<int> c;
+        for (int i = 0; i < 4; ++i) if (!c.push(0)) return -1;
+        topstack::update_all(c, std::size_t(k + 5), [](std::size_t i, topstack::Changes<Hop>& change) { change(i % 4, Hop{0, 1}); }, [](int& x, const Hop& m) { x += m.by; }, 2);
+        return c[0] + c[1] + c[2] + c[3];
+    };
+    for (int r = 0; r < 3; ++r)
+        topstack::update_all(b, 24, [&](std::size_t i, topstack::Changes<Hop>& change) { change(i % 8, Hop{1, 1}); change((i + 1) % 8, Hop{1, inner(int(i % 3)) - int(i % 3) - 4}); },
+                             [&](int& x, const Hop& m) { x += m.by + inner(1) - 6; }, 5);
+    bool ok = true;
+    for (int i = 0; i < 8; ++i) ok &= b[i] == 18;
+    return ok;
+}
+struct Late { bool* to = nullptr; ~Late() { if (to) *to = like_by_hand<std::uint64_t>(5, 20, 4, 1); } };
+static thread_local Late late;
+static void small_everywhere() {
+    CHECK(small_batches(0)); CHECK(small_inside_small());
+    topstack::GrowBuf<char> good;                                // in tasks, many at once
+    for (int i = 0; i < 40; ++i) if (!good.push(0)) return;
+    topstack::parallel_for(good, [](std::size_t i, char& g) { g = small_batches(i % 5 + 1) && small_inside_small(); });
+    bool ok = true;
+    for (int i = 0; i < 40; ++i) ok &= good[i] == 1;
+    CHECK(ok);
+    // A thread's kept list goes when it ends; a call made after that, from another thread-local's destructor, does without.
+    bool after = false;
+    std::thread([&] { late.to = &after; like_by_hand<std::uint64_t>(5, 20, 4, 1); }).join();
+    CHECK(after);
+}
+
 int main() {
     std::vector<double> same;
     for (unsigned t : {1u, 2u, 3u, 8u, 2u, 16u, 1u, 5u}) {
@@ -159,6 +228,7 @@ int main() {
         inside_each_other();
     }
     for (double x : same) CHECK(x == same[0]);
+    for (unsigned t : {1u, 4u}) { topstack::set_parallel_threads(t); small_everywhere(); }
     topstack::set_parallel_threads(4);
     // Many short rounds, with the number of threads changing in between.
     topstack::GrowBuf<int> n;
