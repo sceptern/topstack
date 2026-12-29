@@ -8,7 +8,7 @@
 <h1 align="center">topstack</h1>
 
 <p align="center">
-  Fast, compact memory for C++20 programs that build a lot of linked data.<br>
+  Fast, compact memory management for C++20.<br>
   Header-only. Apache 2.0.
 </p>
 

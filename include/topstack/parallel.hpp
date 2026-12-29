@@ -57,11 +57,12 @@ inline thread_local bool inside = false;        // this thread is running a task
 // frame back to where it was before the call.
 class Frames;
 inline thread_local Frames* frames = nullptr;    // null again once the thread is ending
+inline thread_local bool frames_gone = false;   // set once this thread's Frames has been destroyed
 class Frames {
 public:
     static Frames& mine() { static thread_local Frames f; return f; }
     Frames() { frames = this; }
-    ~Frames() { while (!kept_.empty()) drop(); frames = nullptr; }
+    ~Frames() { while (!kept_.empty()) drop(); frames = nullptr; frames_gone = true; }
     Frames(const Frames&) = delete;
     Frames& operator=(const Frames&) = delete;
 
@@ -200,7 +201,11 @@ template <class Own, bool Shares = false, class F>
 void pieces(std::size_t n, unsigned threads, const F& f) {
     struct Shared { const F& f; std::size_t n; Frames* to; unsigned threads; Workers::Taken* taken; alignas(64) std::atomic<std::size_t> next{0}; } s{f, n, nullptr, threads, Workers::get().taken};
     if constexpr (Shares) for (unsigned t = 0; t < threads; ++t) s.taken[t].next.store(0, std::memory_order_relaxed);
-    if constexpr (std::is_same_v<Own, HeapOnly>) { s.to = &Frames::mine(); s.to->open(threads); }
+    if constexpr (std::is_same_v<Own, HeapOnly>) {
+        // A call from another thread-local's destructor, after this thread's Frames is gone: run every piece here, as with one thread.
+        if (frames_gone) { for (std::size_t k = 0; k < n; ++k) { Own own; f(k); } return; }
+        s.to = &Frames::mine(); s.to->open(threads);
+    }
     Workers::get().run([](void* p, unsigned t) noexcept {
         Shared& s = *static_cast<Shared*>(p);
         const bool was = inside; inside = true;

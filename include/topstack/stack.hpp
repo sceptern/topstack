@@ -338,6 +338,14 @@ constexpr AllocationFit allocation_fit(std::uintptr_t address, std::uintptr_t re
     }
     return {padding, padding + bytes, true};
 }
+
+// Stack::try_alloc's fast path handles alignments up to fast_align_max and sizes up to
+// fast_bytes_max with plain sums. Stack::create refuses a block that ends within
+// fast_slack of the top of the address space, so those sums cannot wrap. Anything
+// larger goes to the slow path, which uses allocation_fit.
+inline constexpr std::size_t fast_align_max = 4096;
+inline constexpr std::size_t fast_bytes_max = std::size_t(1) << 32;
+inline constexpr std::uintptr_t fast_slack = fast_align_max + fast_bytes_max;
 } // namespace detail
 
 template <class T, bool Nullable> class BasicLink8;
@@ -633,6 +641,13 @@ CreateResult Stack::create(std::size_t size, std::size_t step) {
     if (!base_address) {
         return {nullptr, CreateError::ReserveFailed};
     }
+    if (reinterpret_cast<std::uintptr_t>(base_address) >
+        UINTPTR_MAX - os::block_size - detail::fast_slack) {
+        // try_alloc's fast path relies on the block ending well below the top of the
+        // address space. No mainstream OS hands out user memory up there.
+        os::release_block(base_address);
+        return {nullptr, CreateError::ReserveFailed};
+    }
     if (!os::commit(base_address + relay::owner_at, relay::big_at - relay::owner_at)) {
         os::release_block(base_address);
         return {nullptr, CreateError::ReserveFailed};
@@ -684,13 +699,21 @@ inline AllocResult Stack::try_alloc(std::size_t bytes, std::size_t align) {
     if (!std::has_single_bit(align)) [[unlikely]] {
         return {nullptr, AllocError::InvalidAlignment};
     }
-    const auto address = reinterpret_cast<std::uintptr_t>(cur_);
-    const auto limit = reinterpret_cast<std::uintptr_t>(lim_);
-    if (address <= limit) {
-        const auto fit = detail::allocation_fit(address, limit - address, bytes, align);
-        if (fit.fits) [[likely]] {
-            cur_ = reinterpret_cast<char*>(address + fit.consumed);
-            return {reinterpret_cast<void*>(address + fit.padding), AllocError::Ok};
+    if (align <= detail::fast_align_max && bytes <= detail::fast_bytes_max) [[likely]] {
+        // cur_ is at most the end of the stack's block, and create() keeps that at least
+        // fast_slack below the top of the address space, so neither sum wraps. While a
+        // GrowBuf is growing, lim_ is null and every request goes to the slow path.
+        const auto start = (reinterpret_cast<std::uintptr_t>(cur_) + (align - 1)) & ~(align - 1);
+        const auto end = start + bytes;
+        if (end <= reinterpret_cast<std::uintptr_t>(lim_)) [[likely]] {
+            cur_ = reinterpret_cast<char*>(end);
+            // start >= cur_ > 0: telling the compiler lets callers drop their null checks.
+            #if defined(__GNUC__) || defined(__clang__)
+            if (start == 0) __builtin_unreachable();
+            #elif defined(_MSC_VER)
+            __assume(start != 0);
+            #endif
+            return {reinterpret_cast<void*>(start), AllocError::Ok};
         }
     }
     return try_alloc_slow(bytes, align);
