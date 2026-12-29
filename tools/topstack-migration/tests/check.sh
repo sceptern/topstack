@@ -3,6 +3,7 @@
 #   GOOSE=path/to/goose tests/check.sh        (without GOOSE, the verifier part is skipped)
 # Needs libclang for Python, a C++20 compiler, and topstack-scopes built in
 # tools/topstack-scopes/build (or TOPSTACK_SCOPES set).
+# It runs itself JOBS times at once (default: one per core), each with its share of the cases.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
@@ -11,12 +12,22 @@ scopes=${TOPSTACK_SCOPES:-$root/tools/topstack-scopes/build/topstack-scopes}
 cxx=${CXX:-c++}
 out=${KEEP_OUT:-$(mktemp -d)}; [ -z "${KEEP_OUT:-}" ] && trap 'rm -rf "$out"' EXIT; mkdir -p "$out"
 flags=(-std=c++20 -Wno-register "-I$root/include")
+if [ -z "${PART:-}" ] && [ "${JOBS:=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}" -gt 1 ]; then
+  pids=(); for ((k = 0; k < JOBS; k++)); do
+    PART=$k JOBS=$JOBS KEEP_OUT="$out" bash "$0" > "$out/part$k.txt" 2>&1 < /dev/null & pids+=($!); done
+  rc=0; for ((k = 0; k < JOBS; k++)); do wait "${pids[k]}" || rc=1; grep -v "^all passed" "$out/part$k.txt"; done
+  [ $rc = 0 ] && echo "all passed"; exit $rc
+fi
+exec < /dev/null     # some of the programs read their input
+part=${PART:-0} jobs=${JOBS:-1} count=0
+mine() { count=$((count + 1)); [ $((count % jobs)) = "$part" ]; }     # this copy's share of the cases
 fail=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; fail=1; }
 
 # 1. The swap alone: every clean program builds and prints what the original prints.
 for f in "$here"/a*.cpp; do
+  mine || continue
   b=$(basename "$f" .cpp)
   python3 "$tool" "$f" -o "$out/$b.cpp" -- "${flags[@]}" > "$out/$b.swap.log" 2>&1
   "$cxx" "${flags[@]}" "$f" "$here/driver.cpp" -o "$out/$b.orig" &&
@@ -25,6 +36,7 @@ for f in "$here"/a*.cpp; do
 done
 
 # 2. Cases the swap leaves alone, and deletes of what they made.
+if mine; then
 python3 "$tool" "$here/edge_skips.cpp" -o "$out/edge.cpp" -- "${flags[@]}" > "$out/edge.log" 2>&1
 for want in "line 8: new T[n]" "line 9: delete[]" "line 11: placement new" "line 12: handed to a smart pointer" \
             "line 13: handed to reset()" "line 14: new auto" "line 15: frees memory from a new left as written" \
@@ -34,9 +46,11 @@ done
 grep -qF "heap_new<N>(1, topstack::heap_new<N>(2, nullptr))" "$out/edge.cpp" || bad "edge_skips: nested new"
 "$cxx" "${flags[@]}" "$here/edge_skips.cpp" -o "$out/edge.orig" && "$cxx" "${flags[@]}" "$out/edge.cpp" -o "$out/edge.conv" &&
   "$out/edge.orig" && "$out/edge.conv" && ok "edge_skips: skips, builds and gives the same result" || bad "edge_skips runs"
+fi
 
 # 3. The use-after-free check follows the code that can run after a delete: correct
 #    programs get no report, and each function in buggy_flow.cpp gets one.
+if mine; then
 python3 "$tool" "$here/clean_flow.cpp" -o "$out/cf.cpp" -- "${flags[@]}" > "$out/cf.log" 2>&1
 if grep -q "use after free\|double delete" "$out/cf.log"; then bad "clean_flow: false report"; sed 's/^/     /' "$out/cf.log"
 else "$cxx" "${flags[@]}" "$here/clean_flow.cpp" -o "$out/cf.orig" && "$cxx" "${flags[@]}" "$out/cf.cpp" -o "$out/cf.conv" &&
@@ -45,12 +59,14 @@ python3 "$tool" "$here/buggy_flow.cpp" -o "$out/bf.cpp" -- "${flags[@]}" > "$out
 for f in d1 d2 d3 d4 d5; do
   grep -q "use after free in $f:" "$out/bf.log" && ok "buggy_flow: $f reported" || { bad "buggy_flow: $f missed"; cat "$out/bf.log"; }
 done
+fi
 
 # 4. The whole run: Scopes, the verifier, and what each program's report must say.
 if [ -z "${GOOSE:-}" ]; then echo "skip the verifier part: set GOOSE"; exit $fail; fi
 while IFS='|' read -r b want; do
   b=$(echo "$b" | xargs); want=$(echo "$want" | sed 's/^ *//')
   case "$b" in ''|'#'*) continue;; esac
+  mine || continue
   python3 "$tool" "$here/$b.cpp" -o "$out/$b.full.cpp" --hoist-print-args --scopes "$scopes" \
     --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes \
     -- "${flags[@]}" > "$out/$b.full.log" 2>&1
@@ -66,7 +82,9 @@ original() {     # c22 and c36 are C, and not C++ at all
   elif [ "$1" = c36_modern_c ]; then "${CC:-cc}" -x c -std=gnu2x -w "$here/$1.cpp" -o "$out/$1.orig"
   else "$cxx" "${flags[@]}" "$here/$1.cpp" -o "$out/$1.orig"; fi
 }
+ran=" "
 for b in c1_arrays c2_vectors c3_list_idioms c4_objects_and_queues c5_strings c6_maps c7_heap_arrays c8_array_classes c10_map_find c11_struct_arrays c12_tree c13_list_class c14_queue_class c16_std_string c17_strings_in_structs c19_small_forms c20_c_program c21_out_of_memory c22_old_c c23_c_forms c24_idioms c25_iterators c26_lists c27_maps_sets c28_vector_results c29_c_stack c30_pointer_tables c34_arena c35_lookups c36_modern_c c37_links c38_trie c39_hash_map c40_c_strings c41_c_heap c42_realloc c43_objects c44_sorts c45_text_numbers c46_smart_nodes c47_small_links c49_string_ops c50_read_strings c51_heads c53_read_chars c56_growing_c_stack c57_matrix_in_struct c58_counted c59_default_text c60_accessors c61_parser c62_hash_table c63_ast_arena c64_pmr_list c65_events c66_queens c67_erases c68_primes c69_recursive_results c71_shared_pointers c72_shared_c_pointers c73_two_pointers c74_phrases c75_global_texts c76_struct_tables c77_read_texts c78_class_templates c79_more_phrases c80_string_groups c81_padded_letters c83_default_copies c84_copied_line c85_whole_floats c86_container_uses c87_long_names c88_named_parts c90_matrices c91_bits_as_bool c93_gcd c94_more_uses c99_read_only_and_widths; do
+  mine || continue; ran="$ran $b"
   python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
     --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes \
     -- "${flags[@]}" > "$out/$b.auto.log" 2>&1
@@ -76,16 +94,17 @@ for b in c1_arrays c2_vectors c3_list_idioms c4_objects_and_queues c5_strings c6
      [ "$("$out/$b.orig")" = "$("$out/$b.auto")" ]; then ok "$b: certified, prints the same"
   else bad "$b: rc $rc"; sed 's/^/     /' "$out/$b.auto.log"; fi
 done
-grep -q "topstack::OptRef16<T>" "$out/c47_small_links.auto.cpp" && ok "c47_small_links: links of 2 bytes" || bad "c47_small_links: no OptRef16"
+[ "${ran/c47_/}" = "$ran" ] || { grep -q "topstack::OptRef16<T>" "$out/c47_small_links.auto.cpp" && ok "c47_small_links: links of 2 bytes" || bad "c47_small_links: no OptRef16"; }
 # Short of memory, the converted program stops with std::abort(), as the original does (V76), and never
 # ends as if all was well (the limit leaves room for the stack TopStack reserves; where the system has no
 # such limit, or a sanitizer needs more, nothing to test).
-"$out/c21_out_of_memory.auto" 1000 > /dev/null 2>&1 && if (ulimit -v 45000000) 2>/dev/null; then
+[ "${ran/c21_/}" != "$ran" ] && "$out/c21_out_of_memory.auto" 1000 > /dev/null 2>&1 && if (ulimit -v 45000000) 2>/dev/null; then
   (ulimit -c 0; ulimit -v 45000000; "$out/c21_out_of_memory.auto") > /dev/null 2>&1; rc=$?
   [ $rc = 134 ] && ok "c21_out_of_memory: stops" || bad "c21_out_of_memory: rc $rc"
 fi
 # 5b. Rewrites that once changed the output, in programs that need not certify.
 for b in c15_same_output c18_lambda_return c31_same_again c33_rows c48_array_in_struct c52_fill_table c54_input_state c70_moved_cursor c82_container_groups c89_same_order c92_constructor_works c95_copies_stay_apart c96_widths_and_order c97_shared_by_constructor c98_width_and_struct_text; do
+  mine || continue
 python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
   --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes \
   -- "${flags[@]}" > "$out/$b.auto.log" 2>&1
@@ -94,6 +113,7 @@ if "$cxx" "${flags[@]}" "$here/$b.cpp" -o "$out/$b.orig" && "$cxx" "${flags[@]}"
 done
 # 6. A program that writes past its array: nothing is added to it, it is not certified, and the
 #    report names the line of the bad write and the test to write there.
+if mine; then
 b=c9_out_of_range
 python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
   --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" -- "${flags[@]}" > "$out/$b.auto.log" 2>&1
@@ -102,7 +122,9 @@ at=$(grep -n "a\[i\] = i;" "$out/$b.auto.cpp" | cut -d: -f1)
 if [ $rc = 1 ] && grep -q "line $at in topstack_main: not proved: cannot show that .i. is below .a.size().*if (i >= 0 && i < a.size())" "$out/$b.auto.log" &&
    ! grep -q "check_index\|a.size()" "$out/$b.auto.cpp"; then ok "$b: not certified, line $at reported, no check added"
 else bad "$b: rc $rc"; sed 's/^/     /' "$out/$b.auto.log"; fi
+fi
 # 7. The same for a vector of pointers, and what main returns stays (V75).
+if mine; then
 b=c32_pointer_out_of_range
 python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
   --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes -- "${flags[@]}" > "$out/$b.auto.log" 2>&1
@@ -112,7 +134,9 @@ if [ $rc = 1 ] && grep -q "line $at in topstack_main: not proved: cannot show th
    ! grep -q "a.size()" "$out/$b.auto.cpp" && "$cxx" "${flags[@]}" "$out/$b.auto.cpp" -o "$out/$b.auto" &&
    [ "$(echo 2 | "$out/$b.auto")" = 2 ] && { echo x | "$out/$b.auto" > /dev/null; [ $? = 1 ]; }; then ok "$b: not certified, line $at reported, no check added"
 else bad "$b: rc $rc"; sed 's/^/     /' "$out/$b.auto.log"; fi
+fi
 # 8. OpenMP loops (V85): these run on every core, those stay on one thread, and it prints the same with any number of threads.
+if mine; then
 b=c55_parallel_loops
 python3 "$tool" "$here/$b.cpp" -o "$out/$b.auto.cpp" --hoist-print-args --auto-certify \
   --verify "$root/verifier/certify.py" --goose "$GOOSE" --include "$root/include" --drop-refused-deletes -- "${flags[@]}" > "$out/$b.auto.log" 2>&1
@@ -126,5 +150,6 @@ for want in "line 44: stays on one thread: it reads .marks\[i - 1\]., an element
   grep -q "OpenMP loop at $want" "$out/$b.auto.log" && ok "$b: ${want%%:*} stays" || bad "$b: report lacks '$want'"
 done
 grep -q "topstack_loop [0-9]" "$out/$b.auto.cpp" && bad "$b: a mark stayed behind"
+fi
 [ $fail = 0 ] && echo "all passed"
 exit $fail

@@ -10,7 +10,13 @@ set -e
 B=bin/cmp
 D=${BT_DEPTH:-19}            # depth; BT_DEPTH=... to change (not D: shells often set it)
 LIBDIR=${LIBDIR:-/usr/lib/x86_64-linux-gnu}
-if [ -f "$LIBDIR/libprotobuf-lite.a" ]; then
+# A newer protobuf than Ubuntu's: install it somewhere and set PB_FLAGS to its compile
+# and static link flags, which pull in abseil too, for example
+#   PB_FLAGS="$(PKG_CONFIG_PATH=$HOME/src/pb-install/lib/pkgconfig pkg-config --cflags --libs --static protobuf-lite)"
+if [ -n "$PB_FLAGS" ]; then
+    F="-std=c++20 -O2 -DNDEBUG -static-libstdc++ -static-libgcc"
+    L="$PB_FLAGS -lpthread"
+elif [ -f "$LIBDIR/libprotobuf-lite.a" ]; then
     F="-std=c++20 -O2 -DNDEBUG -static-libstdc++ -static-libgcc"
     L="$LIBDIR/libprotobuf-lite.a -lpthread"
 else

@@ -17,6 +17,12 @@ env:
 
 jobs:
   quick:
+    # Side by side, so that no part comes near the time limit.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [fixtures 1/3, fixtures 2/3, fixtures 3/3, other checks, migration tool]
+    name: ${{ matrix.part }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -57,23 +63,35 @@ jobs:
           ocamlfind ocamlopt -version
           ~/goose/build/goose --version || true
 
-      - name: Quick checks
-        run: python verifier/run_tests.py --goose ~/goose/build/goose --jobs "$(nproc)"
+      - name: Fixtures
+        if: startsWith(matrix.part, 'fixtures')
+        env:
+          PART: ${{ matrix.part }}
+        run: python verifier/run_tests.py --only build,fixtures --part "${PART#fixtures }" --goose ~/goose/build/goose --jobs "$(nproc)"
+
+      - name: Other quick checks
+        if: matrix.part == 'other checks'
+        run: python verifier/run_tests.py --skip fixtures --goose ~/goose/build/goose --jobs "$(nproc)"
 
       - name: Build topstack-scopes
+        if: matrix.part == 'migration tool'
         run: |
           cmake -S tools/topstack-scopes -B tools/topstack-scopes/build -DCMAKE_BUILD_TYPE=Release
           cmake --build tools/topstack-scopes/build -j"$(nproc)"
 
       - name: topstack-scopes tests
+        if: matrix.part == 'migration tool'
         run: bash tools/topstack-scopes/tests/check.sh
 
       - name: Migration tool tests
-        run: GOOSE=~/goose/build/goose bash tools/topstack-migration/tests/check.sh
+        if: matrix.part == 'migration tool'
+        run: |
+          sh verifier/certified/ocaml/build.sh
+          GOOSE=~/goose/build/goose bash tools/topstack-migration/tests/check.sh
 
       - name: Logs
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: verifier-logs
+          name: verifier-logs-${{ strategy.job-index }}
           path: verifier/results/logs/

@@ -31,6 +31,11 @@ B=bin/arenas
 L=bin/libs
 D=${BT_DEPTH:-19}            # depth; BT_DEPTH=... to change (not D: shells often set it)
 F="-std=c++20 -O2 -DNDEBUG -static-libstdc++ -static-libgcc -DTOPSTACK_NO_HUGE_PAGES"
+# Newer mimalloc or Boost than Ubuntu's: point these at your own builds, for example
+#   MI_FLAGS="-I$HOME/src/mimalloc/include -L$HOME/src/mimalloc/build -Wl,-rpath,$HOME/src/mimalloc/build -lmimalloc"
+#   BOOST_FLAGS="-I$HOME/src/boost-1.93.0"   (its container library is header-only by 1.93)
+MI_FLAGS=${MI_FLAGS:--lmimalloc}
+BOOST_FLAGS=${BOOST_FLAGS:--Wl,-Bstatic -lboost_container -Wl,-Bdynamic}
 mkdir -p $B $L
 
 # --- Folly ---
@@ -78,14 +83,14 @@ for cxx in g++ clang++; do
     $cxx $F -DBENCH_N=$D -DVARIANT=1 bintrees.cpp -o $B/cpp_vector_arena_$c
     $cxx $F -DBENCH_N=$D -DVARIANT=0 $FOLLY bintrees_folly.cpp $FOLLYLIB -o $B/folly_pertree_$c
     $cxx $F -DBENCH_N=$D -DVARIANT=1 $FOLLY bintrees_folly.cpp $FOLLYLIB -o $B/folly_cleared_$c
-    $cxx $F -DBENCH_N=$D -DVARIANT=0 bintrees_mimalloc.cpp -lmimalloc -o $B/mi_heap_$c
-    $cxx $F -DBENCH_N=$D -DVARIANT=1 bintrees_mimalloc.cpp -lmimalloc -o $B/mi_heap_small_$c
+    $cxx $F -DBENCH_N=$D -DVARIANT=0 bintrees_mimalloc.cpp $MI_FLAGS -o $B/mi_heap_$c
+    $cxx $F -DBENCH_N=$D -DVARIANT=1 bintrees_mimalloc.cpp $MI_FLAGS -o $B/mi_heap_small_$c
     $cxx $F -DBENCH_N=$D -DVARIANT=0 $BDEDEF $BDEINC bintrees_bde.cpp $L/libbde_subset.a -o $B/bde_seq_pertree_$c
     $cxx $F -DBENCH_N=$D -DVARIANT=1 $BDEDEF $BDEINC bintrees_bde.cpp $L/libbde_subset.a -o $B/bde_seq_rewound_$c
     $cxx $F -DBENCH_N=$D -DVARIANT=2 $BDEDEF $BDEINC bintrees_bde.cpp $L/libbde_subset.a -o $B/bde_buffered_reused_$c
     $cxx $F -DBENCH_N=$D -DVARIANT=3 $BDEDEF $BDEINC bintrees_bde.cpp $L/libbde_subset.a -o $B/bde_pool_rewound_$c
-    $cxx $F -DBENCH_N=$D -DVARIANT=0 bintrees_boost.cpp -Wl,-Bstatic -lboost_container -Wl,-Bdynamic -o $B/boost_pmr_pertree_$c
-    $cxx $F -DBENCH_N=$D -DVARIANT=1 bintrees_boost.cpp -Wl,-Bstatic -lboost_container -Wl,-Bdynamic -o $B/boost_pmr_reused_$c
+    $cxx $F -DBENCH_N=$D -DVARIANT=0 bintrees_boost.cpp $BOOST_FLAGS -o $B/boost_pmr_pertree_$c
+    $cxx $F -DBENCH_N=$D -DVARIANT=1 bintrees_boost.cpp $BOOST_FLAGS -o $B/boost_pmr_reused_$c
 done
 
 expect=$(./$B/ts_optref_gcc | md5sum)

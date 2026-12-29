@@ -39,6 +39,8 @@ def main():
     p.add_argument("--cxx", default=os.environ.get("CXX", "g++"))
     p.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
     p.add_argument("--only", default="", help="comma-separated check names")
+    p.add_argument("--skip", default="", help="comma-separated check names to leave out")
+    p.add_argument("--part", default="1/1", help="K/N: only this share of the fixtures")
     a = p.parse_args()
     inc, goose, j = str(a.include.resolve()), a.goose, str(a.jobs)
     logs = HERE / "results" / "logs"; logs.mkdir(parents=True, exist_ok=True)
@@ -46,6 +48,8 @@ def main():
 
     def run(name, cmd, cwd=HERE):
         if a.only and name not in a.only.split(","):
+            return
+        if name in a.skip.split(","):
             return
         t = time.time()
         log = logs / f"{name}.log"
@@ -59,7 +63,7 @@ def main():
             print("\n".join("    " + x for x in text[-40:]), flush=True)
 
     run("build", ["sh", str(HERE / "certified" / "ocaml" / "build.sh")])
-    run("fixtures", [PY, str(RUN / "run_certified.py"), "--include", inc, "--goose", goose, "--jobs", j])
+    run("fixtures", [PY, str(RUN / "run_certified.py"), "--include", inc, "--goose", goose, "--jobs", j, "--part", a.part])
     run("flags", [PY, str(RUN / "run_flags.py"), "--include", inc, "--goose", goose])
     run("model-runs", [PY, str(RUN / "run_model_runs.py"), "--include", inc, "--goose", goose])
     run("launcher", [PY, str(RUN / "run_launcher.py"), "--include", inc, "--goose", goose, "--cxx", a.cxx])
