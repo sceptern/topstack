@@ -1,4 +1,11 @@
-# topstack
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo/topstack-dark.svg">
+    <img src="docs/logo/topstack-light.svg" alt="topstack logo" width="128">
+  </picture>
+</p>
+
+<h1 align="center">topstack</h1>
 
 Goose-style data stacks for C++20: memory that is freed a whole scope at a time,
 arrays that grow in place without ever moving, 4-, 2- and 1-byte links between
