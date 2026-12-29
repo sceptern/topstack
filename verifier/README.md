@@ -113,6 +113,7 @@ copy of the file, on the same lines, with each written the longer way, and the c
 | `std::swap(a[i], a[j]);`, `std::max(x, y)`, `std::min(x, y)` on numbers | three assignments, `? :` |
 | `printf("%d", a[i]);`, `std::cout << p->v;` | the value in a variable first |
 | `enum`, `enum class` | `int` |
+| `b.push(t);` with a plain struct `t` (V100) | `b.push(T{t.x, t.y});` |
 | two variables with one name in a function | two names |
 
 | Area | Supported |
@@ -434,7 +435,7 @@ can only describe rules the checker has.
   where it shouldn't, or hand over a pointer that is no longer good. The code is `by_function.py`, which no verdict depends on.
 - **Ordinary statements are not proved, and the report lists them** (V89): `not part of the proof: ordinary C++ at line 9, which
   can still go wrong`. `CERTIFIED` means the TopStack code never faults, whatever those lines compute. They can still crash by
-  themselves, like `int a = v[500000];` on a `std::vector`. (V91: a call of a virtual function is no longer such a statement.) Statements that
+  themselves, like `int a = v[500000];` on a `std::vector`. An integer division there is not let through (V100): `printf("%d", a / n);` has to be proved, or the file is refused. (V91: a call of a virtual function is no longer such a statement.) Statements that
   only read or print plain values are not listed. Only a file without this line is proved apart from its input and output.
 - **An island is all-or-nothing per statement.** A statement that mixes TopStack memory with
   ordinary code (`b.push(v[i])`) must be split (`int t = v[i]; b.push(t);`). Islands are

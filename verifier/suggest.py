@@ -163,8 +163,7 @@ def enough(certify, path: Path, include, goose, cxx, flags, rep, parse, budget=N
     with tempfile.TemporaryDirectory(prefix="topstack-tests-") as d:
         t.copy = Path(d) / path.name; fl = [*flags, "-iquote" + str(path.parent)]
         def judge(text):
-            t.copy.write_text(re.sub(r"/\*<?\d+>?\*/", "", text)); r = certify(t.copy, include, goose, cxx, fl)
-            return r["_copy"] if r.get("outside") and r.get("_copy") else r       # a line that was open must be shown, not land in the ordinary C++ beside the proof
+            t.copy.write_text(re.sub(r"/\*<?\d+>?\*/", "", text)); return certify(t.copy, include, goose, cxx, fl)
         for _ in range(8):
             if time.monotonic() > end: return None
             t.copy.write_text(t.text); t.tu = t.parse(t.copy); edits = {}

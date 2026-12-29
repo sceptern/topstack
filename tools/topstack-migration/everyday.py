@@ -610,9 +610,9 @@ def called_ranges(path, flags):
     src, edits = u.src, []
     for c, p in _walk(u.tu.cursor):
         if c.kind != K.CXX_FOR_RANGE_STMT or not _mine(c, path) or p is None or p.kind != K.COMPOUND_STMT: continue
-        m = re.match(r"for\s*\(\s*(?:const\s+)?((?:\w+::)*\w+(?: \w+)*)\s*(&?)\s*(\w+)\s*:\s*((?:\w+(?:\.|->))*\w+)\s*\)", u.text(c)); b = _kids(c)[-1]
+        m = re.match(r"for\s*\(\s*(?:const\s+)?((?:\w+::)*\w+(?: \w+)*?)(\s*&\s*|\s+)(\w+)\s*:\s*((?:\w+(?:\.|->))*\w+)\s*\)", u.text(c)); b = _kids(c)[-1]
         r = next((x for x in _kids(c) if "topstack::GrowBuf<" in x.type.get_canonical().spelling), None)
-        if not m or r is None or m[2] or b.kind != K.COMPOUND_STMT or m[1] == "auto": continue
+        if not m or r is None or "&" in m[2] or b.kind != K.COMPOUND_STMT or m[1] == "auto": continue
         if not any(x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.canonical.hash in u.defs for x, _ in _walk(b)): continue
         if re.search(rf"\b{re.escape(m[4])}\s*\.\s*(push|truncate|clear)\b", u.text(b)): continue
         i = fresh(src, "i"); o = c.extent.start.offset

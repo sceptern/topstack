@@ -60,6 +60,11 @@ def _peel(e):
         return e
 
 
+def _is_bound(t, src, at):
+    """`Row{r}` or `{r}`: braces around the value already."""
+    return src[:at[0]].rstrip().endswith(b"{") and src[at[1]:].lstrip().startswith(b"}")
+
+
 def _is_std_arg(a):
     s = a.type.get_canonical().spelling
     return "basic_string<char" in s or s.endswith("char *") or "char[" in s or "char [" in s
@@ -86,6 +91,7 @@ class Strs:
         self.across = across or {}                                # V97: copies between a string that stays and one that changes (flow.py)
         self.path, self.u, self.held = path, Unit(path, flags), held or (lambda o: False)
         self.src, self.edits, self.n = self.u.src, [], 0
+        self.written = set()
         self.nodes = [(c, p) for c, p in _walk(self.u.tu.cursor) if _mine(c, path)]
         self.mut = set()
 
@@ -120,7 +126,9 @@ class Strs:
             if hit:
                 d = _decl(o)
                 if d is None and f != "operator=": mut.add("*")
-                elif d is not None: mut.add(_dkey(d))
+                elif d is not None:
+                    mut.add(_dkey(d))
+                    if d.kind == K.VAR_DECL and d.type.kind == cl.TypeKind.LVALUEREFERENCE: mut.add("*")          # V100: `for (auto& r : rows) r += "x";`
         # a parameter stands for its arguments
         grew = True
         while grew:
@@ -131,12 +139,85 @@ class Strs:
                 for a, q in zip(c.get_arguments(), f.get_arguments()):
                     if not _strict(q.type): continue
                     d = _decl(a)
+                    if (d is None or d.type.kind == cl.TypeKind.LVALUEREFERENCE and d.kind == K.VAR_DECL) and q.type.kind == cl.TypeKind.LVALUEREFERENCE and not q.type.get_pointee().is_const_qualified() and _dkey(q) in mut and "*" not in mut: mut.add("*"); grew = True
                     if d is None: continue
                     byref = q.type.kind == cl.TypeKind.LVALUEREFERENCE
                     cst = byref and q.type.get_pointee().is_const_qualified()
                     if byref and not cst and _dkey(q) in mut and _dkey(d) not in mut: mut.add(_dkey(d)); grew = True
                     if (cst or byref) and _dkey(d) in mut and _dkey(q) not in mut: mut.add(_dkey(q)); grew = True
         self.mut = mut
+
+    wide_later = None
+
+    def shares(self, t, deep=0):
+        """V100: what a copy of a value of this type, made by the library or the compiler, would share although it is changed in place somewhere:
+        the places of fields, or -1 for the elements of a container of texts."""
+        t = t.get_canonical()
+        if t.kind in (cl.TypeKind.LVALUEREFERENCE, cl.TypeKind.RVALUEREFERENCE): t = t.get_pointee().get_canonical()
+        if t.kind == cl.TypeKind.CONSTANTARRAY: return self.shares(t.element_type, deep + 1)
+        if _strict(t): return [-1] if "*" in self.mut else []
+        if t.kind != cl.TypeKind.RECORD or deep > 5 or t.spelling.replace("const ", "").startswith(("std::basic_", "std::__cxx11::basic_")): return []
+        out = []
+        for i in range(max(0, min(t.get_num_template_arguments(), 2))):
+            a = t.get_template_argument_type(i)
+            if a.kind != cl.TypeKind.INVALID: out += self.shares(a, deep + 1)
+        d = t.get_declaration()
+        if _mine(d, self.path):
+            for f in _kids(d):
+                if f.kind != K.FIELD_DECL: continue
+                if not _strict(f.type): out += self.shares(f.type, deep + 1)
+                elif _dkey(f) in self.mut and not self.held(f.location.offset): out.append(f.location.offset)
+        return out
+
+    def stored(self, c):
+        """V100: `Row{s, 1}`, `{r.name, 2}`, `std::string d[2] = {a, b};`: what is stored is a copy."""
+        t = c.type.get_canonical(); d = t.get_declaration(); ks = _kids(c)
+        fs = [f for f in _kids(d) if f.kind == K.FIELD_DECL] if t.kind == cl.TypeKind.RECORD and _mine(d, self.path) else None
+        for i, e in enumerate(ks):
+            if e.extent.end.offset <= e.extent.start.offset or not _strict(e.type) or self.held(e.extent.start.offset): continue
+            if fs is not None and i < len(fs) and (not _strict(fs[i].type) or self.held(fs[i].location.offset)): continue
+            at = (e.extent.start.offset, "stored")
+            if at in self.written: continue
+            self.written.add(at); self.copy_if(e, _dkey(fs[i]) in self.mut if fs is not None and i < len(fs) else True)
+
+    def library_copy(self, c, p):
+        """V100: copies that the library or the compiler makes: `vector<string> g(4, row)`, `Row b = a;`, `rows.push_back(a)`, `for (auto r : rows)`.
+        A plain struct is written out, `Row{a.name.copy(), a.n}`; otherwise the texts stay std::strings."""
+        def no(at, what):
+            raise No(f"line {c.location.line}: {what}", at if at >= 0 else c.extent.start.offset)
+        if c.kind == K.CXX_FOR_RANGE_STMT:
+            v = next((x for x in _kids(c) if x.kind == K.VAR_DECL), None)
+            if v is not None and v.type.kind not in (cl.TypeKind.LVALUEREFERENCE, cl.TypeKind.RVALUEREFERENCE):
+                bad = self.shares(v.type) or ([-1] if _dkey(v) in self.mut else [])
+                if bad: no(bad[0], f"the copies `{v.spelling}` of what a loop goes over")
+            return
+        if c.kind != K.CALL_EXPR or c.referenced is None: return
+        r = c.referenced; args = [a for a in c.get_arguments() if a.extent.end.offset > a.extent.start.offset]
+        if c.spelling in ("vector", "resize", "assign", "insert", "fill", "fill_n", "deque", "list") and len(args) > 1:
+            for a in args[1:]:
+                bad = self.shares(a.type)
+                if bad: no(bad[0], f"`{c.spelling}`, which copies one text many times")
+                if c.spelling == "vector" and _strict(a.type): self.copy_if(a, False)
+        own = r.canonical.hash in self.u.defs
+        for a in args[1:] if c.spelling == "operator=" else args:
+            if _strict(a.type) or a.type.get_canonical().kind != cl.TypeKind.RECORD: continue
+            x = _peel(a)
+            while x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.kind == K.CONSTRUCTOR and len(_kids(x)) == 1 and x.extent.start.offset == a.extent.start.offset: x = _peel(_kids(x)[0])
+            if own:                                                         # a parameter taken by reference copies nothing
+                k = list(c.get_arguments()).index(a); q = list(self.u.defs[r.canonical.hash].get_arguments())
+                if k >= len(q) or q[k].type.kind in (cl.TypeKind.LVALUEREFERENCE, cl.TypeKind.RVALUEREFERENCE): continue
+            elif r.kind == K.CONSTRUCTOR and p is not None and p.kind == K.RETURN_STMT and x.kind == K.DECL_REF_EXPR and x.referenced.kind == K.VAR_DECL and x.type.kind != cl.TypeKind.LVALUEREFERENCE: continue      # (moved)
+            elif r.kind != K.CONSTRUCTOR and c.spelling not in ("operator=", "push_back", "push", "push_front", "emplace_back", "emplace", "insert", "operator()", "move"): continue
+            if x.kind not in (K.DECL_REF_EXPR, K.MEMBER_REF_EXPR, K.ARRAY_SUBSCRIPT_EXPR, K.UNARY_OPERATOR) and not (x.kind == K.CALL_EXPR and x.spelling in ("operator[]", "at", "back", "front", "operator*", "top")): continue
+            bad = self.shares(x.type)
+            if not bad: continue
+            d = x.type.get_canonical().get_declaration(); t = self.u.text(x).strip(); fs = _kids(d) if _mine(d, self.path) else []
+            whole = (x.extent.start.offset, x.extent.end.offset)
+            if fs and whole not in self.written and all(f.kind == K.FIELD_DECL and (_strict(f.type) or f.type.get_canonical().kind not in (cl.TypeKind.RECORD, cl.TypeKind.CONSTANTARRAY, cl.TypeKind.LVALUEREFERENCE)) or f.kind == K.CXX_ACCESS_SPEC_DECL for f in fs) \
+                    and re.fullmatch(r"\w+(?:\.\w+|\[\w+\])*", t) and not _is_bound(t, self.src, whole):
+                self.written.add(whole)
+                self.put(*whole, f"{d.spelling}{{{', '.join(f'{t}.{f.spelling}' + ('.copy()' if _strict(f.type) and _dkey(f) in self.mut and not self.held(f.location.offset) else '') for f in fs if f.kind == K.FIELD_DECL)}}}")
+            elif whole not in self.written: no(bad[0], f"the copy of `{t[:40]}`, whose text is changed in place")
 
     def is_mut(self, e):
         d = _decl(e)
@@ -235,7 +316,7 @@ class Strs:
         done = set()
         for c, p in self.nodes:
             if self.held(c.extent.start.offset): continue
-            k = c.kind
+            k = c.kind; self.library_copy(c, p)
             if k == K.VAR_DECL and _strict(c.type):
                 sp = c.semantic_parent
                 if sp is None or sp.kind in (K.TRANSLATION_UNIT, K.NAMESPACE): self.no(c, f"the global string `{c.spelling}`")
@@ -268,6 +349,11 @@ class Strs:
                     e = _kids(c)[0]; x = _peel(e); d = _decl(e)
                     if self.src[e.extent.start.offset:e.extent.end.offset].strip() == b"{}": self.put(e.extent.start.offset, e.extent.end.offset, STR + "()")
                     elif d is None or d.kind != K.VAR_DECL: self.copy_if(e, False)
+            elif k == K.INIT_LIST_EXPR: self.stored(c)
+            elif k == K.CONSTRUCTOR:
+                ks = _kids(c)
+                for a, b in zip(ks, ks[1:]):                                                    # `Row(const std::string& n) : name(n) {}`
+                    if a.kind == K.MEMBER_REF and a.referenced is not None and _strict(a.referenced.type) and _strict(b.type) and not self.held(b.extent.start.offset) and not self.held(a.referenced.location.offset): self.copy_if(b, _dkey(a.referenced) in self.mut)
             elif k == K.CALL_EXPR: self.call(c, p, done)
             elif k in (K.LAMBDA_EXPR,) and any(_strict(x.type) for x, _ in _walk(c) if x.kind in (K.DECL_REF_EXPR, K.VAR_DECL, K.PARM_DECL)):
                 self.no(c, "a string in a lambda")
@@ -351,7 +437,7 @@ class Strs:
                         self.put(x.extent.start.offset, x.extent.end.offset, '"' + {"'\"'": '\\"', "'\\''": "'"}.get(t, t[1:-1]) + '"')
                     else: self.no(c, "a char variable joined to a string with +")
             return
-        if c.spelling == "to_string":
+        if c.spelling == "to_string" and c.referenced is not None and not _mine(c.referenced, self.u.path):      # (V100: not one of the program's own)
             args = args or list(c.get_arguments())
             if args and args[0].type.get_canonical().kind in (cl.TypeKind.DOUBLE, cl.TypeKind.FLOAT, cl.TypeKind.ULONGLONG, cl.TypeKind.ULONG):
                 t = self.name("std"); st, v = self.from_std(t)
@@ -396,7 +482,9 @@ class Strs:
         if r.kind == K.CONSTRUCTOR and r.location.file is not None and _mine(r, self.path): return
         if c.spelling in ("push_back", "emplace_back", "push", "insert") and args and _strict(args[0].type):
             if c.spelling == "insert": self.no(c, "a container of strings other than a vector")
-            self.copy_if(args[0], "*" in self.mut); return
+            for i, a in enumerate(args):
+                if _strict(a.type): self.copy_if(a, "*" in self.mut or len(args) > 1 or i > 0)
+            return
         if c.spelling in ("operator==", "operator!=", "operator<", "operator>", "operator<=", "operator>=", "operator<=>", "operator[]", "size", "at", "back", "front",
                           "pop_back", "clear", "empty", "begin", "end", "vector", "~vector", "operator=", "endl"): return
         if any(_strict(a.type) for a in args) and not self.outside(c, p, args): self.no(c, f"a string passed to `{c.spelling}`")
@@ -413,7 +501,9 @@ class Strs:
         if x.kind != K.DECL_REF_EXPR or x.spelling != "cout": self.no(c, f"a string written to `{head}`")
         if not self.u.is_stmt(c): self.no(c, "a print inside an expression")
         narrow = set()
-        wide = False                                                                        # V95: a width that goes to a number stays with it
+        if self.wide_later is None:                                                         # V100: `std::cout << std::setw(8);` or cout.width(8), and the text in another statement
+            self.wide_later = re.search(rb"\bsetw\s*\((?:[^();]|\([^();]*\))*\)\s*;|[.]\s*width\s*\(\s*[^)\s]", re.sub(rb"//[^\n]*|/\*.*?\*/", b"", self.src, flags=re.S)) is not None
+        wide = self.wide_later                                                              # V95: a width that goes to a number stays with it
         for o in ops:
             t = self.u.text(o)
             if re.search(r"\bquoted\b", t): self.no(c, "a string printed with a width")

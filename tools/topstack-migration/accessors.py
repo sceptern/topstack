@@ -139,6 +139,9 @@ def vector_members(path, flags):
             if el is None and T.endswith("*"): el = "nullptr"
             if el is None: el = T + "{}"
             if inner in ("()", "{}"): continue
+            if call.kind == K.CALL_EXPR and call.referenced is not None and call.referenced.kind != K.CONSTRUCTOR:     # V100: `values(up_to(n, 1))` is what that function returns, not n ones
+                if not re.fullmatch(r"\((.*)\)", inner, re.S): bad = True; break
+                moved.append(f"{k.spelling} = {inner[1:-1].strip()};"); continue
             if args is None or not inner.startswith("(") or not 1 <= len(args) <= 2: bad = True; break
             if not re.fullmatch(r"(?:const )?(?:unsigned |signed )?(?:int|long|long long|short|char|unsigned|size_t)", _strip(args[0]).type.get_canonical().spelling): bad = True; break
             v = _txt(src, args[1]) if len(args) == 2 else el; n = fresh(src, "n"); j = fresh(src, "k")
@@ -229,6 +232,7 @@ def range_refs(path, flags):
                         while z is not None and z.kind == K.UNEXPOSED_EXPR: z = up.get(z.hash)
                         if z is None or z.kind != K.ARRAY_SUBSCRIPT_EXPR: ok = False; break
                     elif q is None or q.kind != K.MEMBER_REF_EXPR or q.referenced is None or q.referenced.kind != K.FIELD_DECL: ok = False; break
+                    elif not ref and q.type.get_canonical().kind == TK.RECORD and (up.get(q.hash) is None or up[q.hash].kind != K.UNEXPOSED_EXPR): ok = False; break      # V100: `e.name += "x"` changes the copy (a read converts to const first)
                     uses.append(y)
                 if y.kind in (K.DECL_REF_EXPR, K.MEMBER_REF_EXPR) and y.referenced is not None and v.referenced is not None and y.referenced.hash == v.referenced.hash: ok = False; break      # the vector itself
             if ok and not ref:                                # a copy: nothing may write to it, or to anything it could be a copy of

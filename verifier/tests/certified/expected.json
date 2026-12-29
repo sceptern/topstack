@@ -616,6 +616,18 @@
  "c265_many_cases.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
+ "c266_printed_division.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c267_printed_by_literal.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c268_push_a_struct.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c269_push_struct_with_pointer.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c26_functions.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
@@ -3061,6 +3073,30 @@
   "result": "NOT_CERTIFIED"
  },
  "n521_shadow_loops.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n522_printed_division.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n523_streamed_remainder.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n524_divided_by_hex_zero.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n525_division_in_macro.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n526_division_beside_proof.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n527_push_struct_past.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n528_push_struct_text_past.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n529_push_struct_dead_pointer.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "NOT_CERTIFIED"
  },
  "n52_project_header_using.cpp -fwrapv": {

@@ -74,11 +74,12 @@ def _one(u, c):
             if not no_effects(b[2]): return None
             test, T = f"{v}[{i}] == {u.text(b[2])}", None
         else:
-            L = _lambda(u, b[2]); e = _ret(L[2]) if L else None
+            L = _lambda(u, b[2]); e = _ret(L[2]) if L else None; m = re.fullmatch(r"(.*;)\s*return\s+([^;]*?)\s*;", L[2], re.S) if L and e is None else None
+            if m and not re.search(r"\breturn\b", m[1]): e = m[2]                # V100: statements, and the answer last
             if e is None or len(L[0]) != 1: return None
-            test, T = e, L
+            test, T, pre = e, L, m[1] + " " if m else ""
         N = f"static_cast<int>({v}.size())"
-        head = f"{T[1][0]} {T[0][0]} = {v}[{i}]; " if T else ""
+        head = f"{T[1][0]} {T[0][0]} = {v}[{i}]; {pre}" if T else ""
         return [(*_whole(u, c), f"int {k} = 0;\n{ind}for (int {i} = 0; {i} < {N}; {i}++) {{ {head}if (!({test})) {{ if ({k} != {i}) {{ {v}[{k}] = {v}[{i}]; }} {k}++; }} }}\n{ind}while ({N} > {k}) {{ {v}.pop_back(); }}")]
     g = _range(u, a[0], a[1]) if len(a) >= 3 else None
     if g is None or g[1] is not None: return None

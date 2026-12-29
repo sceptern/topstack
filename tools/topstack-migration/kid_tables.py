@@ -159,7 +159,7 @@ def hoist_gets(path, flags):
         u = Unit(path, flags); hit = None
         if u.errs or b"topstack_get_" not in u.src: return n
         for c, _ in _walk(u.tu.cursor):
-            if c.kind != K.CALL_EXPR or not c.spelling.startswith("topstack_get_") or not _mine(c, path) or c.extent.start.offset in skip: continue
+            if c.kind != K.CALL_EXPR or not c.spelling.startswith("topstack_get_") or not _mine(c, path) or c.type.kind == cl.TypeKind.VOID or c.extent.start.offset in skip: continue
             if any(x.kind == K.CALL_EXPR and x.spelling.startswith("topstack_get_") for a in c.get_arguments() for x, _ in _walk(a)): continue
             q = u.up(c); st = u.stmt(c)
             if q is None or q.kind == K.VAR_DECL or q.kind == K.BINARY_OPERATOR and u.op(q) == "=" and u.is_stmt(q) and _kids(q)[1].extent.start.offset == c.extent.start.offset and _strip(_kids(q)[0]).kind == K.DECL_REF_EXPR: continue

@@ -289,6 +289,18 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
   When a program changed only in part and isn't certified, the tool also tries it with those strings and containers left alone, and keeps that if it is certified.
 - (V97) Fixed: a string built with `push_back` and printed after `std::setw` was padded as single letters.
 
+- (V100) **The uses that most often kept a vector or a text** (`container_forms.py`, which lists them), chosen by counting them in 106 programs drawn for it: `x = {}`, ranges, `insert` and `erase`
+  by position, `std::transform`, `std::copy`, a vector taken by value, `s.append(n, c)`, `find_last_of` and its like, `std::gcd`; matrices written as lists, made by functions, or named by a `typedef`.
+  Objects made on the way (`a.times(b).minus(Frac(1, 8))`) get a name, and constant objects of the whole file are made where they are read.
+- (V100) **Fixed, wrong output:** a call that changes or prints something was worked out before what stands ahead of it in a print; the program's own `to_string` was taken for the library's;
+  `values(up_to(n, 1))` in a constructor's list was read as n ones; `return d & mask;` as a bool kept only the lowest bit; `return Frac(a, b);` in a method skipped a constructor that does something;
+  a sort whose comparison prints or counts was replaced.
+- (V100) **Fixed, wrong output, found by random programs** (`topstack_proofs/experiments/migration/convfuzz.py`): a copy of a struct or container with texts that the library or the compiler makes
+  (`rows.push_back(r); r.name += "x";`, `vector<string> g(4, row)`, `for (auto e : rows) e.name += "c";`) shared the text; a plain struct is now written out with `.copy()`, otherwise the text stays a `std::string`.
+  A width in one statement and its text in the next; `static int a = 1, b = 1;` lost its `static`; `v.assign(3, v.size())`, `v = v;`, `v = {v[1], v[0]};`; prints in a loop without braces.
+- (V100) Fixed: a loop over a buffer that calls functions was converted only if its variable had one letter; a default argument beside a vector result. `topstack-scopes` took 2^n steps for n `<<` in a row.
+  It also counted an object that a method hands back (`return *this;`) as a new one, and put a `Scope` in loops that allocate nothing.
+
 Not converted: arrays of `std::complex`; iterators kept in variables across changes, `splice`; pointer arithmetic on arrays (`a + k`
 handed on); exceptions; some templates; virtual functions; `std::map` with a comparison of its own.
 

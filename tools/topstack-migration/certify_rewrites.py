@@ -197,7 +197,7 @@ def main_root(path, flags):
     if errs: return 0
     src = path.read_bytes()
     m = next((f for f in _fns(tu, path) if f.spelling == "main"), None)
-    if m is None or any(k.kind == K.PARM_DECL for k in _kids(m)): return 0
+    if m is None or any(k.kind == K.PARM_DECL for k in _kids(m)) or any(f.spelling == ROOT for f in _fns(tu, path)): return 0
     body = _body(m)
     rets = [x for x, _ in _walk(body) if (x.kind == K.RETURN_STMT and not _in_lambda(x))]
     for r in rets:
@@ -1194,6 +1194,7 @@ def split_decls(path, flags):
             parts = []
             for v in vs:
                 t = v.type.spelling
+                t = " ".join(re.findall(r"\b(?:static|thread_local)\b", src[x.extent.start.offset:vs[0].location.offset].decode(errors="replace")) + [t])      # V100
                 d = f"{t}{v.spelling}" if t.endswith(("*", "&")) else f"{t} {v.spelling}"
                 # what follows the name in the source (`= e`, `(a, b)`, `{e}`) is copied as written;
                 # a class object declared with nothing after its name gets nothing
@@ -1516,6 +1517,7 @@ def qualify_std(path, flags):
             ref = cl.conf.lib.clang_getOverloadedDecl(x, 0)
         if ref is None or not _in_std(ref): continue
         if ref.kind in (K.CXX_METHOD, K.FIELD_DECL, K.CONSTRUCTOR, K.DESTRUCTOR): continue
+        if ref.kind in (K.PARM_DECL, K.VAR_DECL) and _mine(ref, path): continue                      # V100: a name of a function that the program puts in namespace std
         o = x.location.offset
         name = ref.spelling
         if src[o:o + len(name)].decode(errors="ignore") != name: continue

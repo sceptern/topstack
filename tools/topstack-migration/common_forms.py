@@ -894,6 +894,7 @@ def padded_texts(tu, src, path):
     """`std::cout << std::setw(8) << name`, a text, prints the text with its spaces. Not where the program sets another fill."""
     from everyday import PADDED
     if re.search(rb"\b(setfill|internal|setf|flags|fill)\s*\(?", re.sub(rb"//[^\n]*", b"", src)) and re.search(rb"\bsetfill\b|\binternal\b|\.setf\(|\.fill\(", src): return None
+    if re.search(rb"iosflags|\bflags\s*\(|\bios(?:_base)?\s*::\s*(?:left|right|internal|adjustfield)|\b(?:left|right|internal)\s*\(\s*(?:std\s*::\s*)?c(?:out|err)\b", src): return None      # V100: the side is set some other way
     left_any = re.search(rb"std::left\b|<<\s*left\b", src) is not None
     for s in _stmts(tu, path):
         c = _strip(s)

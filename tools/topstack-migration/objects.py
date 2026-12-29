@@ -110,6 +110,8 @@ def plain_objects(path, flags):
         if hit is None: return n
         _apply(path, u.src, sorted(set(hit)))
         if refused(path, u.src, flags, "plain_objects"): skip.add(c.spelling); continue
+        if any(k.kind == K.CONSTRUCTOR for k in _kids(c)) and re.search(rb"(?<![\w.>~])" + c.spelling.encode() + rb"\s*\(", re.sub(rb'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', b"", path.read_bytes(), flags=re.S)):
+            path.write_bytes(u.src); skip.add(c.spelling); continue        # an object that would be made without its constructor
         n += 1
     return n
 
@@ -136,6 +138,20 @@ def _object(u, c, path):
             s, e = x.extent.start.offset, x.extent.end.offset
             if not (a <= s and e <= b): continue
             if x.kind == K.LAMBDA_EXPR: return None
+            # V100: objects made in a method go through the constructor's function too. (Left alone, `return S(a, b);` compiles in C++20 and only fills the fields.)
+            if x.kind == K.VAR_DECL and cs and x.type.get_canonical().kind == TK.RECORD and x.type.get_canonical().get_declaration().hash == c.hash:
+                at = x.location.offset + len(x.spelling); t = src[at:e].decode(errors="replace"); k = next((q for q, _ in _walk(x) if q.kind == K.CALL_EXPR and q.referenced is not None and q.referenced.canonical.hash in make), None)
+                if k is None: continue
+                m = re.match(r"\s*([({])", t)
+                if m: ed.append((at, at + len(m[0].encode()), f" = {make[k.referenced.canonical.hash]}(")); ed += [(e - 1, e, ")")] if m[1] == "{" else []
+                elif not t.strip(): ed.append((e, e, f" = {make[k.referenced.canonical.hash]}()"))
+                elif not re.match(r"\s*=", t): return None
+                continue
+            if x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.canonical.hash in make or x.kind == K.CXX_FUNCTIONAL_CAST_EXPR and x.type.get_canonical().get_declaration().hash == c.hash:
+                q = x if x.kind == K.CALL_EXPR else next((z for z, _ in _walk(x) if z.kind == K.CALL_EXPR and z.referenced is not None and z.referenced.canonical.hash in make), None)
+                t = src[s:e].decode(errors="replace"); m = re.match(rf"{S}\s*([({{])", t)
+                if q is not None and m: ed.append((s, s + len(m[0].encode()), make[q.referenced.canonical.hash] + "(")); ed += [(e - 1, e, ")")] if m[1] == "{" else []
+                elif q is not None and t.startswith("{") and t.endswith("}"): ed += [(s, s + 1, make[q.referenced.canonical.hash] + "("), (e - 1, e, ")")]
             if x.kind == K.CXX_THIS_EXPR and src[s:e] == b"this": 
                 q = u.up(x)
                 if q is None or q.kind != K.MEMBER_REF_EXPR: return None

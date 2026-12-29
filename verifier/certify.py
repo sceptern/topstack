@@ -3206,6 +3206,22 @@ def only_io(t) -> bool:
     if re.search(r"\[|->|/|%|(?:^|[(,<=!&|?:])\s*\*", t): return False
     return all(m[1] in PLAIN_CALL for m in re.finditer(r"([\w~]+|[>\])])\s*\(", t))
 
+def unproved_divisions(owners, spans) -> list:
+    """V100, TRUSTED: the integer divisions in the ordinary statements inside certified functions, which the proof skips. `printf("%d", a / n)` stops the
+    program when n is 0, so such a file is not certified: the division has to be where it is checked. One by a literal other than 0 and -1 is fine."""
+    out = []
+    for n in {(n.location.line, n.extent.start.offset, n.extent.end.offset): n for o in owners for n in o.walk_preorder()
+              if n.kind in (K.BINARY_OPERATOR, K.COMPOUND_ASSIGNMENT_OPERATOR) and any(a <= n.extent.start.offset < b for a, b in spans)}.values():
+        l, d = kids(n)
+        if d.type.get_canonical().kind not in everyday.INTS or l.type.get_canonical().kind not in everyday.INTS: continue
+        src = Path(n.location.file.name).read_bytes(); cut = l.extent.end.offset
+        op = re.match(rb"(?:\s|//[^\n]*\n|/\*.*?\*/|\)|\\\n)*([-+*/%<>=!&|^]+)", src[cut:d.extent.start.offset], re.S)
+        if op is not None and op[1] not in (b"/", b"%", b"/=", b"%="): continue             # no operator found (a macro): it counts as one
+        while d.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR) and len(kids(d)) == 1: d = kids(d)[0]
+        if d.kind == K.INTEGER_LITERAL and re.match(rb"(?!0+[uUlLzZ]*\b)(?!0[xXbB]0+[uUlLzZ]*\b)[0-9]", src[d.extent.start.offset:]): continue
+        out.append(n)
+    return out
+
 def ordinary_code(spans, path) -> dict:
     """V89: the statements the proof says nothing about, because they are ordinary C++ that touches no TopStack memory: how many only read or print, and
     the line of each other one. Untrusted report. spans: byte offsets in the file, a run of statements each."""
@@ -3563,10 +3579,12 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
         r = everyday.certify_respelled(certify, path, include, goose, cxx, flags, keep, found, **more)
         if r["result"] == "CERTIFIED" and not rep["problems"]: return r
         as_written = certify(path, include, goose, cxx, flags, keep, respell=False, **more)
-        if as_written["result"] != "CERTIFIED" and not rep["problems"]: return r
-        out = set((as_written.get("ordinary") or {}).get("lines", ()))         # what is known to be open in the ordinary C++ beside the proof: only the report and suggest.py use it
-        as_written["outside"] = [o for o in r.get("open") or () if o["line"] in out]; as_written["_copy"] = r
-        return as_written
+        if rep["problems"]: return as_written
+        # V100: a line that the copy shows to be open must not count as ordinary C++ beside the proof
+        out = set((as_written.get("ordinary") or {}).get("lines", ()))
+        if as_written["result"] == "CERTIFIED": return r if any(o["line"] in out for o in r.get("open") or ()) else as_written
+        # where the copy stopped at a form, a division in the file as written is the clearer reason
+        return as_written if not r.get("open") and as_written["problems"] and all("this division is in ordinary C++" in x for x in as_written["problems"]) else r
     if (virt := virtual_calls.calls(tu, path, include, certified_code)):      # V91, TRUSTED: virtual_calls.py. Before the parallel calls: a task's rules don't know them
         if emit_certificate is not None or replay is not None: rep["problems"].append("translation certificates don't cover virtual functions")
         if parallel.calls(tu, path): rep["problems"].append("virtual functions and parallel calls in one file aren't supported yet")
@@ -3915,6 +3933,10 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
         root_names = {irname(entry[1]) for entry in entries if entry[0] == "fn" and entry[2] is not None
                       and re.match(r"\(fn \S+ root ", entry[2])}
     spans = {k: (b, e) for k, b, e in ctx["islands"]} if replay is None else claims
+    if spans:
+        for d in unproved_divisions(cert + cert_structs, list(spans.values())):
+            rep["problems"].append(f"line {d.location.line}: this division is in ordinary C++, which the proof skips, and dividing by 0 stops the program: "
+                                   "put it in a variable of its own first, like `int q = a / b;`, so that it is checked")
     verified_runs = None
     if inputs is not None:
         if replay is None:
@@ -4269,7 +4291,7 @@ def certify_cached(path: Path, include: Path, goose: str, cxx="g++", flags=(), *
         if summary_out is not None and d.get("summary") is not None:
             write_if_changed(summary_out, d["summary"])
         return rep
-    rep = run(); rep.pop("_copy", None)
+    rep = run()
     summary = summary_out.read_text() if summary_out is not None and rep.get("result") == "CERTIFIED" \
         and summary_out.is_file() else None
     Path(cache).mkdir(parents=True, exist_ok=True)
@@ -4305,7 +4327,6 @@ def report_text(source, r) -> str:
                 (f"`k = {re.sub(r'^[^[]*[[](.*)[]]$', chr(92) + '1', x['value'])}`, then " if "variable" in x["place"] else "") + f"`{x['test']}`" + (" in the condition" if "condition" in x["place"] else " before it")) for x in ts]
     if (oc := r.get("ordinary")) and oc["lines"] and res == "CERTIFIED":
         out.append(f"  not part of the proof: ordinary C++ at line{'s' if len(oc['lines']) > 1 else ''} " + ", ".join(map(str, oc["lines"][:20])) + (", ..." if len(oc["lines"]) > 20 else "") + ", which can still go wrong")
-        for o in {(o["line"], o["detail"]): o for o in r.get("outside", ())}.values(): out.append(f"    line {o['line']}: {o['detail']}")
     if (un := r.get("virtual", {}).get("uncalled")) and res == "CERTIFIED":
         out.append("  not checked, because nothing calls it: " + ", ".join(f"{u['method']} (line {u['line']})" for u in un))
     for u in r.get("stale", ()): out.append(f"  warning: line {u['line']}: `{u['pointer']}` is used after it was deleted at line {u['deleted']}: safe, but it may be a newer object by then")
@@ -4386,7 +4407,6 @@ def main():
                         summary_out=a.summary_out.resolve() if a.summary_out else None)
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         r = {"result": "NOT_CERTIFIED", "roots": [], "problems": [str(exc)]}
-    r.pop("_copy", None)
     if r["result"] in ("CERTIFIED", "NOT_CERTIFIED") and not r.get("cached"):
         r["functions"] = function_report(a.source.resolve(), a.include.resolve(), a.goose, a.cxx, a.flags, r, quick=not a.functions)
         if (tests := enough_tests(a.source.resolve(), a.include.resolve(), a.goose, a.cxx, a.flags, r)): r["tests"] = tests

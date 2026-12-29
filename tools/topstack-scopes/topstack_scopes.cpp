@@ -747,7 +747,16 @@ private:
 
             std::vector<Keys> args;
             for (const Expr* a : C->arguments()) args.push_back(keys(a));
-            Keys obj = object ? keys(object) : Keys{};
+            Keys obj = !object ? Keys{} : !isa<CXXMemberCallExpr>(C) && !args.empty() ? args[0] : keys(object);
+            // What follows asks for an argument's keys again. One that is a call itself is remembered until this call is done:
+            // worked out twice each time, a chain of n `<<` would take 2^n steps.
+            struct Remember {
+                std::map<const Expr*, Keys>& in; std::vector<const Expr*> mine;
+                void add(const Expr* a, const Keys& k) { if (a && isa<CallExpr>(a->IgnoreParenImpCasts()) && in.emplace(a, k).second) mine.push_back(a); }
+                ~Remember() { for (const Expr* a : mine) in.erase(a); }
+            } remember{known_args, {}};
+            for (unsigned i = 0; i < args.size(); i++) remember.add(C->getArg(i), args[i]);
+            remember.add(object, obj);
 
             if (!G && isa<CXXPseudoDestructorExpr>(C->getCallee()->IgnoreParenImpCasts())) return {};
             if (!G) {   // through a function pointer
@@ -958,7 +967,7 @@ private:
                     Keys mapped;
                     // what the callee allocated and stored there was allocated in this iteration
                     for (auto& k : ks) for (auto& m : map_key(k, G, C, object))
-                        mapped.insert(m.is_stack() && in_region && !in_scoped ? fresh_key(m.plain()) : m);
+                        mapped.insert(k.kind != Kind::PtrParam && m.is_stack() && in_region && !in_scoped ? fresh_key(m.plain()) : m);
                     if (mapped.empty()) continue;
                     const Expr* a = arg_for(G, C, object, i);
                     if (!a) { leak(mapped, C, "stored through an argument"); continue; }
@@ -979,7 +988,7 @@ private:
                 Keys out;
                 for (auto& k : S.returns)
                     for (auto& m : map_key(k, G, C, object))
-                        out.insert(m.is_stack() && in_region && !in_scoped ? fresh_key(m.plain()) : m);
+                        out.insert(k.kind != Kind::PtrParam && m.is_stack() && in_region && !in_scoped ? fresh_key(m.plain()) : m);   // an argument it hands back isn't new
                 return out;
             }
 
@@ -1043,8 +1052,10 @@ private:
         }
 
         // Keys of the value of E.
+        std::map<const Expr*, Keys> known_args;      // see call()
         Keys keys(const Expr* E) {
             if (!E) return {};
+            if (!known_args.empty()) if (auto it = known_args.find(E); it != known_args.end()) return it->second;
             E = E->IgnoreParens();
             if (auto* Cast = dyn_cast<CastExpr>(E)) {
                 if (Cast->getCastKind() == CK_PointerToIntegral) {

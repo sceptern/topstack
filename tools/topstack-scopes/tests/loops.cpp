@@ -72,8 +72,33 @@ long break_out(int n) {                  // YES (function): no loop Scope, the f
     }
     return found ? found->v : -1;
 }
+Node* larger(Node* a, Node* b) { return a->v > b->v ? a : b; }
+struct Step { int v = 0; Step& next() { v++; return *this; } Step* self() { return this; } };
+long hands_back(int n) {                 // YES (function): no loop Scope, an iteration allocates nothing (V100)
+    Step* s = topstack::make<Step>();
+    long t = 0;
+    for (int i = 0; i < n; i++) { t += s->next().v; }
+    for (int i = 0; i < n; i++) { t += s->self()->v; }
+    return t;
+}
+long hands_back_new(int n) {             // YES (function): no loop Scope, `best` may be this iteration's
+    Node* best = topstack::make<Node>(nullptr, nullptr, -1);
+    for (int i = 0; i < n; i++) {
+        Node* c = topstack::make<Node>(nullptr, nullptr, i % 4);
+        best = larger(best, c);
+    }
+    return best->v;
+}
+long hands_back_here(int n) {
+    long t = 0;
+    for (int i = 0; i < n; i++) {        // YES-LOOP: what is handed back was made in the iteration
+        Step* s = topstack::make<Step>();
+        t += s->next().v;
+    }
+    return t;
+}
 int main() {
-    std::printf("%ld %ld %ld %ld %ld %ld %ld\n", many_trees(10), check(list(5)), keep_last(3), nested(4), while_loop(5),
-                into_outer_array(4), break_out(6));
+    std::printf("%ld %ld %ld %ld %ld %ld %ld %ld %ld %ld\n", many_trees(10), check(list(5)), keep_last(3), nested(4), while_loop(5),
+                into_outer_array(4), break_out(6), hands_back(5), hands_back_new(9), hands_back_here(5));
     std::printf("plain stack in use: %zu\n", topstack::plain_stack().used());
 }

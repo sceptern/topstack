@@ -559,6 +559,8 @@ def casts(path, flags):
                 and (m := re.match(r"\s*([-+*/])=", u.src[ks[0].extent.end.offset:ks[1].extent.start.offset].decode(errors="replace"))):              # V85: `sum += a * b;`, kept in a float
             x = u.text(ks[0]); edits.append((ks[0].extent.start.offset, ks[1].extent.start.offset, f"{x} = static_cast<float>({x} {m[1]} (")); edits.append((ks[1].extent.end.offset, ks[1].extent.end.offset, "))"))
         elif c.kind == K.BINARY_OPERATOR and u.op(c) == "=" and _scalar(ks[0].type): put(ks[1], _plain(ks[0].type))
+        elif c.kind == K.COMPOUND_ASSIGNMENT_OPERATOR and len(ks) == 2 and re.match(rb"\s*[|&^]=", u.src[ks[0].extent.end.offset:ks[1].extent.start.offset]) and _RANK.get(_plain(ks[0].type), (1, 0))[0] == 0 \
+                and _RANK.get(_plain(ks[0].type), (1, 0))[1] >= 32 and _RANK.get(_plain(_strip(ks[1]).type), (0, 0))[0] and _strip(ks[1]).kind != K.INTEGER_LITERAL: put(ks[1], _plain(ks[0].type))      # V100: `word |= 1 << k;`
         elif (c.kind == K.RETURN_STMT and not _in_lambda(c)) and ks and _scalar(u.fn(c).result_type): put(ks[0], _plain(u.fn(c).result_type))
         elif c.kind == K.CALL_EXPR and c.referenced is not None and c.referenced.canonical.hash in u.defs and c.referenced.kind in FUNC:
             for a, q in zip(c.get_arguments(), c.referenced.get_arguments()):
@@ -574,7 +576,7 @@ def casts(path, flags):
     if not edits and not bools: return 0
     edits += bools
     order = {id(e): i for i, e in enumerate(edits)}
-    edits.sort(key=lambda e: (e[0], not e[2].startswith(")"), order[id(e)]))
+    edits.sort(key=lambda e: (e[0], 0, -order[id(e)]) if e[2].startswith(")") else (e[0], 1, order[id(e)]))      # V100: what was opened last closes first (`(d & static_cast<T>(m)) != 0`)
     out, pos = [], 0
     for a, b, s in edits: out += [u.src[pos:a], s.encode()]; pos = b
     path.write_bytes(b"".join(out) + u.src[pos:])
@@ -816,7 +818,8 @@ class Groups:
         if DEBUG and self.find(a) not in self.bad:
             fr = sys._getframe(1); names = {k: v for k, v in fr.f_locals.items() if k in ("c", "d", "nm", "x")}
             print(f"    [{fr.f_code.co_name}:{fr.f_lineno}] left as written: " + ", ".join(
-                f"{v if isinstance(v, str) else v.spelling + ' line ' + str(v.location.line)}" for v in names.values() if isinstance(v, (str, cl.Cursor))), file=sys.stderr)
+                f"{v if isinstance(v, str) else v.spelling + ' line ' + str(v.location.line)}" for v in names.values() if isinstance(v, (str, cl.Cursor))) + next((
+                    " | " + Path(v.location.file.name).read_text(errors="replace").split("\n")[v.location.line - 1].strip()[:150] for v in (names.get("c"), names.get("x"), names.get("d")) if isinstance(v, cl.Cursor) and v.location.file is not None), ""), file=sys.stderr)
         self.bad.add(self.find(a))
     def mark(self, a): self.live.add(self.find(a))
     def edit(self, a, *e): self.edits.setdefault(self.find(a), []).append(e)
@@ -1504,6 +1507,22 @@ def flat_matrices(path, flags):
                 if r is not None and r.spelling in ns: return False
         return True
     gone = set()
+    # V100: the matrices that a function gives new sizes (`m.assign(r, std::vector<T>(c, x))`), itself or through a call: their sizes go by reference
+    sized, passes_on = {}, []
+    for c, k in _uses(u, keys):
+        p = u.up(c)
+        if p is not None and p.kind == K.MEMBER_REF_EXPR and p.spelling in ("assign", "clear") and u.up(p) is not None and u.is_stmt(u.up(p)) and u.up(p).kind == K.CALL_EXPR:
+            z = u.up(p); a = list(z.get_arguments()); m2 = re.fullmatch(r"(?:std::)?vector\s*<[\w: ]+>\s*\((.*)\)", u.text(a[1]).strip(), re.S) if len(a) == 2 else None
+            b = cr._split_top(m2.group(1)) if m2 else []
+            if p.spelling == "clear" and not a: sized[nid(p)] = (k, z, None, None, None)
+            elif p.spelling == "assign" and 1 <= len(b) <= 2 and not re.search(rf"\b{re.escape(name[k])}\b", u.text(a[0]) + m2.group(1)): 
+                t1 = u.text(a[1]); lead = len(t1) - len(t1.lstrip()) + m2.start(1); o = a[1].extent.start.offset + len(t1[:t1.index(b[0].strip(), lead)].encode())
+                sized[nid(p)] = (k, z, a[0], (o, o + len(b[0].strip().encode())), b[1].strip() if len(b) == 2 else _zero(el[k]))
+        if p is not None and p.kind == K.CALL_EXPR and _callee(u, p) is not None:
+            j = next((j for j, a in enumerate(p.get_arguments()) if _strip(a).hash == c.hash), None)
+            if j is not None: passes_on.append((k, ("p", _callee(u, p).canonical.hash, j)))
+    by_ref = {v[0] for v in sized.values()}
+    while (more := {a for a, b in passes_on if b in by_ref} - by_ref): by_ref |= more
     for k, ds in decls.items():
         T, nm = el[k], name[k]
         for d in ds:
@@ -1511,7 +1530,7 @@ def flat_matrices(path, flags):
                 f = d.semantic_parent
                 if f is None or f.canonical.hash not in u.defs or f.spelling == "main" or d.type.kind != TK.LVALUEREFERENCE and "vector" in d.type.get_canonical().spelling: g.drop(k); continue
                 q = d.spelling or nm
-                g.edit(k, d.extent.start.offset, d.extent.end.offset, f"std::vector<{T}>& {q}, int {q}_rows, int {q}_cols"); continue
+                g.edit(k, d.extent.start.offset, d.extent.end.offset, f"std::vector<{T}>& {q}, int{'&' if k in by_ref else ''} {q}_rows, int{'&' if k in by_ref else ''} {q}_cols"); continue
             p = u.parent.get(nid(d))
             if d.kind == K.FIELD_DECL or p is None or p.kind != K.DECL_STMT or len(_kids(p)) != 1 or re.search(r"\bstatic\b", u.text(p)): g.drop(k); continue
             f = u.fn(d); s0, s1 = _whole(u, p); ind = _indent_at(src, s0)
@@ -1554,6 +1573,14 @@ def flat_matrices(path, flags):
             a = cr._split_top(next(x for x in m.groups() if x is not None)) if m else []
             m2 = re.fullmatch(r"(?:std::)?vector\s*<[\w: ]+>\s*\((.*)\)", a[1], re.S) if len(a) == 2 else None
             b = cr._split_top(m2.group(1)) if m2 else []
+            if "vector" in t.spelling and not a:                        # V100: `m;` that a function fills, and `m = {{1, 2}, {3, 4}}`
+                il = next((x for y in init for x, _ in _walk(y) if x.kind == K.INIT_LIST_EXPR), None); rows = _kids(il) if il is not None else None
+                if rows and len(rows) == 1 and rows[0].kind == K.INIT_LIST_EXPR and _kids(rows[0]) and _kids(rows[0])[0].kind == K.INIT_LIST_EXPR: rows = _kids(rows[0])
+                if il is None and k in by_ref and re.fullmatch(r"[^=({]*", u.text(d)): g.mark(k); g.edit(k, s0, s1, dims(nm, 0, 0, ind) + f"std::vector<{T}> {nm};"); continue
+                deep = [_strip(x) for x in rows or ()]
+                deep = [next((y for y, _ in _walk(x) if y.kind == K.INIT_LIST_EXPR), None) for x in deep]
+                if deep and all(x is not None and _kids(x) and not any(y.kind == K.INIT_LIST_EXPR for y in _kids(x)) for x in deep) and len({len(_kids(x)) for x in deep}) == 1 and len(deep) * len(_kids(deep[0])) <= 256:
+                    g.mark(k); g.edit(k, s0, s1, dims(nm, len(deep), len(_kids(deep[0])), ind) + f"std::vector<{T}> {nm} = {{{', '.join(u.text(y) for x in deep for y in _kids(x))}}};"); continue
             if not b or len(b) > 2: g.drop(k); continue
             g.mark(k)
             g.edit(k, s0, s1, dims(nm, f"static_cast<int>({a[0]})", f"static_cast<int>({b[0]})", ind) + f"std::vector<{T}> {nm}({nm}_rows * {nm}_cols{', ' + b[1] if len(b) == 2 else ''});")
@@ -1580,6 +1607,12 @@ def flat_matrices(path, flags):
             g.drop(k); continue
         if p.kind == K.MEMBER_REF_EXPR and p.spelling == "size":
             z = u.up(p); g.edit(k, z.extent.start.offset, z.extent.end.offset, f"{nm}_rows"); continue
+        if nid(p) in sized:
+            _, z, R, C, x = sized[nid(p)]; ind = _indent_at(src, z.extent.start.offset); z0, z1 = _whole(u, z)
+            if x is None: g.edit(k, z0, z1, f"{nm}_rows = 0;\n{ind}{nm}_cols = 0;\n{ind}{nm}.clear();"); continue
+            # (in pieces: the sizes can name other matrices)
+            g.edit(k, z0, R.extent.start.offset, f"{nm}_rows = static_cast<int>("); g.edit(k, R.extent.end.offset, C[0], f");\n{ind}{nm}_cols = static_cast<int>(")
+            g.edit(k, C[1], z1, f");\n{ind}{nm}.assign({nm}_rows * {nm}_cols, {x});"); continue
         if p.kind == K.CXX_DELETE_EXPR and u.is_stmt(p) or p.kind == K.CALL_EXPR and p.spelling == "free" and _callee(u, p) is None and u.is_stmt(p):
             g.edit(k, *_whole(u, p), "" if c.referenced.kind == K.VAR_DECL and _last_use(u, u.fn(p), c) else f"{nm}.clear();"); continue
         if (p.kind == K.RETURN_STMT and not _in_lambda(p)):
@@ -2619,13 +2652,19 @@ def _vectors_to_bufs(path, flags, only, groups):
             if m == "reserve": g.edit(k, s0, s1, ""); continue
             if ret is None: g.drop(k); continue
             if m in ("push_back", "emplace_back") and len(a) == 1 and ret: g.edit(k, s0, s1, f"if (!{nm}.push({value(T, a[0])})) {ret}"); continue
+            pins = ""                                                 # V100: worked out once, before the buffer changes: `v.assign(3, v.size())`
+            def pin(t, y):
+                nonlocal pins
+                if not re.search(rf"\(|\[|\b{re.escape(nm.split('.')[-1].split('>')[-1])}\b", y): return y
+                z = fresh(src, "a"); pins += f"{t} {z} = {y};\n{ind}"; return z
             if m == "assign" and len(a) == 2 and _scalar(_strip(a[0]).type):
-                g.edit(k, s0, s1, ("" if first_fill(k) else f"{nm}.clear();\n{ind}") + fill(k, nm, u.text(a[0]), value(T, a[1]), ret, ind)); continue
+                h, y = pin("int", u.text(a[0]) if _strip(a[0]).type.get_canonical().spelling == "int" else f"static_cast<int>({u.text(a[0])})") if re.search(r"\(|\[", u.text(a[0])) else u.text(a[0]), pin(T, value(T, a[1]))
+                g.edit(k, s0, s1, pins + ("" if first_fill(k) else f"{nm}.clear();\n{ind}") + fill(k, nm, h, y, ret, ind)); continue
             if m == "resize" and ret and (T not in structs or len(a) == 1):
                 if first_fill(k) and len(a) == 1: g.edit(k, s0, s1, fill(k, nm, u.text(a[0]), _fill(T), ret, ind)); continue
                 n, t = fresh(src, "n"), fresh(src, "k")
-                x = value(T, a[1]) if len(a) == 2 else _fill(T)
-                g.edit(k, s0, s1, f"int {n} = static_cast<int>({u.text(a[0])});\n{ind}if ({n} >= 0 && {n} < {nm}.size()) {{ {nm}.truncate({n}); }}\n{ind}"
+                x = pin(T, value(T, a[1])) if len(a) == 2 else _fill(T)
+                g.edit(k, s0, s1, f"{pins}int {n} = static_cast<int>({u.text(a[0])});\n{ind}if ({n} >= 0 && {n} < {nm}.size()) {{ {nm}.truncate({n}); }}\n{ind}"
                                   f"int {t} = static_cast<int>({nm}.size());\n{ind}while ({t} < {n}) {{\n{ind}    if (!{nm}.push({x})) {ret}\n{ind}    {t} = {t} + 1;\n{ind}}}"); continue
             g.drop(k); continue
         if p.kind == K.CALL_EXPR:
@@ -2636,6 +2675,8 @@ def _vectors_to_bufs(path, flags, only, groups):
             if p.spelling == "operator=" and u.is_stmt(p) and len(args) == 2 and _strip(args[0]).hash == c.hash and f is not None and fail_of(f):
                 r = _strip(args[1]); ind = _indent_at(src, p.extent.start.offset); s0, s1 = _whole(u, p)
                 il = next((x for x, _ in _walk(args[1]) if x.kind == K.INIT_LIST_EXPR), None)
+                if il is not None and re.search(rf"\b{re.escape(c.spelling)}\b", u.text(args[1])): g.drop(k); continue       # `v = {v[1], v[0]};`
+                if r.kind == K.DECL_REF_EXPR and key(r.referenced) == k and c.kind == K.DECL_REF_EXPR: g.edit(k, s0, s1, ";"); continue      # v = v;
                 if il is not None and re.match(r"(?:std::vector\s*<[^{}()]*>\s*)?\{", u.text(args[1])):
                     g.edit(k, s0, s1, f"{nm}.clear();\n{ind}" + pushes(k, nm, _kids(il), fail_of(f), ind)); continue
                 if r.kind == K.DECL_REF_EXPR and key(r.referenced) in keys and key(r.referenced) != k and T not in structs:
@@ -2856,7 +2897,7 @@ def named_updates(path, flags):
     for c, _ in _walk(u.tu.cursor):
         if c.kind not in (K.UNARY_OPERATOR, K.COMPOUND_ASSIGNMENT_OPERATOR) or not _mine(c, path) or not u.is_stmt(c): continue
         got = _buf_index(u, _strip(_kids(c)[0]))
-        if not got or not re.search(r"[\[/%]", re.sub(r"\.size\(\)", "", u.text(got[2]))): continue
+        if not got or not re.search(r"[\[/%]|static_cast<", re.sub(r"\.size\(\)", "", u.text(got[2]))): continue
         i = got[2]; ty = _strip(i).type.get_canonical().spelling.replace("const ", "")
         if ty not in ("int", "unsigned int", "long", "long long", "unsigned long"): ty = "int"
         v, ind = fresh(u.src, "i"), _indent_at(u.src, c.extent.start.offset)
@@ -3040,6 +3081,9 @@ def install(passes):
     passes.insert(at("ref_field_args") + 1, ("pointer_cells", cells.pointer_cells)); passes.insert(at("valued_ref_params"), ("recursive_cells", cells.recursive_cells))
     passes.insert(at("lists_as_vectors") + 1, ("passed_texts", cof.passed_texts))                       # what was a deque
     passes.insert(at("chain_reads"), ("global_cell", cells.global_cell)); passes.append(("letter_steps", cof.letter_steps)); passes.insert(at("early_braces"), ("default_copies", cof.default_copies)); passes.append(("library_tests", cof.library_tests)); passes.append(("double_nots", cof.double_nots))
+    import container_forms as cf                                                                    # V100
+    for n in ("vectors_to_bufs", "strs"): passes[at(n):at(n)] = [(f.__name__, f) for f in (cf.value_vectors if n == "vectors_to_bufs" else cf.early_value_vectors, cf.char_loops, cf.container_forms, algos.algos)]
+    passes.insert(at("plain_methods"), ("named_temps", cf.named_temps)); passes.insert(at("plain_objects"), ("const_objects", cf.const_objects)); passes.insert(at("plain_objects"), ("named_temps", cf.named_temps)); passes.insert(at("vectors_to_bufs") + 1, ("named_temps", cf.named_temps)); passes.insert(at("vectors_to_bufs") + 1, ("number_refs", cf.number_refs)); passes.insert(at("qualify_std") + 1, ("gcds", cf.gcds)); passes[0:0] = [("vector_names", cf.vector_names), ("plain_results", cf.plain_results), ("split_prints", cf.split_prints)]
     # V97: these change every container of their kind or none; where that fails, each linked group on its own (flow.py)
     import flow
     maps = ("unordered_map", "unordered_set", "map", "set")

@@ -13,6 +13,7 @@ TRUSTED. The claim: where the original faults, so does the copy; so if the copy 
     std::swap(a[i], a[j]);                    int t = a[i]; a[i] = a[j]; a[j] = t;
     std::max(x, y)                            ((x) < (y) ? (y) : (x))
     std::printf("%d", a[i]);                  int t = a[i]; std::printf("%d", t);                the same for std::cout
+    b.push(t);                                b.push(T{t.x, t.y});                                a plain struct (V100)
     enum class Color { red, blue };           int, and its value
     two variables named t in one function     t and t_1
 
@@ -328,6 +329,18 @@ class Copy:
         X, Y = (lambda: "(" + self.render(lo(x), hi(x)) + ")"), (lambda: "(" + self.render(lo(y), hi(y)) + ")")
         self.edit(lo(c), hi(c), (lambda: f"({X()} < {Y()} ? {Y()} : {X()})") if name == "max" else (lambda: f"({Y()} < {X()} ? {Y()} : {X()})"))
 
+    def push(self, c):
+        """`b.push(t)` where t is a plain struct: its fields one by one, which is what copying it does."""
+        a = list(c.get_arguments())
+        if len(a) != 1 or not self.inside(c) or not self.pure(a[0]): raise Leave
+        x = core(a[0]); t = canon(x.type); d = t.get_declaration()
+        if t.kind != TK.RECORD or not self.mine(d) or d.kind not in CLASS or d.semantic_parent.kind not in (K.TRANSLATION_UNIT, K.NAMESPACE): raise Leave
+        ks = kids(d); fs = [k for k in ks if k.kind == K.FIELD_DECL]
+        if not fs or any(k.kind not in (K.FIELD_DECL, K.CXX_METHOD, K.CXX_ACCESS_SPEC_DECL) or k.kind == K.CXX_METHOD and k.spelling == "operator=" for k in ks): raise Leave
+        if any(canon(f.type).kind not in NUMBERS | {TK.POINTER} and canon(f.type).spelling != "topstack::Str" or f.type.is_const_qualified() for f in fs): raise Leave
+        me = len(self.edits); X = lambda: self.render(lo(x), hi(x), me)
+        self.edit(lo(x), hi(x), lambda: f"{d.spelling}{{{', '.join(f'{X()}.{f.spelling}' for f in fs)}}}")
+
     def inside(self, c): return not self.macro(lo(c), hi(c))
 
     def prints(self, c):
@@ -479,6 +492,7 @@ class Copy:
                             if self.const and v.kind == K.VAR_DECL and v.storage_class != cl.StorageClass.STATIC and self.drops(canon(v.type)): self.unconst(lo(v), v.location.offset)
                     elif c.kind == K.CALL_EXPR and c.spelling == "swap" and here and self.std(c) and len(list(c.get_arguments())) == 2: self.swap(c)
                     elif c.kind == K.CALL_EXPR and c.spelling in ("max", "min") and self.std(c): self.largest(c, c.spelling)
+                    elif c.kind == K.CALL_EXPR and c.spelling == "push" and self.ours(c.referenced): self.push(c)
                     elif here and c.kind.is_expression() or p.kind in (K.IF_STMT, *LOOPS) and c.kind.is_expression():
                         if self.asserts(c, p, stop) or not here: continue
                         self.prints(core(c))

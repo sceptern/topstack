@@ -19,6 +19,20 @@ TK = cl.TypeKind
 INPUT_OK = "static bool topstack_input_ok() { bool ok = false; ok = !std::cin.fail(); return ok; }\n"
 
 H = {
+"topstack_among": """static std::size_t topstack_among(const std::string& s, const std::string& set, bool in, bool last) {
+    std::size_t found = std::string::npos;
+    int i = 0;
+    while (i >= 0 && i < static_cast<int>(s.size())) {
+        char c = s[i];
+        bool has = false;
+        int j = 0;
+        while (j >= 0 && j < static_cast<int>(set.size())) { char d = set[j]; if (c == d) { has = true; } j = j + 1; }
+        if (has == in) { found = static_cast<std::size_t>(i); if (!last) { break; } }
+        i = i + 1;
+    }
+    return found;
+}
+""",
 "topstack_reversed": """static std::string topstack_reversed(const std::string& s) {
     std::string t;
     int i = static_cast<int>(s.size()) - 1;
@@ -204,6 +218,10 @@ def _one(u, c, p):
         return None
     if obj is not None and _is_str(obj.type):
         s = W(obj); name = c.spelling
+        if name in ("find_first_of", "find_last_of", "find_first_not_of", "find_last_not_of") and len([z for z in args if obj.extent.end.offset < z.extent.start.offset < z.extent.end.offset < b]) == 1:      # (a default argument has no place of its own)
+            args = args[:1] # V100
+            x = f"topstack_letter({W(args[0])})" if ch(args[0]) else W(args[0])
+            return [(a, b, f"topstack_among({s}, {x}, {'false' if 'not' in name else 'true'}, {'true' if 'last' in name else 'false'})")], ["topstack_among"] + (["topstack_letter"] if ch(args[0]) else [])
         if name in ("starts_with", "ends_with", "contains") and len(args) == 1:
             if ch(args[0]): x = f"topstack_letter({W(args[0])})"; more = ["topstack_letter"]
             else: x = W(args[0]); more = []

@@ -1147,7 +1147,7 @@ def default_args(tu, src, path):
             for i, p in enumerate(d.get_arguments()):
                 v = [x for x in _kids(p) if x.kind not in (K.TYPE_REF, K.NAMESPACE_REF, K.TEMPLATE_REF)]
                 if v: ps.append((i, p, v[-1]))
-        if not any("basic_string" in p.type.get_canonical().spelling for _, p, _ in ps) or any(d.is_virtual_method() for d in ds if d.kind == K.CXX_METHOD): continue
+        if not ps or not any("basic_string" in p.type.get_canonical().spelling for _, p, _ in ps) and not re.search(r"basic_string<|std::vector<", ds[0].result_type.get_canonical().spelling) or any(d.is_virtual_method() for d in ds if d.kind == K.CXX_METHOD): continue
         text = {i: re.sub(r"^\s*=\s*", "", src[p.location.offset + len(p.spelling):p.extent.end.offset].decode()) for i, p, v in ps}
         n = len(list(ds[0].get_arguments())); first = min(text)
         if set(text) != set(range(first, n)) or any(not re.fullmatch(r'\s*(?:"(?:\\.|[^"\\\n])*"|-?[\d.]+\w*|true|false|\'(?:\\.|[^\'\\])\'|(?:std::)?string\(\)|\{\s*\})\s*', t) for t in text.values()): continue
