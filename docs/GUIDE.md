@@ -1,7 +1,7 @@
 # topstack guide
 
 The pieces of topstack in detail, how to use them, and how they work. The
-[README](../README.md) has the overview, the rules and the benchmarks;
+[README](../README.md) has the overview and the rules, [BENCHMARK.md](BENCHMARK.md) the benchmarks;
 [MEMORY_SAFETY.md](../MEMORY_SAFETY.md) has what is checked where.
 
 ## Contents
@@ -81,7 +81,7 @@ auto [p, e] = stack->try_make<std::string>("hello");    // try_: returns the err
   ends at the top), and returns whether it did. Memory freed in reverse order of
   allocation, like temporaries, can be given back early this way.
 - On Linux, building with `TOPSTACK_PREFAULT` has the kernel get new memory ready ahead
-  of the top on another core; see [Prefaulting](../README.md#prefaulting).
+  of the top on another core; see [Prefaulting](BENCHMARK.md#prefaulting).
 ### `Scope`: free everything made since it opened
 
 ```cpp
