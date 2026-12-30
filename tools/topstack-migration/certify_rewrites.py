@@ -222,91 +222,187 @@ def main_root(path, flags):
 
 # ---------------------------------------------------------------- globals
 
+_LIBRARY = r"(?:std::)?(?:__cxx11::|__debug::)?(?:map|set|multimap|multiset|unordered_map|unordered_set|list|deque|queue|stack|priority_queue|vector|basic_string|pair|array|optional)<"
+
+
+def _starts_set(r, path, src, deep=0):
+    """An object of the record type r has a value in every field from the start, and nothing the program can see happens when it is made or ends."""
+    ks = list(r.get_children())
+    if deep > 4 or any(k.kind in (K.DESTRUCTOR, K.CXX_BASE_SPECIFIER) or k.kind == K.CXX_METHOD and (k.is_virtual_method() or k.spelling == "operator=") for k in ks): return None
+    plain = not any(k.kind == K.CONSTRUCTOR for k in ks); every = True
+    for f in (k for k in ks if k.kind == K.FIELD_DECL):
+        t = f.type.get_canonical(); e = t
+        while e.kind == cl.TypeKind.CONSTANTARRAY: e = e.element_type.get_canonical()
+        if e.kind == cl.TypeKind.LVALUEREFERENCE: return None
+        if e.kind == cl.TypeKind.RECORD:
+            if re.match(r"(?:const )?" + _LIBRARY, e.spelling): continue
+            q = e.get_declaration(); s = _starts_set(q, path, src, deep + 1) if _mine(q, path) else None
+            if s is None: return None
+            every = every and s == "every"
+        elif "=" not in _txt(src, f) and "{" not in _txt(src, f): every = False
+    return "every" if every else "plain" if plain else None
+
+
+def _own_object(d, src, path, tu):
+    """V101: an object of the whole file (`Queue queue;`, `std::map<int, Row> table;`) can be the root's own: its type is one of the program's or a
+    container, nothing prints when it is made or ends, and every field has a value from the start (a global's fields begin as zeros)."""
+    t = d.type.get_canonical(); r = t.get_declaration()
+    if t.kind != cl.TypeKind.RECORD or t.is_const_qualified() or d.storage_class == cl.StorageClass.EXTERN or "auto" in d.type.spelling: return None
+    text = re.sub(r"^(?:(?:static|inline)\s+)+", "", _txt(src, d).strip())
+    if re.match(r"(?:extern|thread_local|constexpr)\b", text) or not re.match(r"(?:struct\s+|class\s+)?[\w:]", text): return None
+    if text[len(text) - len(text.lstrip()):].startswith(d.spelling) or not re.search(r"[\w>]\s+" + re.escape(d.spelling) + r"\b", text): return None      # `struct { .. } a, b;`
+    if any(x.kind == K.LAMBDA_EXPR or x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.kind != K.CONSTRUCTOR and _mine(x.referenced, path)
+           or x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.kind == K.VAR_DECL and _mine(x.referenced, path) and not x.referenced.type.is_const_qualified() for x, _ in _walk(d)): return None
+    bare = re.fullmatch(r"(?:struct\s+|class\s+)?[\w:]+\s+" + re.escape(d.spelling), text)
+    if not _mine(r, path):
+        e = re.match(r"std::vector<(.*?)(?:, std::allocator|>$)", t.spelling)
+        if not re.match(_LIBRARY, t.spelling) or e and not re.search(r"[<:]|^[A-Z]|\*", e[1]): return None      # a vector of numbers may stay: the checked code takes it
+        return text
+    s = _starts_set(r, path, src)
+    if s is None: return None
+    if any(x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.kind == K.CONSTRUCTOR and _mine(x.referenced, path) and _calls_out(x.referenced, path) for x, _ in _walk(d)): return None
+    return text + "{}" if bare and s == "plain" else text
+
+
+def _calls_out(c, path):
+    """The constructor c does something that shows: it calls a function, prints, or uses a variable of the whole file."""
+    c = c.get_definition()
+    return c is None or any(x.kind in (K.CALL_EXPR, K.CXX_NEW_EXPR, K.LAMBDA_EXPR) and not (x.referenced is not None and x.referenced.kind == K.CONSTRUCTOR and not _mine(x.referenced, path)) or
+        x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.kind == K.VAR_DECL and x.referenced.semantic_parent.kind == K.TRANSLATION_UNIT for x, _ in _walk(c))
+
+
 def globals_struct(path, flags):
+    """Pointers of the whole file (`Node* head;`) become the fields of one struct that the root owns, and (V101) an object of the whole file
+    (`Queue queue;`) becomes the root's own. The functions and methods that use them, or call one that does, are handed them."""
     tu, errs = _parse(path, flags)
     if errs: return 0
     src = path.read_bytes()
     root = next((f for f in _fns(tu, path) if f.spelling == ROOT), None)
     if root is None: return 0
-    gl = []
+    gl, own = [], []
+    names_seen = {}
+    for x, _ in _walk(tu.cursor):
+        if x.kind in (K.VAR_DECL, K.PARM_DECL, K.FIELD_DECL) and _mine(x, path): names_seen[x.spelling] = names_seen.get(x.spelling, 0) + 1
     for c in tu.cursor.get_children():
         if c.kind != K.VAR_DECL or not _mine(c, path): continue
         t = c.type.get_canonical()
         if re.match(r"std::vector<topstack_\w+_ref\b", t.spelling) and not src[c.location.offset + len(c.spelling):c.extent.end.offset].strip():
             gl.append(c); continue                         # V75: a table of pointers goes with them
+        if t.kind == cl.TypeKind.RECORD and names_seen.get(c.spelling) == 1 and _own_object(c, src, path, tu):
+            own.append(c); continue
         if t.kind != cl.TypeKind.POINTER or t.get_pointee().get_canonical().kind != cl.TypeKind.RECORD: continue
         init = [k for k in _kids(c) if k.kind not in (K.TYPE_REF, K.NAMESPACE_REF)]
         if init and not _is_null(init[-1]): continue
         if c.storage_class == cl.StorageClass.EXTERN: continue
         gl.append(c)
-    if not gl: return 0
-    names = {g.spelling for g in gl}
-    fns = [f for f in _fns(tu, path) if f.spelling != "main"]
-    uses, calls = {}, {}
-    for f in fns:
-        uses[f.spelling] = any(x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.kind == K.VAR_DECL
-                               and x.referenced.semantic_parent is not None
-                               and x.referenced.semantic_parent.kind == K.TRANSLATION_UNIT and x.spelling in names
-                               for x, _ in _walk(f))
-        calls[f.spelling] = {x.referenced.spelling for x, _ in _walk(f)
-                             if x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.kind == K.FUNCTION_DECL}
-    if sum(1 for f in fns if f.spelling == f.spelling) != len({f.spelling for f in fns}): return 0   # overloads
-    need = {n for n, u in uses.items() if u}
-    changed = True
+    for only in ((gl, own), (gl, []), ([], own)):
+        if not (only[0] or only[1]): continue
+        n = _hand_over(path, tu, src, *only)
+        if n: return n
+    return 0
+
+
+def _hand_over(path, tu, src, gl, own):
+    fns = [f for f in _bodies(tu, path) if f.spelling != "main"] + [c for c, _ in _walk(tu.cursor) if c.kind == K.CONSTRUCTOR and c.is_definition() and _mine(c, path)]
+    key = lambda f: f.canonical.hash
+    by = {key(f): f for f in fns}
+    root = next(f for f in fns if f.spelling == ROOT)
+    # what is handed on: the pointers together, each object by itself
+    items = ([("p", {g.hash for g in gl}, f"{GSTRUCT} &{GVAR}", GVAR)] if gl else []) + \
+            [("o", {g.hash}, f"{re.sub(r'^(struct|class) ', '', g.type.spelling)}& {g.spelling}", g.spelling) for g in own]
+    every = set().union(*(i[1] for i in items))
+    direct, calls = {k: set() for k in by}, {k: set() for k in by}
+    called = set()
+    for k, f in by.items():
+        for x, _ in _walk(f):
+            r = x.referenced
+            if r is None: continue
+            if x.kind == K.DECL_REF_EXPR and r.hash in every: direct[k].add(next(n for n, i in enumerate(items) if r.hash in i[1]))
+            if x.kind == K.CALL_EXPR and r.kind == K.CONSTRUCTOR and key(r) in by: calls[k].add(key(r))
+            if x.kind == K.CALL_EXPR and r.kind in (K.FUNCTION_DECL, K.CXX_METHOD) and key(r) in by:
+                calls[k].add(key(r)); y = _kids(x)[0] if _kids(x) else None
+                while y is not None and y.kind == K.UNEXPOSED_EXPR and _kids(y): y = _kids(y)[0]
+                if y is not None: called.add(y.hash)
+    need = {k: set(v) for k, v in direct.items()}; changed = True
     while changed:
         changed = False
-        for n, cs in calls.items():
-            if n not in need and cs & need: need.add(n); changed = True
-    if ROOT not in need: return 0
+        for k, cs in calls.items():
+            for c in cs:
+                if not need[c] <= need[k]: need[k] |= need[c]; changed = True
+    if not need[key(root)]: return 0
     # every use of a global outside these functions (main's wrapper, other globals) stops it
     for x, _ in _walk(tu.cursor):
-        if x.kind == K.DECL_REF_EXPR and x.spelling in names and x.referenced is not None and x.referenced in gl:
-            f = x.semantic_parent
-            owner = next((g for g in fns if g.extent.start.offset <= x.extent.start.offset < g.extent.end.offset), None)
-            if owner is None or owner.spelling not in need: return 0
-    edits = []
+        r = x.referenced if x.kind in (K.DECL_REF_EXPR, K.MEMBER_REF_EXPR) else None
+        if r is None: continue
+        owner = next((f for f in fns if f.extent.start.offset <= x.extent.start.offset < f.extent.end.offset), None)
+        if r.hash in every and x.kind == K.DECL_REF_EXPR and (owner is None or not need[key(owner)] or owner.kind not in (K.FUNCTION_DECL, K.CXX_METHOD, K.CONSTRUCTOR)): return 0
+        if r.kind in (K.FUNCTION_DECL, K.CXX_METHOD) and need.get(key(r)) and key(r) != key(root) and x.hash not in called: return 0      # its address is taken
+    for k, n in need.items():
+        f = by[k]
+        if n and (f.kind not in (K.FUNCTION_DECL, K.CXX_METHOD, K.CONSTRUCTOR) or f.spelling.startswith("operator") or f.kind == K.CXX_METHOD and f.is_virtual_method()): return 0
+        if n and any(x.kind == K.LAMBDA_EXPR for x, _ in _walk(f)): return 0
+    for x, _ in _walk(tu.cursor):
+        if x.kind in (K.FUNCTION_TEMPLATE, K.CLASS_TEMPLATE) and _mine(x, path) and any(y.kind == K.DECL_REF_EXPR and y.spelling in {g.spelling for g in gl + own} for y, _ in _walk(x)): return 0
+    # a constructor that only sets one (`list() { head = NULL; }`): done where the object is made
+    edits, sets = [], {}
+    for k, f in by.items():
+        if f.kind != K.CONSTRUCTOR or not need[k]: continue
+        if calls[k] & {q for q in need if need[q]}: return 0
+        sets[k] = []; ks = _kids(_body(f)); all_ = [x for x, _ in _walk(f) if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.hash in every]
+        for st in ks:
+            q = _kids(_strip(st))
+            if _strip(st).kind != K.BINARY_OPERATOR or len(q) != 2 or _strip(q[0]).kind != K.DECL_REF_EXPR or _strip(q[0]).referenced is None or _strip(q[0]).referenced.hash not in {g.hash for g in gl} or not _is_null(q[1]): continue
+            if src[q[0].extent.end.offset:q[1].extent.start.offset].strip() != b"=": continue
+            sets[k].append(_strip(q[0]).spelling); edits.append((st.extent.start.offset, _semi_end(src, st.extent.end.offset), ""))
+        if len(sets[k]) != len(all_): return 0
+    for x, p in _walk(tu.cursor):
+        if x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.kind == K.CONSTRUCTOR and sets.get(key(x.referenced)):
+            owner = next((f for f in fns if p is not None and f.extent.start.offset <= p.extent.start.offset < f.extent.end.offset), None)
+            e = _semi_end(src, p.extent.end.offset) if p is not None and p.kind == K.VAR_DECL else 0
+            if owner is None or not e or src[e - 1:e] != b";" or p.type.kind == cl.TypeKind.CONSTANTARRAY or owner.kind == K.CONSTRUCTOR: return 0
+            edits.append((e, e, "".join(f" {GVAR}.{n} = nullptr;" for n in sets[key(x.referenced)])))
+    first = min(gl, key=lambda g: g.extent.start.offset) if gl else None
+    names = {g.spelling for g in gl + own}
     fields = "".join(f"    {g.type.spelling.replace('struct ', '')} {g.spelling}{' = nullptr' if g.type.get_canonical().kind == cl.TypeKind.POINTER else ''};\n" for g in gl)
-    first = min(gl, key=lambda g: g.extent.start.offset)
     groups = {}
-    for g in gl:
-        groups.setdefault(g.extent.start.offset, []).append(g)
+    for g in gl + own: groups.setdefault(g.extent.start.offset, []).append(g)
     for start, gs in groups.items():
         decl = next((c for c in tu.cursor.get_children() if c.kind == K.VAR_DECL and c.extent.start.offset == start
                      and c.spelling not in names), None)
-        if decl is not None: return 0                   # shares a declaration with a variable that stays
+        if decl is not None or len(gs) > 1 and any(g in own for g in gs): return 0                   # shares a declaration with a variable that stays
         end = _semi_end(src, max(g.extent.end.offset for g in gs))
-        edits.append((start, end, f"struct {GSTRUCT} {{\n{fields}}};" if first in gs else ""))
-    for f in fns:
-        if f.spelling not in need: continue
+        edits.append((start, end, f"struct {GSTRUCT} {{\n{fields}}};" if first is not None and first in gs else ""))
+    def give(k): return ", ".join(items[n][2] for n in sorted(need[k]))
+    def hand(k): return ", ".join(items[n][3] for n in sorted(need[k]))
+    def params(c, k):
+        toks = list(c.get_tokens()); lp = next(t for t in toks if t.spelling == "(" and t.extent.start.offset > c.location.offset - 1)
+        e = lp.extent.end.offset; none = re.match(rb"\s*void\s*\)", src[e:e + 40])
+        edits.append((e, e + (len(none[0]) - 1 if none else 0), give(k) + (", " if list(c.get_arguments()) else "")))
+    for k, f in by.items():
+        if not need[k]: continue
         body = _body(f)
-        if f.spelling == ROOT:
+        if key(root) == k:
             at = src.find(b"topstack::Scope topstack_scope;", body.extent.start.offset, body.extent.end.offset)
             at = at + len(b"topstack::Scope topstack_scope;") if at >= 0 else body.extent.start.offset + 1
-            edits.append((at, at, f"\n    {GSTRUCT} {GVAR};"))
-        else:
-            ps = [k for k in _kids(f) if k.kind == K.PARM_DECL]
-            toks = list(f.get_tokens())
-            lp = next(t for t in toks if t.spelling == "(" and t.extent.start.offset > f.location.offset - 1)
-            edits.append((lp.extent.end.offset, lp.extent.end.offset, f"{GSTRUCT} &{GVAR}" + (", " if ps else "")))
+            edits.append((at, at, "".join(f"\n    {GSTRUCT} {GVAR};" if items[n][0] == "p" else
+                                          f"\n    {_own_object(next(g for g in own if g.hash in items[n][1]), src, path, tu)};" for n in sorted(need[k]))))
+        elif f.kind == K.CONSTRUCTOR: continue
+        else: params(f, k)
         for x, _ in _walk(f):
-            if x.kind == K.DECL_REF_EXPR and x.spelling in names and x.referenced is not None and x.referenced in gl:
+            if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.hash in {g.hash for g in gl}:
                 edits.append((x.extent.start.offset, x.extent.end.offset, f"{GVAR}.{x.spelling}"))
-            if x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.spelling in need \
-                    and x.referenced.spelling != ROOT and x.referenced.kind == K.FUNCTION_DECL:
-                toks = list(x.get_tokens())
-                lp = next((t for t in toks if t.spelling == "("), None)
-                if lp is None: return 0
-                edits.append((lp.extent.end.offset, lp.extent.end.offset,
-                              GVAR + (", " if list(x.get_arguments()) else "")))
-    # a forward declaration of a changed function would no longer match
+            if x.kind == K.CALL_EXPR and x.referenced is not None and x.referenced.kind in (K.FUNCTION_DECL, K.CXX_METHOD) and need.get(key(x.referenced)) and key(x.referenced) != key(root):
+                callee = _kids(x)[0]; e = src.find(b"(", callee.extent.end.offset, x.extent.end.offset)
+                if e < 0 or src[callee.extent.end.offset:e].strip(): return 0
+                edits.append((e + 1, e + 1, hand(key(x.referenced)) + (", " if list(x.get_arguments()) else "")))
+    # a declaration changes with its definition
     for c, _ in _walk(tu.cursor):
-        if c.kind == K.FUNCTION_DECL and not c.is_definition() and _mine(c, path) and c.spelling in need:
-            if c.extent.start.offset < first.extent.start.offset: return 0      # V75: a declaration after the struct changes with it
-            toks = list(c.get_tokens()); lp = next(t for t in toks if t.spelling == "(" and t.extent.start.offset > c.location.offset - 1)
-            e = lp.extent.end.offset; none = re.match(rb"\s*void\s*\)", src[e:e + 40])
-            edits.append((e, e + (len(none[0]) - 1 if none else 0), f"{GSTRUCT} &{GVAR}" + (", " if list(c.get_arguments()) else "")))
-    _apply(path, src, edits)
-    return len(gl)
+        if c.kind in (K.FUNCTION_DECL, K.CXX_METHOD) and not c.is_definition() and _mine(c, path) and need.get(key(c)):
+            if first is not None and c.extent.start.offset < first.extent.start.offset and any(items[n][0] == "p" for n in need[key(c)]): return 0      # V75: a declaration after the struct changes with it
+            params(c, key(c))
+    if gl and any(f.extent.start.offset < first.extent.start.offset for k, f in by.items() if any(items[n][0] == "p" for n in need[k])): return 0
+    _apply(path, src, sorted(edits, key=lambda e: (e[0], e[1])))
+    return len(gl) + len(own)
 
 
 # ---------------------------------------------------------------- inline
@@ -2247,6 +2343,36 @@ def _chain_base(m):
     return base
 
 
+def _sometimes(top, x, src):
+    """V101: x is worked out only on some runs of `top`: right of && or ||, or in a branch of ?:."""
+    up = {}
+    for c, p in _walk(top):
+        if p is not None: up.setdefault((c.kind, c.extent.start.offset, c.extent.end.offset), p)
+    c = x
+    while (c.extent.start.offset, c.extent.end.offset, c.kind) != (top.extent.start.offset, top.extent.end.offset, top.kind):
+        p = up.get((c.kind, c.extent.start.offset, c.extent.end.offset))
+        if p is None: return False
+        ks = _kids(p); first = bool(ks) and ks[0].extent.start.offset <= c.extent.start.offset < ks[0].extent.end.offset
+        if p.kind == K.CONDITIONAL_OPERATOR and not first: return True
+        if p.kind == K.BINARY_OPERATOR and len(ks) == 2 and not first and src[ks[0].extent.end.offset:ks[1].extent.start.offset].strip(b" \n\t()") in (b"&&", b"||", b"and", b"or"): return True
+        c = p
+    return False
+
+
+def _tested_part(top, x, src):
+    """V101: the smallest side of a && or || in `top` that holds x, or None when a ?: comes between."""
+    up = {}
+    for c, p in _walk(top):
+        if p is not None: up.setdefault((c.kind, c.extent.start.offset, c.extent.end.offset), p)
+    c = x
+    while True:
+        p = up.get((c.kind, c.extent.start.offset, c.extent.end.offset))
+        if p is None or p.kind == K.CONDITIONAL_OPERATOR: return None
+        ks = _kids(p)
+        if p.kind == K.BINARY_OPERATOR and len(ks) == 2 and src[ks[0].extent.end.offset:ks[1].extent.start.offset].strip(b" \n\t()") in (b"&&", b"||", b"and", b"or"): return c
+        c = p
+
+
 def chain_reads(path, flags):
     """`p->next->val` reads a field through a pointer that may be null; `T* t = p->next;` first,
     and the statement inside `if (t != nullptr)`: it changes nothing on a run where the original
@@ -2272,10 +2398,37 @@ def chain_reads(path, flags):
             s0 = st.extent.start.offset
             end = _semi_end(src, st.extent.end.offset)     # an if whose last branch has no braces ends at its `;`
             body = src[s0:end].decode()
-            # every `bt->` in the statement reads through the same pointer
-            new = re.sub(re.escape(bt) + r"\s*->", f"{n}->", body)
+            # every `bt->` in the statement reads through the same pointer (V101: of an `if`, only its test: the branches may change it)
+            cut = len(src[s0:scan.extent.end.offset].decode()) if st.kind == K.IF_STMT else len(body)
+            new = re.sub(re.escape(bt) + r"\s*->", f"{n}->", body[:cut]) + body[cut:]
             if new == body: continue
             ind = _indent_at(src, s0)
+            # V101: `(p->next ? p->next->v : 5)`: read only on some runs, so the statement is not put under a test. The pointer gets its name first
+            # when the statement works it out on every run anyway, and nothing in the statement changes it.
+            if all(_sometimes(scan, x, src) for x, _ in _walk(scan) if x.kind == K.MEMBER_REF_EXPR and (b := _chain_base(x)) is not None and _txt(src, b) == bt):
+                always = any(x.kind in (K.MEMBER_REF_EXPR, K.DECL_REF_EXPR) and _txt(src, x) == bt and not _sometimes(scan, x, src) for x, _ in _walk(scan))
+                quiet = not any(x.kind in (K.UNARY_OPERATOR, K.COMPOUND_ASSIGNMENT_OPERATOR) and re.search(r"\+\+|--", _txt(src, x)) or x.kind == K.CALL_EXPR and x.referenced is not None and _mine(x.referenced, path)
+                                for x, _ in _walk(scan))
+                if not quiet or st.kind == K.DECL_STMT and len(_kids(st)) != 1: continue
+                obj = _strip(_kids(base)[0])
+                if not always and obj.type.get_canonical().kind != cl.TypeKind.POINTER: continue
+                # Where the original reads through it untested, `(n != nullptr && ...)`: null there was a crash.
+                marks = set()
+                for x, _ in _walk(scan):
+                    if x.kind != K.MEMBER_REF_EXPR or (b := _chain_base(x)) is None or _txt(src, b) != bt: continue
+                    o = _tested_part(scan, x, src)
+                    if o is None: continue
+                    left = src[s0:o.extent.start.offset].decode()
+                    if re.search(r"(?<![\w.>])" + re.escape(bt) + r"\s*(&&|\|\||\?|[!=]=\s*(nullptr|NULL|0)\b)", left): continue
+                    marks.add((o.extent.start.offset, o.extent.end.offset))
+                raw = src[s0:s0 + len(body[:cut].encode())]
+                at = sorted([(a - s0, 1, b"\x01") for a, _ in marks] + [(b - s0, 0, b"\x02") for _, b in marks], reverse=True)
+                for o, _, t in at: raw = raw[:o] + t + raw[o:]
+                named = re.sub(r"(?<![\w.>])" + re.escape(bt) + r"(?!\w|\s*=[^=]|\s*[-+*/%&|^]=|\s*\()", n, raw.decode())
+                named = named.replace("\x01", f"({n} != nullptr && ").replace("\x02", ")") + body[cut:]
+                first = f"{ty} {n} = {bt};" if always else f"{ty} {n} = nullptr;\n{ind}if ({_txt(src, obj)} != nullptr) {{ {n} = {bt}; }}"
+                edits.append((s0, end, f"{first}\n{ind}{named}"))
+                continue
             dv = _kids(st)[0] if st.kind == K.DECL_STMT and len(_kids(st)) == 1 else None
             mm = re.fullmatch(rf"(.*?\b{re.escape(dv.spelling)})\s*=\s*(.*?);?\s*", new.strip(), re.S) if dv is not None else None
             if mm and dv.type.get_canonical().kind in (cl.TypeKind.POINTER,) + _SCALARS and not dv.type.is_const_qualified():

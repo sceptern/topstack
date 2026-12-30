@@ -190,6 +190,8 @@ val hd : 'a1 -> 'a1 list -> 'a1
 
 val tl : 'a1 list -> 'a1 list
 
+val in_dec : ('a1 -> 'a1 -> bool) -> 'a1 -> 'a1 list -> bool
+
 val nth_error : 'a1 list -> int -> 'a1 option
 
 val rev : 'a1 list -> 'a1 list
@@ -221,6 +223,8 @@ val combine : 'a1 list -> 'a2 list -> ('a1 * 'a2) list
 val firstn : int -> 'a1 list -> 'a1 list
 
 val skipn : int -> 'a1 list -> 'a1 list
+
+val nodup : ('a1 -> 'a1 -> bool) -> 'a1 list -> 'a1 list
 
 val seq : int -> int -> int list
 
@@ -2995,6 +2999,28 @@ val enter :
   fail list * facts
 
 val lens : atom list -> atom list
+
+val cls2 : aop -> Zbig.t -> Zbig.t option -> Zbig.t option -> Zbig.t option
+
+val ecls : var -> Zbig.t -> Zbig.t -> expr -> Zbig.t option
+
+val keeps_cls : var -> Zbig.t -> Zbig.t -> stmt -> bool
+
+val consts : expr -> Zbig.t list
+
+val moves : var -> stmt -> Zbig.t list
+
+val strides : var -> stmt -> Zbig.t list
+
+type walk = (var * Zbig.t) * Zbig.t
+
+val walks : facts list -> stmt -> walk list
+
+val rest : var -> lexp -> lexp
+
+val moved_to : facts -> walk -> con -> facts
+
+val stepped : walk list -> facts -> facts
 
 val notflag : int list -> atom -> bool
 

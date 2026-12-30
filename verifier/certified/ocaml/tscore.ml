@@ -869,6 +869,12 @@ let tl = function
 | [] -> []
 | _ :: m -> m
 
+(** val in_dec : ('a1 -> 'a1 -> bool) -> 'a1 -> 'a1 list -> bool **)
+
+let rec in_dec h a = function
+| [] -> false
+| y :: l0 -> let s = h y a in if s then true else in_dec h a l0
+
 (** val nth_error : 'a1 list -> int -> 'a1 option **)
 
 let rec nth_error l n0 =
@@ -990,6 +996,12 @@ let rec skipn n0 l =
                | [] -> []
                | _ :: l0 -> skipn n1 l0)
     n0
+
+(** val nodup : ('a1 -> 'a1 -> bool) -> 'a1 list -> 'a1 list **)
+
+let rec nodup decA = function
+| [] -> []
+| x :: xs -> if in_dec decA x xs then nodup decA xs else x :: (nodup decA xs)
 
 (** val seq : int -> int -> int list **)
 
@@ -1889,9 +1901,9 @@ let rec cexec fuel st s =
     | SInput x ->
       (match s.c_in with
        | [] -> OAbort
-       | z0 :: rest ->
+       | z0 :: rest0 ->
          Normal { c_vars = (upd s.c_vars x z0); c_ptrs = s.c_ptrs; c_mem =
-           s.c_mem; c_own = s.c_own; c_next = s.c_next; c_in = rest; c_isl =
+           s.c_mem; c_own = s.c_own; c_next = s.c_next; c_in = rest0; c_isl =
            s.c_isl; c_fl = s.c_fl })
     | SOwner (o, _, ps, body) ->
       let s1 = c_set_own s (upd s.c_own o (Some (ps, (length (s.c_mem ps)))))
@@ -2001,9 +2013,9 @@ let rec cexec fuel st s =
     | SInputOr (x, b) ->
       (match s.c_in with
        | [] -> cexec f b s
-       | z0 :: rest ->
+       | z0 :: rest0 ->
          Normal { c_vars = (upd s.c_vars x z0); c_ptrs = s.c_ptrs; c_mem =
-           s.c_mem; c_own = s.c_own; c_next = s.c_next; c_in = rest; c_isl =
+           s.c_mem; c_own = s.c_own; c_next = s.c_next; c_in = rest0; c_isl =
            s.c_isl; c_fl = s.c_fl })
     | SPtrLoad (p, e, stacks0) ->
       (match ceval s e with
@@ -2288,10 +2300,10 @@ let rec aexec m fuel st s =
     | SInput x ->
       (match s.a_in with
        | [] -> OAbort
-       | z0 :: rest ->
+       | z0 :: rest0 ->
          Normal { a_vars = (upd s.a_vars x z0); a_ptrs = s.a_ptrs; a_inst =
            s.a_inst; a_own = s.a_own; a_next = s.a_next; a_ninst = s.a_ninst;
-           a_in = rest; a_isl = s.a_isl; a_fl = s.a_fl })
+           a_in = rest0; a_isl = s.a_isl; a_fl = s.a_fl })
     | SOwner (o, _, _, body) ->
       let n0 = s.a_ninst in
       let s1 = { a_vars = s.a_vars; a_ptrs = s.a_ptrs; a_inst =
@@ -2403,10 +2415,10 @@ let rec aexec m fuel st s =
     | SInputOr (x, b) ->
       (match s.a_in with
        | [] -> aexec m f b s
-       | z0 :: rest ->
+       | z0 :: rest0 ->
          Normal { a_vars = (upd s.a_vars x z0); a_ptrs = s.a_ptrs; a_inst =
            s.a_inst; a_own = s.a_own; a_next = s.a_next; a_ninst = s.a_ninst;
-           a_in = rest; a_isl = s.a_isl; a_fl = s.a_fl })
+           a_in = rest0; a_isl = s.a_isl; a_fl = s.a_fl })
     | SPtrLoad (p, e, _) ->
       (match aeval m s e with
        | Ok z0 ->
@@ -6382,7 +6394,7 @@ let inl f =
               let fields =
                 let rec fields = function
                 | [] -> Some []
-                | fd :: rest ->
+                | fd :: rest0 ->
                   let one0 =
                     match fd with
                     | FScalar (t, f0, e) ->
@@ -6397,7 +6409,7 @@ let inl f =
                   in
                   (match one0 with
                    | Some a ->
-                     (match fields rest with
+                     (match fields rest0 with
                       | Some c -> Some (app a c)
                       | None -> None)
                    | None -> None)
@@ -6440,16 +6452,16 @@ let inl f =
               let members =
                 let rec members = function
                 | [] -> Some []
-                | f0 :: rest ->
+                | f0 :: rest0 ->
                   (match f0 with
                    | FStruct (s', f1) ->
                      (match drop_obj fl' s' (dot x f1) with
                       | Some a ->
-                        (match members rest with
+                        (match members rest0 with
                          | Some c -> Some (app c a)
                          | None -> None)
                       | None -> None)
-                   | _ -> members rest)
+                   | _ -> members rest0)
                 in members
               in
               let own =
@@ -6480,7 +6492,7 @@ let inl f =
       in
       let hr = block_rets b in
       let done0 = r "$done" in
-      let guard = fun lp0 y rest ->
+      let guard = fun lp0 y rest0 ->
         let js =
           app
             (match lp0 with
@@ -6489,26 +6501,26 @@ let inl f =
              | None -> []) (if (&&) hr (has_ret y) then done0 :: [] else [])
         in
         (match js with
-         | [] -> rest
+         | [] -> rest0
          | j :: js' ->
-           (match rest with
-            | [] -> rest
+           (match rest0 with
+            | [] -> rest0
             | _ :: _ ->
               (IIf
                 ((fold_left (fun c v -> XAnd (c, (XNot (XVar v)))) js' (XNot
-                   (XVar j))), rest, [])) :: []))
+                   (XVar j))), rest0, [])) :: []))
       in
       let it_ =
         let rec it_ pend0 lp0 dep x =
           let li =
             let rec li pend1 lp1 dep0 = function
             | [] -> Some []
-            | y :: rest ->
+            | y :: rest0 ->
               (match y with
                | IScope _ ->
                  (match it_ pend1 lp1 dep0 y with
                   | Some a ->
-                    (match li pend1 lp1 dep0 rest with
+                    (match li pend1 lp1 dep0 rest0 with
                      | Some c -> Some (app a (guard lp1 y c))
                      | None -> None)
                   | None -> None)
@@ -6517,7 +6529,7 @@ let inl f =
                   | Some ini ->
                     (match drop_obj (sfuel ss) s (r v) with
                      | Some drp ->
-                       (match li (app drp pend1) lp1 dep0 rest with
+                       (match li (app drp pend1) lp1 dep0 rest0 with
                         | Some rest' -> Some (app ini (app rest' drp))
                         | None -> None)
                      | None -> None)
@@ -6525,7 +6537,7 @@ let inl f =
                | _ ->
                  (match it_ pend1 lp1 dep0 y with
                   | Some a ->
-                    (match li pend1 lp1 dep0 rest with
+                    (match li pend1 lp1 dep0 rest0 with
                      | Some c -> Some (app a (guard lp1 y c))
                      | None -> None)
                   | None -> None))
@@ -6986,12 +6998,12 @@ let inl f =
              let hand =
                let rec hand j = function
                | [] -> Some []
-               | p :: rest ->
+               | p :: rest0 ->
                  let (p0, b0) = p in
                  let (k', rb) = p0 in
                  (match one0 (string_of_nat j) b0 with
                   | Some b' ->
-                    (match hand (Stdlib.Int.succ j) rest with
+                    (match hand (Stdlib.Int.succ j) rest0 with
                      | Some r' -> Some (((k', rb), b') :: r')
                      | None -> None)
                   | None -> None)
@@ -7042,12 +7054,12 @@ let inl f =
       in
       let rec li pend0 lp0 dep = function
       | [] -> Some []
-      | y :: rest ->
+      | y :: rest0 ->
         (match y with
          | IScope _ ->
            (match it_ pend0 lp0 dep y with
             | Some a ->
-              (match li pend0 lp0 dep rest with
+              (match li pend0 lp0 dep rest0 with
                | Some c -> Some (app a (guard lp0 y c))
                | None -> None)
             | None -> None)
@@ -7056,7 +7068,7 @@ let inl f =
             | Some ini ->
               (match drop_obj (sfuel ss) s (r v) with
                | Some drp ->
-                 (match li (app drp pend0) lp0 dep rest with
+                 (match li (app drp pend0) lp0 dep rest0 with
                   | Some rest' -> Some (app ini (app rest' drp))
                   | None -> None)
                | None -> None)
@@ -7064,7 +7076,7 @@ let inl f =
          | _ ->
            (match it_ pend0 lp0 dep y with
             | Some a ->
-              (match li pend0 lp0 dep rest with
+              (match li pend0 lp0 dep rest0 with
                | Some c -> Some (app a (guard lp0 y c))
                | None -> None)
             | None -> None))
@@ -7361,8 +7373,8 @@ let nk_of a x =
 
 (** val seqs : stmt list -> stmt -> stmt **)
 
-let seqs l rest =
-  fold_right (fun x x0 -> SSeq (x, x0)) rest l
+let seqs l rest0 =
+  fold_right (fun x x0 -> SSeq (x, x0)) rest0 l
 
 (** val sty : sdecl list -> (string * nk) list -> sx -> ety **)
 
@@ -7935,7 +7947,7 @@ let el_item ss k n0 =
                          | _ -> false)
     | None -> false
   in
-  let rec el_item0 d it rest =
+  let rec el_item0 d it rest0 =
     let el_list =
       let rec el_list d0 = function
       | [] -> SSkip
@@ -7943,48 +7955,48 @@ let el_item ss k n0 =
       in el_list
     in
     (match it with
-     | IScope o -> SOwner ((id o), KRegion, 0, (rest d))
+     | IScope o -> SOwner ((id o), KRegion, 0, (rest0 d))
      | IScratch o ->
        SOwner ((id o), KRegion, (scratch_phys (Stdlib.Int.succ d)),
-         (rest (Stdlib.Int.succ d)))
-     | IBuf (_, o) -> SOwner ((id o), KBuffer, (buf_phys n0 o), (rest d))
+         (rest0 (Stdlib.Int.succ d)))
+     | IBuf (_, o) -> SOwner ((id o), KBuffer, (buf_phys n0 o), (rest0 d))
      | IVar (t, x, e) ->
-       SSeq ((SAssign ((id x), (exc ss k n0 t e))), (rest d))
+       SSeq ((SAssign ((id x), (exc ss k n0 t e))), (rest0 d))
      | ISet (x, e) ->
-       SSeq ((SAssign ((id x), (exc ss k n0 (var_t x) e))), (rest d))
+       SSeq ((SAssign ((id x), (exc ss k n0 (var_t x) e))), (rest0 d))
      | IRead x ->
-       SSeq ((SInput (id x)), (seqs (rnorm (var_t x) (id x)) (rest d)))
+       SSeq ((SInput (id x)), (seqs (rnorm (var_t x) (id x)) (rest0 d)))
      | IArith (op, x, a, b) ->
        SSeq ((SAssign ((id x), (EArith (op, (ex ss k n0 a),
-         (ex ss k n0 b))))), (rest d))
+         (ex ss k n0 b))))), (rest0 d))
      | IPtrNull (t, p) ->
-       seqs (map (fun x -> SNull x) (pids ss n0 t p)) (rest d)
+       seqs (map (fun x -> SNull x) (pids ss n0 t p)) (rest0 d)
      | IPtrMake (t, p, o, es) ->
-       seqs (alloc_elem ss k n0 t (pids ss n0 t p) o es) (rest d)
+       seqs (alloc_elem ss k n0 t (pids ss n0 t p) o es) (rest0 d)
      | IPush (o, es) ->
        seqs
          (app (size_cap ss n0 (buf_t o) o)
            (alloc_elem ss k n0 (buf_t o) (fresh_ids ss n0 (buf_t o)) o es))
-         (rest d)
+         (rest0 d)
      | IPtrAddr (t, p, o, i) ->
        if is_scalar t
-       then SSeq ((SAddr ((id p), (id o), (ex ss k n0 i))), (rest d))
+       then SSeq ((SAddr ((id p), (id o), (ex ss k n0 i))), (rest0 d))
        else seqs
               (map (fun kp -> SAddr ((snd kp), (id o), (ELin ((ar o),
                 (Z.of_nat (fst kp)), (ex ss k n0 i)))))
-                (combine (seq 0 (arity ss t)) (pids ss n0 t p))) (rest d)
+                (combine (seq 0 (arity ss t)) (pids ss n0 t p))) (rest0 d)
      | IPtrCopy (t, p, q) ->
        seqs
          (map (fun pq -> SCopy ((fst pq), (snd pq)))
-           (combine (pids ss n0 t p) (pids ss n0 t q))) (rest d)
+           (combine (pids ss n0 t p) (pids ss n0 t q))) (rest0 d)
      | IPtrSet (t, p, q) ->
        seqs
          (map (fun pq -> SCopy ((fst pq), (snd pq)))
-           (combine (pids ss n0 t p) (pids ss n0 t q))) (rest d)
+           (combine (pids ss n0 t p) (pids ss n0 t q))) (rest0 d)
      | IPtrSetNull (t, p) ->
-       seqs (map (fun x -> SNull x) (pids ss n0 t p)) (rest d)
+       seqs (map (fun x -> SNull x) (pids ss n0 t p)) (rest0 d)
      | IStore (p, e) ->
-       SSeq ((SStore ((id p), (exc ss k n0 (ptr_t p) e))), (rest d))
+       SSeq ((SStore ((id p), (exc ss k n0 (ptr_t p) e))), (rest0 d))
      | IWrite (o, i, e) ->
        (match nk_of k o with
         | NText (c, el0) ->
@@ -8025,25 +8037,25 @@ let el_item ss k n0 =
             Zbig.one)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))),
             Zbig.zero, (ENot (EAnd ((ENot (ELt ((ex ss k n0 i), (EConst
             Zbig.zero)))), (ELt ((ex ss k n0 i), (EVar
-            (id ((^) o "$n")))))))))))), (exc ss k n0 el0 e))), (rest d))
+            (id ((^) o "$n")))))))))))), (exc ss k n0 el0 e))), (rest0 d))
         | _ ->
           SSeq ((SWriteIdx ((id o), (ex ss k n0 i),
-            (exc ss k n0 (buf_t o) e))), (rest d)))
+            (exc ss k n0 (buf_t o) e))), (rest0 d)))
      | ITrunc (o, n1) ->
        if is_scalar (buf_t o)
-       then SSeq ((STruncate ((id o), (ex ss k n0 n1))), (rest d))
+       then SSeq ((STruncate ((id o), (ex ss k n0 n1))), (rest0 d))
        else SSeq ((STruncate ((id o), (ELin ((ar o), Zbig.zero,
-              (ex ss k n0 n1))))), (rest d))
-     | IClear o -> SSeq ((STruncate ((id o), (EConst Zbig.zero))), (rest d))
+              (ex ss k n0 n1))))), (rest0 d))
+     | IClear o -> SSeq ((STruncate ((id o), (EConst Zbig.zero))), (rest0 d))
      | IIf (c, t, f) ->
-       SSeq ((SIf ((ex ss k n0 c), (el_list d t), (el_list d f))), (rest d))
+       SSeq ((SIf ((ex ss k n0 c), (el_list d t), (el_list d f))), (rest0 d))
      | IFor (k0, n1, _, body) ->
        SSeq ((SSeq ((SAssign ((id k0), (EConst Zbig.zero))), (SWhile ((ELt
          ((EVar (id k0)), (ex ss k n0 n1))), (SSeq ((el_list d body),
          (SAssign ((id k0), (EAdd ((EVar (id k0)), (EConst
-         Zbig.one))))))))))), (rest d))
+         Zbig.one))))))))))), (rest0 d))
      | IWhile (c, body) ->
-       SSeq ((SWhile ((ex ss k n0 c), (el_list d body))), (rest d))
+       SSeq ((SWhile ((ex ss k n0 c), (el_list d body))), (rest0 d))
      | IArrowSet (p, f, e) ->
        (match e with
         | XArrow (_, _) ->
@@ -8052,38 +8064,38 @@ let el_item ss k n0 =
              let (_, l) = p0 in
              (match l with
               | LP _ ->
-                SSeq ((SStore ((id (arrow p f)), (ex ss k n0 e))), (rest d))
+                SSeq ((SStore ((id (arrow p f)), (ex ss k n0 e))), (rest0 d))
               | _ ->
                 SSeq ((SStore ((id (arrow p f)),
-                  (exc ss k n0 (leaf_t (ptr_t p) f) e))), (rest d)))
+                  (exc ss k n0 (leaf_t (ptr_t p) f) e))), (rest0 d)))
            | None ->
              SSeq ((SStore ((id (arrow p f)),
-               (exc ss k n0 (leaf_t (ptr_t p) f) e))), (rest d)))
+               (exc ss k n0 (leaf_t (ptr_t p) f) e))), (rest0 d)))
         | XPtrOf q ->
           if link_leaf (ptr_t p) f
           then SSeq ((SLinkStore ((id (arrow p f)), (id (first_ptr q)))),
-                 (rest d))
-          else SSeq ((SStore ((id (arrow p f)), (ex ss k n0 e))), (rest d))
+                 (rest0 d))
+          else SSeq ((SStore ((id (arrow p f)), (ex ss k n0 e))), (rest0 d))
         | _ ->
           SSeq ((SStore ((id (arrow p f)),
-            (exc ss k n0 (leaf_t (ptr_t p) f) e))), (rest d)))
+            (exc ss k n0 (leaf_t (ptr_t p) f) e))), (rest0 d)))
      | IWriteF (o, i, f, e) ->
        (match e with
         | XPtrOf q ->
           if link_leaf (buf_t o) f
           then SSeq ((SAddr ((fresh_ptr n0), (id o), (ELin ((ar o),
                  (fk (buf_t o) f), (ex ss k n0 i))))), (SSeq ((SLinkStore
-                 ((fresh_ptr n0), (id (first_ptr q)))), (rest d))))
+                 ((fresh_ptr n0), (id (first_ptr q)))), (rest0 d))))
           else SSeq ((SWriteIdx ((id o), (ELin ((ar o), (fk (buf_t o) f),
-                 (ex ss k n0 i))), (ex ss k n0 e))), (rest d))
+                 (ex ss k n0 i))), (ex ss k n0 e))), (rest0 d))
         | _ ->
           SSeq ((SWriteIdx ((id o), (ELin ((ar o), (fk (buf_t o) f),
             (ex ss k n0 i))), (exc ss k n0 (leaf_t (buf_t o) f) e))),
-            (rest d)))
+            (rest0 d)))
      | IPtrField (t, q, p, f) ->
        if is_scalar t
        then SSeq ((SIf ((EDeref (id (arrow p f))), SSkip, SSkip)), (SSeq
-              ((SCopy ((id q), (id (arrow p f)))), (rest d))))
+              ((SCopy ((id q), (id (arrow p f)))), (rest0 d))))
        else let subs = sub_leaves (lvs ss (ptr_t p)) f 0 in
             seqs
               (map (fun ks0 -> SIf ((EDeref
@@ -8091,32 +8103,32 @@ let el_item ss k n0 =
                 subs)
               (seqs
                 (map (fun ks0 -> SCopy ((id (arrow q (snd ks0))),
-                  (id (arrow p ((^) f ((^) "." (snd ks0))))))) subs) 
-                (rest d))
+                  (id (arrow p ((^) f ((^) "." (snd ks0))))))) subs)
+                (rest0 d))
      | IPtrAddrF (t, q, o, i, f) ->
        if is_scalar t
        then SSeq ((SAddr ((id q), (id o), (ELin ((ar o), (fk (buf_t o) f),
-              (ex ss k n0 i))))), (rest d))
+              (ex ss k n0 i))))), (rest0 d))
        else let subs = sub_leaves (lvs ss (buf_t o)) f 0 in
             seqs
               (map (fun ks0 -> SAddr ((id (arrow q (snd ks0))), (id o), (ELin
                 ((ar o), (Z.of_nat (fst ks0)), (ex ss k n0 i))))) subs)
-              (rest d)
+              (rest0 d)
      | ILit (x, s) ->
        SOwner ((id x), KBuffer, (buf_phys n0 x),
          (seqs
            (map (fun z0 -> SAlloc ((fresh_ptr n0), (id x), (EConst z0)))
-             (app (codes s) (Zbig.zero :: []))) (rest d)))
+             (app (codes s) (Zbig.zero :: []))) (rest0 d)))
      | IView (x, s) ->
        SOwner ((id x), KBuffer, (buf_phys n0 x),
          (seqs
            (map (fun z0 -> SAlloc ((fresh_ptr n0), (id x), (EConst z0)))
-             (codes s)) (rest d)))
+             (codes s)) (rest0 d)))
      | IArr (t, x, n1, es) ->
        SOwner ((id x), KBuffer, (buf_phys n0 x),
          (seqs
            (map (fun e -> SAlloc ((fresh_ptr n0), (id x), (exc ss k n0 t e)))
-             (app es (repeat (zero_of t) (sub n1 (length es))))) (rest d)))
+             (app es (repeat (zero_of t) (sub n1 (length es))))) (rest0 d)))
      | IPtrLoad (t, _, q, src) ->
        SSeq
          ((load ss n0 t q
@@ -8126,12 +8138,12 @@ let el_item ss k n0 =
                (match e with
                 | XArrow (p, f) -> if (=) p q then arrow q f else ""
                 | _ -> "")
-             | _ -> "") (ex ss k n0 src)), (rest d))
+             | _ -> "") (ex ss k n0 src)), (rest0 d))
      | IReadOr (x, fb) ->
        SSeq ((SInputOr ((id x), (el_list d fb))),
-         (seqs (rnorm (var_t x) (id x)) (rest d)))
+         (seqs (rnorm (var_t x) (id x)) (rest0 d)))
      | IGuard (c, fb) ->
-       SSeq ((SIf ((ex ss k n0 c), (el_list d fb), SSkip)), (rest d))
+       SSeq ((SIf ((ex ss k n0 c), (el_list d fb), SSkip)), (rest0 d))
      | IRec (pfx, _, vals, resv, dst, body) ->
        SSeq ((SCallF
          ((map id
@@ -8142,15 +8154,15 @@ let el_item ss k n0 =
                 pfx) n0)),
          (map (fun v -> ((id (fst (fst v))),
            (exc ss k n0 (snd (fst v)) (snd v)))) vals), (id resv), (id dst),
-         (el_list d body))), (rest d))
+         (el_list d body))), (rest0 d))
      | IRecur (_, vals, dst) ->
        SSeq ((SRecur
          ((map (fun v -> ((id (fst (fst v))),
-            (exc ss k n0 (snd (fst v)) (snd v)))) vals), (id dst))), 
-         (rest d))
+            (exc ss k n0 (snd (fst v)) (snd v)))) vals), (id dst))),
+         (rest0 d))
      | IPool (_, o) ->
        SOwner ((id o), KBuffer, (buf_phys n0 o), (SOwner ((id ((^) o "$f")),
-         KBuffer, (buf_phys n0 ((^) o "$f")), (rest d))))
+         KBuffer, (buf_phys n0 ((^) o "$f")), (rest0 d))))
      | IPoolMake (t, p, o, es) ->
        let f = id ((^) o "$f") in
        let k0 = id ((^) p "$k") in
@@ -8200,7 +8212,7 @@ let el_item ss k n0 =
        (seqs ((SAssign (k0, (EIndex (f, top0)))) :: ((STruncate (f,
          top0)) :: (app tmps ((SIf (inr, SSkip,
                      SStop)) :: (app addrs writes0))))) SSkip),
-       (seqs (alloc_elem ss k n0 t ps o es) SSkip))), (rest d))
+       (seqs (alloc_elem ss k n0 t ps o es) SSkip))), (rest0 d))
      | IFree (o, a) ->
        let j = id ((^) o "$j") in
        let v =
@@ -8213,9 +8225,9 @@ let el_item ss k n0 =
          ((ELin ((ar o), (Z.sub (ar o) Zbig.one), (EVar j))), (ELen (id o)))))
        in
        SSeq ((SAssign (j, v)), (SSeq ((SIf (inr, SSkip, SStop)), (SSeq
-       ((SAlloc ((fresh_ptr n0), (id ((^) o "$f")), (EVar j))), (rest d))))))
-     | ITextView (_, _, _) -> rest d
-     | ICheck c -> SSeq ((SIf ((ex ss k n0 c), SSkip, SStop)), (rest d))
+       ((SAlloc ((fresh_ptr n0), (id ((^) o "$f")), (EVar j))), (rest0 d))))))
+     | ITextView (_, _, _) -> rest0 d
+     | ICheck c -> SSeq ((SIf ((ex ss k n0 c), SSkip, SStop)), (rest0 d))
      | _ -> SStop)
   in el_item0
 
@@ -10408,7 +10420,7 @@ let ends_ret b =
 (** val chk_item :
     sdecl list -> fn list -> bool -> env -> item -> (env -> bool) -> bool **)
 
-let rec chk_item ss fs nofail g it rest =
+let rec chk_item ss fs nofail g it rest0 =
   let chk_list =
     let rec chk_list g0 = function
     | [] -> true
@@ -10426,26 +10438,27 @@ let rec chk_item ss fs nofail g it rest =
     | _ -> g
   in
   (match it with
-   | IScope o -> rest ((o, (TOwn (KRegion, TyInt))) :: g)
-   | IScratch o -> rest ((o, (TOwn (KRegion, TyInt))) :: g)
-   | IBuf (t, o) -> (&&) (elem_ok ss t) (rest ((o, (TOwn (KBuffer, t))) :: g))
+   | IScope o -> rest0 ((o, (TOwn (KRegion, TyInt))) :: g)
+   | IScratch o -> rest0 ((o, (TOwn (KRegion, TyInt))) :: g)
+   | IBuf (t, o) ->
+     (&&) (elem_ok ss t) (rest0 ((o, (TOwn (KBuffer, t))) :: g))
    | IVar (t, x, e) ->
-     (&&) ((&&) (is_scalar t) (fits ss fs g t e)) (rest ((x, (TVar t)) :: g))
+     (&&) ((&&) (is_scalar t) (fits ss fs g t e)) (rest0 ((x, (TVar t)) :: g))
    | ISet (x, e) ->
      (match var_ty g x with
-      | Some t -> (&&) (fits ss fs g t e) (rest g)
+      | Some t -> (&&) (fits ss fs g t e) (rest0 g)
       | None -> false)
    | IRead x ->
      (&&) ((||) (negb nofail) (is_st x))
        (match var_ty g x with
         | Some e ->
           (match e with
-           | TyInt -> rest g
-           | TyU32 -> rest g
-           | TyI64 -> rest g
-           | TyU64 -> rest g
-           | TyF32 -> (&&) (any_div fs) (rest g)
-           | TyF64 -> (&&) (any_div fs) (rest g)
+           | TyInt -> rest0 g
+           | TyU32 -> rest0 g
+           | TyI64 -> rest0 g
+           | TyU64 -> rest0 g
+           | TyF32 -> (&&) (any_div fs) (rest0 g)
+           | TyF64 -> (&&) (any_div fs) (rest0 g)
            | _ -> false)
         | None -> false)
    | IArith (_, x, a, b) ->
@@ -10454,11 +10467,11 @@ let rec chk_item ss fs nofail g it rest =
         | Some e ->
           (match e with
            | TyInt ->
-             (&&) ((&&) (int_like ss fs g a) (int_like ss fs g b)) (rest g)
+             (&&) ((&&) (int_like ss fs g a) (int_like ss fs g b)) (rest0 g)
            | _ -> false)
         | None -> false)
    | IPtrNull (t, p) ->
-     (&&) (elem_ok ss t) (rest ((p, (TPtr (false, false, t))) :: g))
+     (&&) (elem_ok ss t) (rest0 ((p, (TPtr (false, false, t))) :: g))
    | IPtrMake (t, p, o, es) ->
      (&&)
        ((&&)
@@ -10467,24 +10480,24 @@ let rec chk_item ss fs nofail g it rest =
              (match buf_ty g o with
               | Some t' -> ety_eqb t t'
               | None -> false))) (init_ok ss fs g t es))
-       (rest ((p, (TPtr (true, false, t))) :: g))
+       (rest0 ((p, (TPtr (true, false, t))) :: g))
    | IPush (o, es) ->
      (&&) (negb nofail)
        (match buf_ty g o with
-        | Some t -> (&&) (init_ok ss fs g t es) (rest g)
+        | Some t -> (&&) (init_ok ss fs g t es) (rest0 g)
         | None -> false)
    | IPtrAddr (t, p, o, i) ->
      (match buf_ty g o with
       | Some t' ->
         (&&) ((&&) (ety_eqb t t') (is_num ss fs g i))
-          (rest ((p, (TPtr (true, false, t))) :: g))
+          (rest0 ((p, (TPtr (true, false, t))) :: g))
       | None -> false)
    | IPtrCopy (t, p, q) ->
      (match ptr_tag g q with
       | Some p0 ->
         let (p1, t') = p0 in
         let (nn0, _) = p1 in
-        (&&) (ety_eqb t t') (rest ((p, (TPtr (nn0, false, t))) :: g))
+        (&&) (ety_eqb t t') (rest0 ((p, (TPtr (nn0, false, t))) :: g))
       | None -> false)
    | IPtrSet (t, p, q) ->
      (match ptr_tag g p with
@@ -10499,7 +10512,7 @@ let rec chk_item ss fs nofail g it rest =
                      let (p3, t2) = p2 in
                      let (b1, _) = p3 in
                      if b1
-                     then (&&) ((&&) (ety_eqb t t1) (ety_eqb t1 t2)) (rest g)
+                     then (&&) ((&&) (ety_eqb t t1) (ety_eqb t1 t2)) (rest0 g)
                      else false
                    | None -> false)
         else if b0
@@ -10507,7 +10520,7 @@ let rec chk_item ss fs nofail g it rest =
              else (match ptr_tag g q with
                    | Some p2 ->
                      let (_, t2) = p2 in
-                     (&&) ((&&) (ety_eqb t t1) (ety_eqb t1 t2)) (rest g)
+                     (&&) ((&&) (ety_eqb t t1) (ety_eqb t1 t2)) (rest0 g)
                    | None -> false)
       | None -> false)
    | IPtrSetNull (t, p) ->
@@ -10517,7 +10530,7 @@ let rec chk_item ss fs nofail g it rest =
         let (_, b0) = p1 in
         if b0
         then false
-        else (&&) (ety_eqb t t') (rest ((p, (TPtr (false, false, t))) :: g))
+        else (&&) (ety_eqb t t') (rest0 ((p, (TPtr (false, false, t))) :: g))
       | None -> false)
    | IStore (p, e) ->
      (match ptr_tag g p with
@@ -10525,7 +10538,7 @@ let rec chk_item ss fs nofail g it rest =
         let (p1, t) = p0 in
         let (b, _) = p1 in
         if b
-        then (&&) ((&&) (is_scalar t) (fits ss fs g t e)) (rest g)
+        then (&&) ((&&) (is_scalar t) (fits ss fs g t e)) (rest0 g)
         else false
       | None -> false)
    | IWrite (o, i, e) ->
@@ -10533,29 +10546,29 @@ let rec chk_item ss fs nofail g it rest =
       | Some t ->
         (match t with
          | TText el0 ->
-           (&&) ((&&) (is_num ss fs g i) (fits ss fs g el0 e)) (rest g)
+           (&&) ((&&) (is_num ss fs g i) (fits ss fs g el0 e)) (rest0 g)
          | _ ->
            (match slots_ty g o with
             | Some t0 ->
               (&&)
                 ((&&) ((&&) (is_scalar t0) (is_num ss fs g i))
-                  (fits ss fs g t0 e)) (rest g)
+                  (fits ss fs g t0 e)) (rest0 g)
             | None -> false))
       | None ->
         (match slots_ty g o with
          | Some t ->
            (&&)
              ((&&) ((&&) (is_scalar t) (is_num ss fs g i)) (fits ss fs g t e))
-             (rest g)
+             (rest0 g)
          | None -> false))
    | ITrunc (o, n0) ->
      (match buf_ty g o with
       | Some t ->
-        (&&) ((&&) (negb (holds_ptrs ss t)) (is_num ss fs g n0)) (rest g)
+        (&&) ((&&) (negb (holds_ptrs ss t)) (is_num ss fs g n0)) (rest0 g)
       | None -> false)
    | IClear o ->
      (match buf_ty g o with
-      | Some t -> (&&) (negb (holds_ptrs ss t)) (rest g)
+      | Some t -> (&&) (negb (holds_ptrs ss t)) (rest0 g)
       | None -> false)
    | IIf (c, t, f) ->
      let guard =
@@ -10765,7 +10778,7 @@ let rec chk_item ss fs nofail g it rest =
        ((&&)
          ((&&) (is_cond ss fs g c)
            (chk_list (app nn0 (app pos (app guard (narrowed c)))) t))
-         (chk_list g f)) (rest after)
+         (chk_list g f)) (rest0 after)
    | IFor (k, n0, _, body) ->
      let g' = match n0 with
               | XVar v -> (v, TLoop) :: g
@@ -10821,11 +10834,11 @@ let rec chk_item ss fs nofail g it rest =
               | XVar v -> is_int g v
               | _ -> false)) start_ok)
          (chk_list (("$loop", TLoop) :: (app idx ((k, TLoop) :: g'))) body))
-       (rest g)
+       (rest0 g)
    | IWhile (c, body) ->
      (&&)
        ((&&) ((&&) (negb (sx_calls c)) (is_cond ss fs g c))
-         (chk_list (("$loop", TLoop) :: (narrowed c)) body)) (rest g)
+         (chk_list (("$loop", TLoop) :: (narrowed c)) body)) (rest0 g)
    | IArrowSet (p, f, e) ->
      (match ptr_tag g p with
       | Some p0 ->
@@ -10836,7 +10849,7 @@ let rec chk_item ss fs nofail g it rest =
               | Some p2 ->
                 let (_, lf) = p2 in
                 (&&) ((||) (store_ok ss fs g lf e) (arrow_copy_ok ss g lf e))
-                  (rest g)
+                  (rest0 g)
               | None -> false)
         else false
       | None -> false)
@@ -10846,7 +10859,7 @@ let rec chk_item ss fs nofail g it rest =
         (&&) (is_num ss fs g i)
           (match leaf_of ss t f with
            | Some p ->
-             let (_, lf) = p in (&&) (store_ok ss fs g lf e) (rest g)
+             let (_, lf) = p in (&&) (store_ok ss fs g lf e) (rest0 g)
            | None -> false)
       | None -> false)
    | IPtrField (t, q, p, f) ->
@@ -10856,14 +10869,14 @@ let rec chk_item ss fs nofail g it rest =
         let (b, _) = p1 in
         if b
         then (&&) (ptrfield_ty_ok ss t pt0 f)
-               (rest ((q, (TPtr (true, false, t))) :: g))
+               (rest0 ((q, (TPtr (true, false, t))) :: g))
         else false
       | None -> false)
    | IPtrAddrF (t, q, o, i, f) ->
      (match buf_ty g o with
       | Some bt ->
         (&&) ((&&) (is_num ss fs g i) (ptrfield_ty_ok ss t bt f))
-          (rest ((q, (TPtr (true, false, t))) :: g))
+          (rest0 ((q, (TPtr (true, false, t))) :: g))
       | None -> false)
    | ILocal (s, x, args) ->
      (match find_struct ss s with
@@ -10883,7 +10896,7 @@ let rec chk_item ss fs nofail g it rest =
                      match snd fa with
                      | AExp e -> fits ss fs g (snd (fst fa)) e
                      | _ -> false) (combine (sleaves ss s) args)))))
-          (rest (app (struct_tags ss false s x) g))
+          (rest0 (app (struct_tags ss false s x) g))
       | None -> false)
    | ICall (_, c, d, args) ->
      (match target_of ss fs g c with
@@ -10946,10 +10959,10 @@ let rec chk_item ss fs nofail g it rest =
                     | CMeth (_, r, _) -> r :: [])
                 (ref_names h.fn_params args))))
           (match dst_ok ss nofail g h.fn_kind d with
-           | Some g' -> rest g'
+           | Some g' -> rest0 g'
            | None -> false)
       | None -> false)
-   | IFail -> (&&) (negb nofail) (rest g)
+   | IFail -> (&&) (negb nofail) (rest0 g)
    | IDivCk (_, x, a, b) ->
      (&&) (negb nofail)
        (match var_ty g x with
@@ -10962,12 +10975,12 @@ let rec chk_item ss fs nofail g it rest =
                   ((&&) ((&&) (is_num_t ta) (is_num_t tb))
                     (let c = common_t ta tb in
                      (&&) ((&&) (opnd_ok ta a c) (opnd_ok tb (XVar b) c))
-                       (widens_t c tx))) (rest g)
+                       (widens_t c tx))) (rest0 g)
               | None -> false)
            | None -> false)
         | None -> false)
-   | ILit (x, s) -> (&&) (str_ok s) (rest ((x, (TLit (length0 s))) :: g))
-   | IView (x, s) -> (&&) (str_ok s) (rest ((x, (TView true)) :: g))
+   | ILit (x, s) -> (&&) (str_ok s) (rest0 ((x, (TLit (length0 s))) :: g))
+   | IView (x, s) -> (&&) (str_ok s) (rest0 ((x, (TView true)) :: g))
    | IArr (t, x, n0, es) ->
      (&&)
        ((&&)
@@ -12341,7 +12354,7 @@ let rec chk_item ss fs nofail g it rest =
                (Stdlib.Int.succ
                0))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
            ((<=) (length es) n0)) (forallb (fits ss fs g t) es))
-       (rest ((x, (TOwn (KBuffer, t))) :: g))
+       (rest0 ((x, (TOwn (KBuffer, t))) :: g))
    | IPtrLoad (t, decl, q, src) ->
      let leaf_at0 = fun s0 ->
        match s0 with
@@ -12411,7 +12424,7 @@ let rec chk_item ss fs nofail g it rest =
         let (nn0, lt0) = p in
         (&&) (ety_eqb t lt0)
           (if decl
-           then rest ((q, (TPtr (nn0, false, t))) :: g)
+           then rest0 ((q, (TPtr (nn0, false, t))) :: g)
            else (match ptr_tag g q with
                  | Some p0 ->
                    let (p1, t2) = p0 in
@@ -12419,19 +12432,19 @@ let rec chk_item ss fs nofail g it rest =
                    if b0
                    then false
                    else (&&) (ety_eqb t t2)
-                          (rest ((q, (TPtr (nn0, false, t))) :: g))
+                          (rest0 ((q, (TPtr (nn0, false, t))) :: g))
                  | None -> false))
       | None -> false)
    | IBreak ->
      (match lookup_tag g "$loop" with
       | Some t -> (match t with
-                   | TLoop -> rest g
+                   | TLoop -> rest0 g
                    | _ -> false)
       | None -> false)
    | IContinue ->
      (match lookup_tag g "$loop" with
       | Some t -> (match t with
-                   | TLoop -> rest g
+                   | TLoop -> rest0 g
                    | _ -> false)
       | None -> false)
    | IIsland (_, ds, os) ->
@@ -12462,26 +12475,26 @@ let rec chk_item ss fs nofail g it rest =
               | TyStr -> false
               | _ -> true)
            | None -> false) os))
-       (rest (app (map (fun d -> (d, (TVar TyInt))) ds) g))
+       (rest0 (app (map (fun d -> (d, (TVar TyInt))) ds) g))
    | IRet a ->
      (match lookup_tag g "$rk" with
       | Some t0 ->
         (match t0 with
          | TVar t ->
            (match a with
-            | AExp e -> (&&) (fits ss fs g t e) (rest g)
+            | AExp e -> (&&) (fits ss fs g t e) (rest0 g)
             | _ -> false)
          | TPtr (_, _, t) ->
            (match a with
             | AExp e ->
               (match e with
-               | XArrow (q, f) -> (&&) (ptrf_ok ss g t q f) (rest g)
+               | XArrow (q, f) -> (&&) (ptrf_ok ss g t q f) (rest0 g)
                | _ -> false)
             | AName p ->
               (match ptr_tag g p with
-               | Some p0 -> let (_, t') = p0 in (&&) (ety_eqb t t') (rest g)
+               | Some p0 -> let (_, t') = p0 in (&&) (ety_eqb t t') (rest0 g)
                | None -> false)
-            | ANull -> rest g)
+            | ANull -> rest0 g)
          | TStr s ->
            ((* If this appears, you're using String internals. Please don't *)
  (fun f0 f1 s ->
@@ -12496,10 +12509,10 @@ let rec chk_item ss fs nofail g it rest =
                  | Some t ->
                    (match t with
                     | TStr s' ->
-                      (&&) ((&&) (negb ((=) s "")) ((=) s s')) (rest g)
+                      (&&) ((&&) (negb ((=) s "")) ((=) s s')) (rest0 g)
                     | _ -> false)
                  | None -> false)
-              | ANull -> rest g)
+              | ANull -> rest0 g)
               (fun _ _ ->
               match a with
               | AName x ->
@@ -12507,7 +12520,7 @@ let rec chk_item ss fs nofail g it rest =
                  | Some t ->
                    (match t with
                     | TStr s' ->
-                      (&&) ((&&) (negb ((=) s "")) ((=) s s')) (rest g)
+                      (&&) ((&&) (negb ((=) s "")) ((=) s s')) (rest0 g)
                     | _ -> false)
                  | None -> false)
               | _ -> false)
@@ -12520,7 +12533,7 @@ let rec chk_item ss fs nofail g it rest =
         | Some t ->
           (match t with
            | TStr s' ->
-             (&&) ((=) st s') (rest (app (struct_tags ss false st a) g))
+             (&&) ((=) st s') (rest0 (app (struct_tags ss false st a) g))
            | _ -> false)
         | None -> false)
    | IObjSet (st, a, b) ->
@@ -12532,14 +12545,14 @@ let rec chk_item ss fs nofail g it rest =
              (match lookup_tag g b with
               | Some t0 ->
                 (match t0 with
-                 | TStr s2 -> (&&) ((&&) ((=) st s1) ((=) st s2)) (rest g)
+                 | TStr s2 -> (&&) ((&&) ((=) st s1) ((=) st s2)) (rest0 g)
                  | _ -> false)
               | None -> false)
            | _ -> false)
         | None -> false)
    | IPool (t, o) ->
      (&&) ((&&) (elem_ok ss t) (negb (has_links ss t)))
-       (rest ((o, (TPool t)) :: g))
+       (rest0 ((o, (TPool t)) :: g))
    | IPoolMake (t, p, o, es) ->
      (&&)
        ((&&)
@@ -12547,7 +12560,7 @@ let rec chk_item ss fs nofail g it rest =
            (match pool_ty g o with
             | Some t' -> ety_eqb t t'
             | None -> false)) (init_ok ss fs g t es))
-       (rest ((p, (TPtr (true, false, t))) :: g))
+       (rest0 ((p, (TPtr (true, false, t))) :: g))
    | IFree (o, a) ->
      (match pool_ty g o with
       | Some t ->
@@ -12560,7 +12573,7 @@ let rec chk_item ss fs nofail g it rest =
                 let (p1, t') = p0 in
                 let (b, _) = p1 in if b then ety_eqb t t' else false
               | None -> false)
-           | ANull -> false) (rest g)
+           | ANull -> false) (rest0 g)
       | None -> false)
    | IRecBuf (o, ks0) ->
      (&&)
@@ -12656,7 +12669,7 @@ let rec chk_item ss fs nofail g it rest =
          (forallb (fun k ->
            match kind_fields ss k with
            | Some _ -> true
-           | None -> false) ks0)) (rest ((o, (TRec ks0)) :: g))
+           | None -> false) ks0)) (rest0 ((o, (TRec ks0)) :: g))
    | IRecPush (o, ks0, k, es) ->
      (&&)
        (match lookup_tag g o with
@@ -12668,7 +12681,7 @@ let rec chk_item ss fs nofail g it rest =
                 | Some fs0 -> rec_vals_ok ss fs g fs0 es
                 | None -> false)
            | _ -> false)
-        | None -> false) (rest g)
+        | None -> false) (rest0 g)
    | IForEach (_, o, ks0, hs, dflt) ->
      let hide = ("$rk", (TStr "")) :: (("$loop", (TStr "")) :: ((o, (TStr
        "")) :: ((((^) o "$j"), TLoop) :: g)))
@@ -12702,7 +12715,7 @@ let rec chk_item ss fs nofail g it rest =
                      | None -> false) (chs r)
                 in chs hs)
            | _ -> false)
-        | None -> false) (rest g)
+        | None -> false) (rest0 g)
    | IRecMark (o, m, ks0) ->
      (match lookup_tag g o with
       | Some t ->
@@ -12712,7 +12725,7 @@ let rec chk_item ss fs nofail g it rest =
             | Some _ -> false
             | None ->
               (&&) ((&&) (str_list_eqb ks0 ks') (rec_fixed ss ks0))
-                (rest ((m, (TStr ((^) "#mark" o))) :: g)))
+                (rest0 ((m, (TStr ((^) "#mark" o))) :: g)))
          | _ -> false)
       | None -> false)
    | IRecTrunc (o, m, ks0) ->
@@ -12725,7 +12738,7 @@ let rec chk_item ss fs nofail g it rest =
               (match t0 with
                | TStr mk0 ->
                  (&&) ((&&) (str_list_eqb ks0 ks') ((=) mk0 ((^) "#mark" o)))
-                   (rest g)
+                   (rest0 g)
                | _ -> false)
             | None -> false)
          | _ -> false)
@@ -12734,10 +12747,10 @@ let rec chk_item ss fs nofail g it rest =
      (match lookup_tag g o with
       | Some t ->
         (match t with
-         | TRec ks' -> (&&) (str_list_eqb ks0 ks') (rest g)
+         | TRec ks' -> (&&) (str_list_eqb ks0 ks') (rest0 g)
          | _ -> false)
       | None -> false)
-   | ICheck c -> (&&) ((&&) (is_cond ss fs g c) (negb (sx_calls c))) (rest g)
+   | ICheck c -> (&&) ((&&) (is_cond ss fs g c) (negb (sx_calls c))) (rest0 g)
    | _ -> false)
 
 (** val chk_k :
@@ -112712,7 +112725,7 @@ let lam_argl dl g args =
                         | None -> true in
   if forallb plain0 args
   then args
-  else let rest = filter plain0 args in
+  else let rest0 = filter plain0 args in
        let exs =
          flat_map (fun a -> match lam_of a with
                             | Some ex0 -> ex0
@@ -112734,11 +112747,11 @@ let lam_argl dl g args =
            match a with
            | AExp _ -> []
            | AName v -> v :: []
-           | ANull -> []) (app rest exs)
+           | ANull -> []) (app rest0 exs)
        in
        if existsb (fun v -> existsb ((=) v) refs) live
-       then app rest ((AExp (XVar "$alias")) :: exs)
-       else app rest exs
+       then app rest0 ((AExp (XVar "$alias")) :: exs)
+       else app rest0 exs
 
 (** val lam_sxl :
     (string * (string * arg list)) list -> string -> sx list -> sx list **)
@@ -112814,9 +112827,9 @@ let rec assigns_first x fuel b =
 
 (** val uninit_ok : string -> item list -> bool **)
 
-let uninit_ok x rest =
-  (||) (negb (existsb ((=) x) (flat_map item_names rest)))
-    (assigns_first x (Stdlib.Int.succ (bsize rest)) rest)
+let uninit_ok x rest0 =
+  (||) (negb (existsb ((=) x) (flat_map item_names rest0)))
+    (assigns_first x (Stdlib.Int.succ (bsize rest0)) rest0)
 
 (** val zn : string -> int -> string **)
 
@@ -113389,7 +113402,7 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
     (fun fu ->
     match b with
     | [] -> Some (([], []), n0)
-    | y0 :: rest ->
+    | y0 :: rest0 ->
       (match cond_item n0 y0 with
        | Some p ->
          let (p0, n1) = p in
@@ -113399,7 +113412,7 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
             let y = rw_item fsigs dl y1 in
             let cont = fun pre lifted dl' dp' here' n' ->
               match dsb fs addr fsigs owner oparams site0 gmut ogl fu dl' dp'
-                      here' n' rest with
+                      here' n' rest0 with
               | Some p1 ->
                 let (p2, n'') = p1 in
                 let (r', l') = p2 in
@@ -113427,7 +113440,7 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                (match e with
                 | XVar u ->
                   if (=) u "$uninit"
-                  then if uninit_ok x rest
+                  then if uninit_ok x rest0
                        then cont ((IVar (t, x, (zero_of t))) :: []) [] dl dp
                               here n1
                        else None
@@ -113731,10 +113744,10 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                if (&&)
                     ((&&) (match here with
                            | [] -> false
-                           | s' :: _ -> (=) s s') (negb (mentions s rest)))
+                           | s' :: _ -> (=) s s') (negb (mentions s rest0)))
                     (negb ((=) d s))
                then dsb fs addr fsigs owner oparams site0 gmut ogl fu dl dp
-                      here n1 (map (ren_item d s) rest)
+                      here n1 (map (ren_item d s) rest0)
                else None
              | IAlias (_, ty0, x, t) ->
                if (=) x t
@@ -113748,7 +113761,7 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
 
                           (fun _ ->
                           dsb fs addr fsigs owner oparams site0 gmut ogl fu
-                            dl dp here n1 (map (ren_item x t) rest))
+                            dl dp here n1 (map (ren_item x t) rest0))
                           (fun a s0 ->
                           (* If this appears, you're using Ascii internals. Please don't *)
  (fun f c ->
@@ -113760,22 +113773,22 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                             then if b1
                                  then dsb fs addr fsigs owner oparams site0
                                         gmut ogl fu dl dp here n1
-                                        (map (ren_item x t) rest)
+                                        (map (ren_item x t) rest0)
                                  else if b2
                                       then dsb fs addr fsigs owner oparams
                                              site0 gmut ogl fu dl dp here n1
-                                             (map (ren_item x t) rest)
+                                             (map (ren_item x t) rest0)
                                       else if b3
                                            then dsb fs addr fsigs owner
                                                   oparams site0 gmut ogl fu
                                                   dl dp here n1
-                                                  (map (ren_item x t) rest)
+                                                  (map (ren_item x t) rest0)
                                            else if b4
                                                 then dsb fs addr fsigs owner
                                                        oparams site0 gmut ogl
                                                        fu dl dp here n1
                                                        (map (ren_item x t)
-                                                         rest)
+                                                         rest0)
                                                 else if b5
                                                      then if b6
                                                           then if b7
@@ -113790,7 +113803,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                else ((* If this appears, you're using String internals. Please don't *)
  (fun f0 f1 s ->
     let l = String.length s in
@@ -113808,7 +113822,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest))
+                                                                    x t)
+                                                                    rest0))
                                                                     (fun a0 s1 ->
                                                                     (* If this appears, you're using Ascii internals. Please don't *)
  (fun f c ->
@@ -113831,7 +113846,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     if b10
                                                                     then 
@@ -113848,7 +113864,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     if b12
                                                                     then 
@@ -113869,7 +113886,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     ((* If this appears, you're using String internals. Please don't *)
  (fun f0 f1 s ->
@@ -113888,7 +113906,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest))
+                                                                    x t)
+                                                                    rest0))
                                                                     (fun a1 s2 ->
                                                                     (* If this appears, you're using Ascii internals. Please don't *)
  (fun f c ->
@@ -113909,7 +113928,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     if b17
                                                                     then 
@@ -113924,7 +113944,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     if b18
                                                                     then 
@@ -113941,7 +113962,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     if b20
                                                                     then 
@@ -113962,7 +113984,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     ((* If this appears, you're using String internals. Please don't *)
  (fun f0 f1 s ->
@@ -113981,7 +114004,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest))
+                                                                    x t)
+                                                                    rest0))
                                                                     (fun a2 s3 ->
                                                                     (* If this appears, you're using Ascii internals. Please don't *)
  (fun f c ->
@@ -114010,7 +114034,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     if b29
                                                                     then 
@@ -114029,7 +114054,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     ((* If this appears, you're using String internals. Please don't *)
  (fun f0 f1 s ->
@@ -114058,7 +114084,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest))
+                                                                    x t)
+                                                                    rest0))
                                                                     s3)
                                                                     else 
                                                                     dsb fs
@@ -114072,7 +114099,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     dsb fs
                                                                     addr
@@ -114085,7 +114113,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     dsb fs
                                                                     addr
@@ -114098,7 +114127,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     dsb fs
                                                                     addr
@@ -114111,7 +114141,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     dsb fs
                                                                     addr
@@ -114124,7 +114155,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     dsb fs
                                                                     addr
@@ -114137,7 +114169,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest))
+                                                                    x t)
+                                                                    rest0))
                                                                     a2)
                                                                     s2)
                                                                     else 
@@ -114152,7 +114185,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     dsb fs
                                                                     addr
@@ -114165,7 +114199,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     dsb fs
                                                                     addr
@@ -114178,7 +114213,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     dsb fs
                                                                     addr
@@ -114191,7 +114227,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest))
+                                                                    x t)
+                                                                    rest0))
                                                                     a1)
                                                                     s1)
                                                                     else 
@@ -114206,7 +114243,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     dsb fs
                                                                     addr
@@ -114219,7 +114257,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     dsb fs
                                                                     addr
@@ -114232,7 +114271,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     dsb fs
                                                                     addr
@@ -114245,7 +114285,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                    rest0)
                                                                     else 
                                                                     dsb fs
                                                                     addr
@@ -114258,7 +114299,8 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                     here n1
                                                                     (map
                                                                     (ren_item
-                                                                    x t) rest))
+                                                                    x t)
+                                                                    rest0))
                                                                     a0)
                                                                     s0)
                                                           else dsb fs addr
@@ -114269,22 +114311,23 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                                                                  here n1
                                                                  (map
                                                                    (ren_item
-                                                                    x t) rest)
+                                                                    x t)
+                                                                   rest0)
                                                      else dsb fs addr fsigs
                                                             owner oparams
                                                             site0 gmut ogl fu
                                                             dl dp here n1
                                                             (map
                                                               (ren_item x t)
-                                                              rest)
+                                                              rest0)
                             else dsb fs addr fsigs owner oparams site0 gmut
                                    ogl fu dl dp here n1
-                                   (map (ren_item x t) rest))
+                                   (map (ren_item x t) rest0))
                             a)
                           s)
                      | _ ->
                        dsb fs addr fsigs owner oparams site0 gmut ogl fu dl
-                         dp here n1 (map (ren_item x t) rest))
+                         dp here n1 (map (ren_item x t) rest0))
              | ILam (f, dflt, caps0, ps, rk, body) ->
                let name = (^) owner ((^) "$" f) in
                let mut = lam_mut dflt in
@@ -114455,9 +114498,9 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                  fold_left (fun acc ib ->
                    if hits m (item_names (snd ib))
                    then Stdlib.Int.succ (fst ib)
-                   else acc) (combine (seq 0 (length rest)) rest) 0
+                   else acc) (combine (seq 0 (length rest0)) rest0) 0
                in
-               if forallb (mark_ok o m) (firstn upto rest)
+               if forallb (mark_ok o m) (firstn upto rest0)
                then cont (y :: []) [] dl dp here n1
                else None
              | IRecTrunc (_, _, _) -> cont (y :: []) [] dl dp here n1
@@ -114469,9 +114512,9 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
              | IPWrite (_, _, _, _) -> cont (y :: []) [] dl dp here n1
              | ICheck _ -> cont (y :: []) [] dl dp here n1
              | IPtrLocal (t, p1, x) ->
-               (match pre_targets p1 rest with
+               (match pre_targets p1 rest0 with
                 | [] ->
-                  let r = map (ploc p1 x) rest in
+                  let r = map (ploc p1 x) rest0 in
                   if (||) ((=) p1 x) (mentions p1 r)
                   then None
                   else dsb fs addr fsigs owner oparams site0 gmut ogl fu dl
@@ -114479,13 +114522,13 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                 | s :: l ->
                   let ts = x :: (s :: l) in
                   let w = (^) p1 "$w" in
-                  let r = map (ploc_w t p1 w ts) rest in
+                  let r = map (ploc_w t p1 w ts) rest0 in
                   if (||)
                        ((||)
                          ((||)
                            ((||) (negb (scalar_ety t)) (existsb ((=) p1) ts))
-                           (mentions p1 r)) (mentions w rest))
-                       (existsb (fun y2 -> existsb (may_bind y2) rest) ts)
+                           (mentions p1 r)) (mentions w rest0))
+                       (existsb (fun y2 -> existsb (may_bind y2) rest0) ts)
                   then None
                   else dsb fs addr fsigs owner oparams site0 gmut ogl fu dl
                          dp here n1 ((IVar (TyInt, w, (XNum Zbig.zero))) :: r))
@@ -114510,7 +114553,7 @@ let rec dsb fs addr fsigs owner oparams site0 gmut ogl fuel dl dp here n0 b =
                let (p2, n2) = p1 in
                let (r1, l1) = p2 in
                (match dsb fs addr fsigs owner oparams site0 gmut ogl fu dl dp
-                        here n2 (y1 :: rest) with
+                        here n2 (y1 :: rest0) with
                 | Some p3 ->
                   let (p4, n3) = p3 in
                   let (r2, l2) = p4 in Some (((app r1 r2), (app l1 l2)), n3)
@@ -115019,7 +115062,7 @@ let sinst fs st args =
        | [] ->
          (match d.sd_fields with
           | [] -> None
-          | f0 :: rest ->
+          | f0 :: rest0 ->
             (match f0 with
              | FScalar (_, _, _) -> None
              | FPtr (_, _) -> None
@@ -115033,7 +115076,7 @@ let sinst fs st args =
                          (existsb (fun fd ->
                            match fd with
                            | FStruct (s0, _) -> (=) s0 p
-                           | _ -> false) rest))
+                           | _ -> false) rest0))
                   then option_map (fun cs0 -> ((f, h), cs0)) (lam_vcaps fs h)
                   else None)
              | _ -> None))
@@ -115693,13 +115736,13 @@ let meth_fns ss =
     sdecl list -> fn list -> gdecl list -> (string * sx) list -> string -> fn
     -> fn **)
 
-let glob_fn ss fq gm consts qname h =
+let glob_fn ss fq gm consts0 qname h =
   let used =
     gl_used fq gm (match find_fn fq qname with
                    | Some h' -> h'
                    | None -> h)
   in
-  let fv = fun x -> match assoc consts x with
+  let fv = fun x -> match assoc consts0 x with
                     | Some v -> v
                     | None -> XVar x in
   let fca = fun c args ->
@@ -115732,9 +115775,9 @@ let glob_fn ss fq gm consts qname h =
 
 (** val const_fn : (string * sx) list -> fn -> fn **)
 
-let const_fn consts h =
+let const_fn consts0 h =
   mfn (fun t -> t) (fun x ->
-    match assoc consts x with
+    match assoc consts0 x with
     | Some v -> v
     | None -> XVar x) (fun n0 -> n0) (fun g -> g) (fun x x0 x1 -> XCall (x,
     x0, x1)) (fun _ a -> a) (fun e -> e) (fun i -> i) h
@@ -115942,9 +115985,9 @@ let rec dsp fuel c n0 b =
     (fun fu ->
     match b with
     | [] -> Some ([], n0)
-    | y :: rest ->
+    | y :: rest0 ->
       let cont = fun pre c' n' ->
-        match dsp fu c' n' rest with
+        match dsp fu c' n' rest0 with
         | Some p -> let (r, n2) = p in Some ((app pre r), n2)
         | None -> None
       in
@@ -160368,7 +160411,7 @@ let desugar_file0 f =
                   let gl = f.fl_globals in
                   let gm = filter (fun g -> negb g.gl_const) gl in
                   let gmut = map (fun g -> g.gl_name) gm in
-                  let consts =
+                  let consts0 =
                     flat_map (fun g ->
                       if g.gl_const
                       then (match const_val g with
@@ -160434,19 +160477,19 @@ let desugar_file0 f =
                            then Some { fl_structs =
                                   (map (fun d -> { sd_name = d.sd_name;
                                     sd_fields = d.sd_fields; sd_ctor =
-                                    (option_map (const_fn consts) d.sd_ctor);
+                                    (option_map (const_fn consts0) d.sd_ctor);
                                     sd_dtor =
                                     (option_map (fun b ->
-                                      (const_fn consts (dtor_fn b)).fn_body)
+                                      (const_fn consts0 (dtor_fn b)).fn_body)
                                       d.sd_dtor); sd_methods =
                                     (map (fun m ->
-                                      glob_fn ss' fq gm consts
+                                      glob_fn ss' fq gm consts0
                                         ((^) d.sd_name ((^) "::" m.fn_name))
-                                        (const_fn consts m)) d.sd_methods) })
+                                        (const_fn consts0 m)) d.sd_methods) })
                                     ss'); fl_fns =
                                   (map (fun h ->
-                                    glob_fn ss' fq gm consts h.fn_name
-                                      (const_fn consts h)) fs3); fl_tmpls =
+                                    glob_fn ss' fq gm consts0 h.fn_name
+                                      (const_fn consts0 h)) fs3); fl_tmpls =
                                   []; fl_globals = []; fl_stmpls = [] }
                            else None
                          | None -> None)
@@ -161456,14 +161499,14 @@ let ft_file f =
   in
   (match filter ft_reserved (app fnames onames) with
    | [] -> Some f
-   | n0 :: rest ->
+   | n0 :: rest0 ->
      (match ft_any_ty n0 with
       | Some et ->
         if (&&)
              (forallb (fun n1 ->
                match ft_any_ty n1 with
                | Some t -> ety_eqb t et
-               | None -> false) rest)
+               | None -> false) rest0)
              (negb
                (match et with
                 | TyStruct _ -> true
@@ -161858,17 +161901,17 @@ let ue_call ss fs o it =
                  | Some p1 ->
                    let (p2, q) = p1 in
                    let (p3, t) = p2 in
-                   let (hb, rest) = p3 in
+                   let (hb, rest0) = p3 in
                    (match d with
-                    | DNone -> app hb ((IIf ((XBool true), rest, [])) :: [])
+                    | DNone -> app hb ((IIf ((XBool true), rest0, [])) :: [])
                     | DPtr (t', x) ->
                       if ety_eqb t t'
-                      then app hb ((IIf ((XBool true), rest,
+                      then app hb ((IIf ((XBool true), rest0,
                              [])) :: ((IPtrCopy (t', x, q)) :: []))
                       else it :: []
                     | DPtrSet (t', x) ->
                       if ety_eqb t t'
-                      then app hb ((IIf ((XBool true), rest,
+                      then app hb ((IIf ((XBool true), rest0,
                              [])) :: ((IPtrSet (t', x, q)) :: []))
                       else it :: []
                     | _ -> it :: [])
@@ -162863,10 +162906,10 @@ let dl_ok f ds =
       match h.fn_kind with
       | FRoot ->
         let sc = filter is_scope_it h.fn_body in
-        let rest = filter (fun it -> negb (is_scope_it it)) h.fn_body in
+        let rest0 = filter (fun it -> negb (is_scope_it it)) h.fn_body in
         (&&)
           ((&&) ((<=) (length sc) (Stdlib.Int.succ 0))
-            (negb (existsb (dl_bad ds true) rest)))
+            (negb (existsb (dl_bad ds true) rest0)))
           (forallb (fun q ->
             match q with
             | PVal (_, _) -> true
@@ -163416,8 +163459,8 @@ let rec cinit_struct fuel ss s es =
                   let (ts, es2) = go r es1 in (((pc e) :: ts), es2)))
         in go
       in
-      let (parts, rest) = go d.sd_fields es in
-      (((^) s ((^) "{" ((^) (sepj parts) "}"))), rest)
+      let (parts, rest0) = go d.sd_fields es in
+      (((^) s ((^) "{" ((^) (sepj parts) "}"))), rest0)
     | None -> ("", es))
     fuel
 
@@ -163574,7 +163617,7 @@ let pi_cpp ss rs fa =
     | Some _ -> "std::abort();"
     | None -> fa
   in
-  let rec pi_cpp0 g scr it rest =
+  let rec pi_cpp0 g scr it rest0 =
     let pl =
       let rec pl g0 scr0 = function
       | [] -> ""
@@ -163585,18 +163628,18 @@ let pi_cpp ss rs fa =
      | IScope o ->
        (^) "topstack::Scope "
          ((^) o
-           ((^) ";" ((^) nl (rest ((o, (TOwn (KRegion, TyInt))) :: g) scr))))
+           ((^) ";" ((^) nl (rest0 ((o, (TOwn (KRegion, TyInt))) :: g) scr))))
      | IScratch o ->
        (^) "topstack::Scratch "
          ((^) o
            ((^) ";"
-             ((^) nl (rest ((o, (TOwn (KRegion, TyInt))) :: g) (o :: scr)))))
+             ((^) nl (rest0 ((o, (TOwn (KRegion, TyInt))) :: g) (o :: scr)))))
      | IBuf (t, o) ->
        (^) "topstack::GrowBuf<"
          ((^) (cty t)
            ((^) "> "
              ((^) o
-               ((^) ";" ((^) nl (rest ((o, (TOwn (KBuffer, t))) :: g) scr))))))
+               ((^) ";" ((^) nl (rest0 ((o, (TOwn (KBuffer, t))) :: g) scr))))))
      | IVar (t, x, e) ->
        (^) (cty t)
          ((^) " "
@@ -163608,12 +163651,12 @@ let pi_cpp ss rs fa =
                   (match t0 with
                    | TyStr -> ""
                    | _ -> (^) " = " (pc e))
-                | _ -> (^) " = " (pc e)) ((^) ";" ((^) nl (rest g scr))))))
+                | _ -> (^) " = " (pc e)) ((^) ";" ((^) nl (rest0 g scr))))))
      | ISet (x, e) ->
-       (^) (nm x) ((^) " = " ((^) (pc e) ((^) ";" ((^) nl (rest g scr)))))
+       (^) (nm x) ((^) " = " ((^) (pc e) ((^) ";" ((^) nl (rest0 g scr)))))
      | IRead x ->
        (^) "if (!(std::cin >> "
-         ((^) (nm x) ((^) ")) " ((^) (fl g) ((^) nl (rest g scr)))))
+         ((^) (nm x) ((^) ")) " ((^) (fl g) ((^) nl (rest0 g scr)))))
      | IArith (op, x, a, b) ->
        (^) "if (__builtin_"
          ((^) (aop_name op)
@@ -163623,10 +163666,10 @@ let pi_cpp ss rs fa =
                  ((^) (pc b)
                    ((^) ", &"
                      ((^) (nm x)
-                       ((^) ")) " ((^) (fl g) ((^) nl (rest g scr)))))))))))
+                       ((^) ")) " ((^) (fl g) ((^) nl (rest0 g scr)))))))))))
      | IPtrNull (t, p) ->
        (^) (cty t)
-         ((^) "* " ((^) p ((^) " = nullptr;" ((^) nl (rest g scr)))))
+         ((^) "* " ((^) p ((^) " = nullptr;" ((^) nl (rest0 g scr)))))
      | IPtrMake (t, p, o, es) ->
        let v = cmake_args ss t es in
        let alloc =
@@ -163651,31 +163694,32 @@ let pi_cpp ss rs fa =
                  ((^) ";"
                    ((^) nl
                      ((^) "if (!"
-                       ((^) p ((^) ") " ((^) (fl g) ((^) nl (rest g scr))))))))))))
+                       ((^) p ((^) ") " ((^) (fl g) ((^) nl (rest0 g scr))))))))))))
      | IPush (o, es) ->
        (^) "if (!"
          ((^) (nm o)
            ((^) ".push("
              ((^) (cmake_args ss (buf_ety g o) es)
-               ((^) ")) " ((^) (fl g) ((^) nl (rest g scr)))))))
+               ((^) ")) " ((^) (fl g) ((^) nl (rest0 g scr)))))))
      | IPtrAddr (t, p, o, i) ->
        (^) (cty t)
          ((^) "* "
            ((^) p
              ((^) " = &"
                ((^) (nm o)
-                 ((^) "[" ((^) (pc i) ((^) "];" ((^) nl (rest g scr)))))))))
+                 ((^) "[" ((^) (pc i) ((^) "];" ((^) nl (rest0 g scr)))))))))
      | IPtrCopy (t, p, q) ->
        (^) (cty t)
          ((^) "* "
-           ((^) p ((^) " = " ((^) (nm q) ((^) ";" ((^) nl (rest g scr)))))))
+           ((^) p ((^) " = " ((^) (nm q) ((^) ";" ((^) nl (rest0 g scr)))))))
      | IPtrSet (_, p, q) ->
-       (^) (nm p) ((^) " = " ((^) (nm q) ((^) ";" ((^) nl (rest g scr)))))
+       (^) (nm p) ((^) " = " ((^) (nm q) ((^) ";" ((^) nl (rest0 g scr)))))
      | IPtrSetNull (_, p) ->
-       (^) (nm p) ((^) " = nullptr;" ((^) nl (rest g scr)))
+       (^) (nm p) ((^) " = nullptr;" ((^) nl (rest0 g scr)))
      | IStore (p, e) ->
        (^) "*"
-         ((^) (nm p) ((^) " = " ((^) (pc e) ((^) ";" ((^) nl (rest g scr))))))
+         ((^) (nm p)
+           ((^) " = " ((^) (pc e) ((^) ";" ((^) nl (rest0 g scr))))))
      | IWrite (o, i, e) ->
        (^)
          (match lookup_tag g o with
@@ -163688,11 +163732,11 @@ let pi_cpp ss rs fa =
                (^) (nm o) ((^) "[" ((^) (pc i) ((^) "] = " ((^) (pc e) ";")))))
           | None ->
             (^) (nm o) ((^) "[" ((^) (pc i) ((^) "] = " ((^) (pc e) ";")))))
-         ((^) nl (rest g scr))
+         ((^) nl (rest0 g scr))
      | ITrunc (o, n0) ->
        (^) (nm o)
-         ((^) ".truncate(" ((^) (pc n0) ((^) ");" ((^) nl (rest g scr)))))
-     | IClear o -> (^) (nm o) ((^) ".clear();" ((^) nl (rest g scr)))
+         ((^) ".truncate(" ((^) (pc n0) ((^) ");" ((^) nl (rest0 g scr)))))
+     | IClear o -> (^) (nm o) ((^) ".clear();" ((^) nl (rest0 g scr)))
      | IIf (c, t, f) ->
        (^) "if ("
          ((^) (pc c)
@@ -163715,7 +163759,7 @@ let pi_cpp ss rs fa =
                          | _ :: _ ->
                            (^) " else {"
                              ((^) nl ((^) (pl g scr f) ((^) "}" nl)))))
-                     (rest g scr)))))))
+                     (rest0 g scr)))))))
      | IFor (k, n0, post, body0) ->
        let hd1 = fun s0 ->
          (^) "for (int "
@@ -163732,7 +163776,8 @@ let pi_cpp ss rs fa =
        in
        (match body0 with
         | [] ->
-          (^) (hd1 "0") ((^) (pl g scr body0) ((^) "}" ((^) nl (rest g scr))))
+          (^) (hd1 "0")
+            ((^) (pl g scr body0) ((^) "}" ((^) nl (rest0 g scr))))
         | i :: body ->
           (match i with
            | IIf (c, t, f) ->
@@ -163746,7 +163791,7 @@ let pi_cpp ss rs fa =
                        | [] ->
                          (^) (hd1 "0")
                            ((^) (pl g scr body0)
-                             ((^) "}" ((^) nl (rest g scr))))
+                             ((^) "}" ((^) nl (rest0 g scr))))
                        | i0 :: l ->
                          (match i0 with
                           | IContinue ->
@@ -163754,7 +163799,7 @@ let pi_cpp ss rs fa =
                              | [] ->
                                (^) (hd1 "0")
                                  ((^) (pl g scr body0)
-                                   ((^) "}" ((^) nl (rest g scr))))
+                                   ((^) "}" ((^) nl (rest0 g scr))))
                              | i1 :: l0 ->
                                (match i1 with
                                 | IContinue ->
@@ -163766,33 +163811,33 @@ let pi_cpp ss rs fa =
                                         then (^) (hd1 (string_of_Z s0))
                                                ((^) (pl g scr body)
                                                  ((^) "}"
-                                                   ((^) nl (rest g scr))))
+                                                   ((^) nl (rest0 g scr))))
                                         else (^) (hd1 "0")
                                                ((^) (pl g scr body0)
                                                  ((^) "}"
-                                                   ((^) nl (rest g scr))))
+                                                   ((^) nl (rest0 g scr))))
                                       | _ :: _ ->
                                         (^) (hd1 "0")
                                           ((^) (pl g scr body0)
-                                            ((^) "}" ((^) nl (rest g scr)))))
+                                            ((^) "}" ((^) nl (rest0 g scr)))))
                                    | _ :: _ ->
                                      (^) (hd1 "0")
                                        ((^) (pl g scr body0)
-                                         ((^) "}" ((^) nl (rest g scr)))))
+                                         ((^) "}" ((^) nl (rest0 g scr)))))
                                 | _ ->
                                   (^) (hd1 "0")
                                     ((^) (pl g scr body0)
-                                      ((^) "}" ((^) nl (rest g scr))))))
+                                      ((^) "}" ((^) nl (rest0 g scr))))))
                           | _ ->
                             (^) (hd1 "0")
                               ((^) (pl g scr body0)
-                                ((^) "}" ((^) nl (rest g scr))))))
+                                ((^) "}" ((^) nl (rest0 g scr))))))
                     | XIndex (_, _) ->
                       (match t with
                        | [] ->
                          (^) (hd1 "0")
                            ((^) (pl g scr body0)
-                             ((^) "}" ((^) nl (rest g scr))))
+                             ((^) "}" ((^) nl (rest0 g scr))))
                        | i1 :: l ->
                          (match i1 with
                           | IContinue ->
@@ -163800,7 +163845,7 @@ let pi_cpp ss rs fa =
                              | [] ->
                                (^) (hd1 "0")
                                  ((^) (pl g scr body0)
-                                   ((^) "}" ((^) nl (rest g scr))))
+                                   ((^) "}" ((^) nl (rest0 g scr))))
                              | i2 :: l0 ->
                                (match i2 with
                                 | IContinue ->
@@ -163812,33 +163857,33 @@ let pi_cpp ss rs fa =
                                         then (^) (hd1 (pc s))
                                                ((^) (pl g scr body)
                                                  ((^) "}"
-                                                   ((^) nl (rest g scr))))
+                                                   ((^) nl (rest0 g scr))))
                                         else (^) (hd1 "0")
                                                ((^) (pl g scr body0)
                                                  ((^) "}"
-                                                   ((^) nl (rest g scr))))
+                                                   ((^) nl (rest0 g scr))))
                                       | _ :: _ ->
                                         (^) (hd1 "0")
                                           ((^) (pl g scr body0)
-                                            ((^) "}" ((^) nl (rest g scr)))))
+                                            ((^) "}" ((^) nl (rest0 g scr)))))
                                    | _ :: _ ->
                                      (^) (hd1 "0")
                                        ((^) (pl g scr body0)
-                                         ((^) "}" ((^) nl (rest g scr)))))
+                                         ((^) "}" ((^) nl (rest0 g scr)))))
                                 | _ ->
                                   (^) (hd1 "0")
                                     ((^) (pl g scr body0)
-                                      ((^) "}" ((^) nl (rest g scr))))))
+                                      ((^) "}" ((^) nl (rest0 g scr))))))
                           | _ ->
                             (^) (hd1 "0")
                               ((^) (pl g scr body0)
-                                ((^) "}" ((^) nl (rest g scr))))))
+                                ((^) "}" ((^) nl (rest0 g scr))))))
                     | XIndexF (_, _, _) ->
                       (match t with
                        | [] ->
                          (^) (hd1 "0")
                            ((^) (pl g scr body0)
-                             ((^) "}" ((^) nl (rest g scr))))
+                             ((^) "}" ((^) nl (rest0 g scr))))
                        | i1 :: l ->
                          (match i1 with
                           | IContinue ->
@@ -163846,7 +163891,7 @@ let pi_cpp ss rs fa =
                              | [] ->
                                (^) (hd1 "0")
                                  ((^) (pl g scr body0)
-                                   ((^) "}" ((^) nl (rest g scr))))
+                                   ((^) "}" ((^) nl (rest0 g scr))))
                              | i2 :: l0 ->
                                (match i2 with
                                 | IContinue ->
@@ -163858,33 +163903,33 @@ let pi_cpp ss rs fa =
                                         then (^) (hd1 (pc s))
                                                ((^) (pl g scr body)
                                                  ((^) "}"
-                                                   ((^) nl (rest g scr))))
+                                                   ((^) nl (rest0 g scr))))
                                         else (^) (hd1 "0")
                                                ((^) (pl g scr body0)
                                                  ((^) "}"
-                                                   ((^) nl (rest g scr))))
+                                                   ((^) nl (rest0 g scr))))
                                       | _ :: _ ->
                                         (^) (hd1 "0")
                                           ((^) (pl g scr body0)
-                                            ((^) "}" ((^) nl (rest g scr)))))
+                                            ((^) "}" ((^) nl (rest0 g scr)))))
                                    | _ :: _ ->
                                      (^) (hd1 "0")
                                        ((^) (pl g scr body0)
-                                         ((^) "}" ((^) nl (rest g scr)))))
+                                         ((^) "}" ((^) nl (rest0 g scr)))))
                                 | _ ->
                                   (^) (hd1 "0")
                                     ((^) (pl g scr body0)
-                                      ((^) "}" ((^) nl (rest g scr))))))
+                                      ((^) "}" ((^) nl (rest0 g scr))))))
                           | _ ->
                             (^) (hd1 "0")
                               ((^) (pl g scr body0)
-                                ((^) "}" ((^) nl (rest g scr))))))
+                                ((^) "}" ((^) nl (rest0 g scr))))))
                     | XPAt (_, _, _) ->
                       (match t with
                        | [] ->
                          (^) (hd1 "0")
                            ((^) (pl g scr body0)
-                             ((^) "}" ((^) nl (rest g scr))))
+                             ((^) "}" ((^) nl (rest0 g scr))))
                        | i1 :: l ->
                          (match i1 with
                           | IContinue ->
@@ -163892,7 +163937,7 @@ let pi_cpp ss rs fa =
                              | [] ->
                                (^) (hd1 "0")
                                  ((^) (pl g scr body0)
-                                   ((^) "}" ((^) nl (rest g scr))))
+                                   ((^) "}" ((^) nl (rest0 g scr))))
                              | i2 :: l0 ->
                                (match i2 with
                                 | IContinue ->
@@ -163904,33 +163949,33 @@ let pi_cpp ss rs fa =
                                         then (^) (hd1 (pc s))
                                                ((^) (pl g scr body)
                                                  ((^) "}"
-                                                   ((^) nl (rest g scr))))
+                                                   ((^) nl (rest0 g scr))))
                                         else (^) (hd1 "0")
                                                ((^) (pl g scr body0)
                                                  ((^) "}"
-                                                   ((^) nl (rest g scr))))
+                                                   ((^) nl (rest0 g scr))))
                                       | _ :: _ ->
                                         (^) (hd1 "0")
                                           ((^) (pl g scr body0)
-                                            ((^) "}" ((^) nl (rest g scr)))))
+                                            ((^) "}" ((^) nl (rest0 g scr)))))
                                    | _ :: _ ->
                                      (^) (hd1 "0")
                                        ((^) (pl g scr body0)
-                                         ((^) "}" ((^) nl (rest g scr)))))
+                                         ((^) "}" ((^) nl (rest0 g scr)))))
                                 | _ ->
                                   (^) (hd1 "0")
                                     ((^) (pl g scr body0)
-                                      ((^) "}" ((^) nl (rest g scr))))))
+                                      ((^) "}" ((^) nl (rest0 g scr))))))
                           | _ ->
                             (^) (hd1 "0")
                               ((^) (pl g scr body0)
-                                ((^) "}" ((^) nl (rest g scr))))))
+                                ((^) "}" ((^) nl (rest0 g scr))))))
                     | _ ->
                       (match t with
                        | [] ->
                          (^) (hd1 "0")
                            ((^) (pl g scr body0)
-                             ((^) "}" ((^) nl (rest g scr))))
+                             ((^) "}" ((^) nl (rest0 g scr))))
                        | i0 :: l ->
                          (match i0 with
                           | IContinue ->
@@ -163938,7 +163983,7 @@ let pi_cpp ss rs fa =
                              | [] ->
                                (^) (hd1 "0")
                                  ((^) (pl g scr body0)
-                                   ((^) "}" ((^) nl (rest g scr))))
+                                   ((^) "}" ((^) nl (rest0 g scr))))
                              | i1 :: l0 ->
                                (match i1 with
                                 | IContinue ->
@@ -163950,58 +163995,59 @@ let pi_cpp ss rs fa =
                                         then (^) (hd1 (pc s))
                                                ((^) (pl g scr body)
                                                  ((^) "}"
-                                                   ((^) nl (rest g scr))))
+                                                   ((^) nl (rest0 g scr))))
                                         else (^) (hd1 "0")
                                                ((^) (pl g scr body0)
                                                  ((^) "}"
-                                                   ((^) nl (rest g scr))))
+                                                   ((^) nl (rest0 g scr))))
                                       | _ :: _ ->
                                         (^) (hd1 "0")
                                           ((^) (pl g scr body0)
-                                            ((^) "}" ((^) nl (rest g scr)))))
+                                            ((^) "}" ((^) nl (rest0 g scr)))))
                                    | _ :: _ ->
                                      (^) (hd1 "0")
                                        ((^) (pl g scr body0)
-                                         ((^) "}" ((^) nl (rest g scr)))))
+                                         ((^) "}" ((^) nl (rest0 g scr)))))
                                 | _ ->
                                   (^) (hd1 "0")
                                     ((^) (pl g scr body0)
-                                      ((^) "}" ((^) nl (rest g scr))))))
+                                      ((^) "}" ((^) nl (rest0 g scr))))))
                           | _ ->
                             (^) (hd1 "0")
                               ((^) (pl g scr body0)
-                                ((^) "}" ((^) nl (rest g scr)))))))
+                                ((^) "}" ((^) nl (rest0 g scr)))))))
                  | _ ->
                    (^) (hd1 "0")
-                     ((^) (pl g scr body0) ((^) "}" ((^) nl (rest g scr)))))
+                     ((^) (pl g scr body0) ((^) "}" ((^) nl (rest0 g scr)))))
               | _ ->
                 (^) (hd1 "0")
-                  ((^) (pl g scr body0) ((^) "}" ((^) nl (rest g scr)))))
+                  ((^) (pl g scr body0) ((^) "}" ((^) nl (rest0 g scr)))))
            | _ ->
              (^) (hd1 "0")
-               ((^) (pl g scr body0) ((^) "}" ((^) nl (rest g scr))))))
+               ((^) (pl g scr body0) ((^) "}" ((^) nl (rest0 g scr))))))
      | IWhile (c, body) ->
        (^) "while ("
          ((^) (pc c)
            ((^) ") {"
-             ((^) nl ((^) (pl g scr body) ((^) "}" ((^) nl (rest g scr)))))))
+             ((^) nl ((^) (pl g scr body) ((^) "}" ((^) nl (rest0 g scr)))))))
      | IArrowSet (p, f, e) ->
        (^) (nm p)
          ((^) "->"
-           ((^) f ((^) " = " ((^) (pc e) ((^) ";" ((^) nl (rest g scr)))))))
+           ((^) f ((^) " = " ((^) (pc e) ((^) ";" ((^) nl (rest0 g scr)))))))
      | IWriteF (o, i, f, e) ->
        (^) (nm o)
          ((^) "["
            ((^) (pc i)
              ((^) "]."
                ((^) f
-                 ((^) " = " ((^) (pc e) ((^) ";" ((^) nl (rest g scr)))))))))
+                 ((^) " = " ((^) (pc e) ((^) ";" ((^) nl (rest0 g scr)))))))))
      | IPtrField (t, q, p, f) ->
        (^) (cty t)
          ((^) "* "
            ((^) q
              ((^) " = &"
-               ((^) (nm p) ((^) "->" ((^) f ((^) ";" ((^) nl (rest g scr)))))))))
+               ((^) (nm p)
+                 ((^) "->" ((^) f ((^) ";" ((^) nl (rest0 g scr)))))))))
      | IPtrAddrF (t, q, o, i, f) ->
        (^) (cty t)
          ((^) "* "
@@ -164010,7 +164056,7 @@ let pi_cpp ss rs fa =
                ((^) (nm o)
                  ((^) "["
                    ((^) (pc i)
-                     ((^) "]." ((^) f ((^) ";" ((^) nl (rest g scr)))))))))))
+                     ((^) "]." ((^) f ((^) ";" ((^) nl (rest0 g scr)))))))))))
      | ILocal (s, x, args) ->
        (^) (nm s)
          ((^) " "
@@ -164023,7 +164069,7 @@ let pi_cpp ss rs fa =
                   then (^) "{" ((^) (sep carg args) "}")
                   else (^) "(" ((^) (sep carg args) ")"))
                ((^) ";"
-                 ((^) nl (rest (app (struct_tags ss false s x) g) scr))))))
+                 ((^) nl (rest0 (app (struct_tags ss false s x) g) scr))))))
      | ICall (_, c, d, args) ->
        let ct = call_text c args in
        (^)
@@ -164040,11 +164086,11 @@ let pi_cpp ss rs fa =
           | DObj (st, x) -> (^) st ((^) " " ((^) x ((^) " = " ((^) ct ";"))))
           | DObjSet (_, x) -> (^) (nm x) ((^) " = " ((^) ct ";")))
          ((^) nl
-           (rest
+           (rest0
              (match d with
               | DObj (st, x) -> app (struct_tags ss false st x) g
               | _ -> g) scr))
-     | IFail -> (^) (fl g) ((^) nl (rest g scr))
+     | IFail -> (^) (fl g) ((^) nl (rest0 g scr))
      | IDivCk (m, x, a, b) ->
        (^) "if ("
          ((^) (nm b)
@@ -164054,17 +164100,17 @@ let pi_cpp ss rs fa =
                  ((^) (nm x)
                    ((^) " = "
                      ((^) (pc (XDiv (m, a, (XVar b))))
-                       ((^) ";" ((^) nl (rest g scr))))))))))
+                       ((^) ";" ((^) nl (rest0 g scr))))))))))
      | ILit (x, s) ->
        (^) "const char "
          ((^) x
            ((^) "[] = "
-             ((^) quote ((^) s ((^) quote ((^) ";" ((^) nl (rest g scr))))))))
+             ((^) quote ((^) s ((^) quote ((^) ";" ((^) nl (rest0 g scr))))))))
      | IView (x, s) ->
        (^) "std::string_view "
          ((^) x
            ((^) " = "
-             ((^) quote ((^) s ((^) quote ((^) ";" ((^) nl (rest g scr))))))))
+             ((^) quote ((^) s ((^) quote ((^) ";" ((^) nl (rest0 g scr))))))))
      | IArr (t, x, n0, es) ->
        (^) (cty t)
          ((^) " "
@@ -164074,12 +164120,12 @@ let pi_cpp ss rs fa =
                  ((^) "] = {"
                    ((^) (sep pc es)
                      ((^) "};"
-                       ((^) nl (rest ((x, (TOwn (KBuffer, t))) :: g) scr)))))))))
+                       ((^) nl (rest0 ((x, (TOwn (KBuffer, t))) :: g) scr)))))))))
      | IPtrLoad (t, decl, q, src) ->
        (^) (if decl then (^) (cty t) ((^) "* " q) else nm q)
-         ((^) " = " ((^) (pc src) ((^) ";" ((^) nl (rest g scr)))))
-     | IBreak -> (^) "break;" ((^) nl (rest g scr))
-     | IContinue -> (^) "continue;" ((^) nl (rest g scr))
+         ((^) " = " ((^) (pc src) ((^) ";" ((^) nl (rest0 g scr)))))
+     | IBreak -> (^) "break;" ((^) nl (rest0 g scr))
+     | IContinue -> (^) "continue;" ((^) nl (rest0 g scr))
      | IIsland (k, ds, os) ->
        (^) "__ts_island("
          ((^) (string_of_nat k)
@@ -164091,7 +164137,7 @@ let pi_cpp ss rs fa =
                  ((^)
                    (concat_map (fun o ->
                      (^) (nm o) ((^) " = __ts_island_v();" nl)) os)
-                   (rest g scr))))))
+                   (rest0 g scr))))))
      | IRet a ->
        (^)
          (match a with
@@ -164101,7 +164147,7 @@ let pi_cpp ss rs fa =
             (match lookup_tag g "$lambda" with
              | Some _ -> "return;"
              | None -> if (=) rs "return false;" then "return true;" else rs))
-         ((^) nl (rest g scr))
+         ((^) nl (rest0 g scr))
      | IObjCopy (st, a, b) ->
        (^) (nm st)
          ((^) " "
@@ -164109,12 +164155,12 @@ let pi_cpp ss rs fa =
              ((^) " = "
                ((^) (nm b)
                  ((^) ";"
-                   ((^) nl (rest (app (struct_tags ss false st a) g) scr)))))))
+                   ((^) nl (rest0 (app (struct_tags ss false st a) g) scr)))))))
      | IObjSet (_, a, b) ->
-       (^) (nm a) ((^) " = " ((^) (nm b) ((^) ";" ((^) nl (rest g scr)))))
+       (^) (nm a) ((^) " = " ((^) (nm b) ((^) ";" ((^) nl (rest0 g scr)))))
      | IPool (t, o) ->
        (^) "topstack::SlotPool<"
-         ((^) (cty t) ((^) "> " ((^) o ((^) ";" ((^) nl (rest g scr))))))
+         ((^) (cty t) ((^) "> " ((^) o ((^) ";" ((^) nl (rest0 g scr))))))
      | IPoolMake (t, p, o, es) ->
        (^) (cty t)
          ((^) "* "
@@ -164127,23 +164173,23 @@ let pi_cpp ss rs fa =
                        ((^) nl
                          ((^) "if (!"
                            ((^) p
-                             ((^) ") " ((^) (fl g) ((^) nl (rest g scr))))))))))))))
+                             ((^) ") " ((^) (fl g) ((^) nl (rest0 g scr))))))))))))))
      | IFree (o, a) ->
        (^) (nm o)
          ((^)
            (match a with
             | AExp e -> (^) ".free_index(" ((^) (pc e) ")")
             | AName p -> (^) ".free(" ((^) (nm p) ")")
-            | ANull -> "") ((^) ";" ((^) nl (rest g scr))))
+            | ANull -> "") ((^) ";" ((^) nl (rest0 g scr))))
      | IRecBuf (o, ks0) ->
        (^) "topstack::RecordBuf<"
          ((^) (sep (fun k -> k) ks0)
-           ((^) "> " ((^) o ((^) ";" ((^) nl (rest g scr))))))
+           ((^) "> " ((^) o ((^) ";" ((^) nl (rest0 g scr))))))
      | IRecPush (o, _, k, es) ->
        (^) (nm o)
          ((^) ".push("
            ((^) k
-             ((^) "{" ((^) (sep pc es) ((^) "});" ((^) nl (rest g scr)))))))
+             ((^) "{" ((^) (sep pc es) ((^) "});" ((^) nl (rest0 g scr)))))))
      | IForEach (_, o, _, hs, dflt) ->
        let g' = ("$lambda", TLoop) :: g in
        let ph =
@@ -164171,8 +164217,8 @@ let pi_cpp ss rs fa =
                   | Some b ->
                     (^) "[&](const auto&) {"
                       ((^) nl ((^) (pl g' scr b) ((^) "}," nl)))
-                  | None -> "") ((^) "});" ((^) nl (rest g scr)))))))
-     | IHRet -> (^) "return;" ((^) nl (rest g scr))
+                  | None -> "") ((^) "});" ((^) nl (rest0 g scr)))))))
+     | IHRet -> (^) "return;" ((^) nl (rest0 g scr))
      | IRange (t, cref, x, o, b) ->
        (^) "for ("
          ((^)
@@ -164181,7 +164227,8 @@ let pi_cpp ss rs fa =
              ((^) " : "
                ((^) (nm o)
                  ((^) ") {"
-                   ((^) nl ((^) (pl g scr b) ((^) "}" ((^) nl (rest g scr))))))))))
+                   ((^) nl
+                     ((^) (pl g scr b) ((^) "}" ((^) nl (rest0 g scr))))))))))
      | IMove (t, d, s) ->
        (^) "topstack::GrowBuf<"
          ((^) (cty t)
@@ -164190,7 +164237,7 @@ let pi_cpp ss rs fa =
                ((^) " = std::move("
                  ((^) (nm s)
                    ((^) ");"
-                     ((^) nl (rest ((d, (TOwn (KBuffer, t))) :: g) scr))))))))
+                     ((^) nl (rest0 ((d, (TOwn (KBuffer, t))) :: g) scr))))))))
      | IAlias (c, t, x, y) ->
        (^)
          (match t with
@@ -164830,7 +164877,7 @@ let pi_cpp ss rs fa =
             (^) (if c then "const " else "")
               ((^) (cty t)
                 ((^) "& " ((^) x ((^) " = " ((^) (nm y) ((^) ";" nl)))))))
-         (rest
+         (rest0
            (match t with
             | TyStruct st -> app (struct_tags ss false st x) g
             | _ -> g) scr)
@@ -164878,13 +164925,13 @@ let pi_cpp ss rs fa =
                        ((^) " {"
                          ((^) nl
                            ((^) (pl g' scr b)
-                             ((^) "};" ((^) nl (rest g scr)))))))))))))
+                             ((^) "};" ((^) nl (rest0 g scr)))))))))))))
      | IClos (x, g0, args) ->
        (^) "auto "
          ((^) x
            ((^) " = "
              ((^) g0
-               ((^) "(" ((^) (sep pc args) ((^) ");" ((^) nl (rest g scr))))))))
+               ((^) "(" ((^) (sep pc args) ((^) ");" ((^) nl (rest0 g scr))))))))
      | IFnPtr (c, f, rk, pts, _, i) ->
        (^) (cret rk)
          ((^) " (*"
@@ -164893,10 +164940,10 @@ let pi_cpp ss rs fa =
                ((^) ")("
                  ((^) (sep cty pts)
                    ((^) ") = "
-                     ((^) (fp_text i) ((^) ";" ((^) nl (rest g scr))))))))))
+                     ((^) (fp_text i) ((^) ";" ((^) nl (rest0 g scr))))))))))
      | IFnSet (f, i) ->
        (^) (nm f)
-         ((^) " = " ((^) (fp_text i) ((^) ";" ((^) nl (rest g scr)))))
+         ((^) " = " ((^) (fp_text i) ((^) ";" ((^) nl (rest0 g scr)))))
      | IRecEdit (_, o, _, hs) ->
        let g' = ("$lambda", TLoop) :: g in
        let ph =
@@ -164917,18 +164964,18 @@ let pi_cpp ss rs fa =
        in
        (^) (nm o)
          ((^) ".edit(topstack::overload{"
-           ((^) nl ((^) (ph hs) ((^) "});" ((^) nl (rest g scr))))))
+           ((^) nl ((^) (ph hs) ((^) "});" ((^) nl (rest0 g scr))))))
      | IRecMark (o, m, _) ->
        (^) "auto "
          ((^) m
-           ((^) " = " ((^) (nm o) ((^) ".mark();" ((^) nl (rest g scr))))))
+           ((^) " = " ((^) (nm o) ((^) ".mark();" ((^) nl (rest0 g scr))))))
      | IRecTrunc (o, m, _) ->
        (^) (nm o)
-         ((^) ".truncate(" ((^) (nm m) ((^) ");" ((^) nl (rest g scr)))))
-     | IRecClear (o, _) -> (^) (nm o) ((^) ".clear();" ((^) nl (rest g scr)))
+         ((^) ".truncate(" ((^) (nm m) ((^) ");" ((^) nl (rest0 g scr)))))
+     | IRecClear (o, _) -> (^) (nm o) ((^) ".clear();" ((^) nl (rest0 g scr)))
      | IPoolT (t, o) ->
        (^) "topstack::SlotPool<topstack::Tracked<"
-         ((^) (cty t) ((^) ">> " ((^) o ((^) ";" ((^) nl (rest g scr))))))
+         ((^) (cty t) ((^) ">> " ((^) o ((^) ";" ((^) nl (rest0 g scr))))))
      | IPoolIdx (t, x, o, es) ->
        (^) "std::size_t "
          ((^) x
@@ -164941,7 +164988,7 @@ let pi_cpp ss rs fa =
                        ((^) "if ("
                          ((^) x
                            ((^) " == static_cast<std::size_t>(-1)) "
-                             ((^) (fl g) ((^) nl (rest g scr)))))))))))))
+                             ((^) (fl g) ((^) nl (rest0 g scr)))))))))))))
      | ISafe (t, x, o, i) ->
        (^) "topstack::SafePtr<"
          ((^) (cty t)
@@ -164949,22 +164996,23 @@ let pi_cpp ss rs fa =
              ((^) x
                ((^) "("
                  ((^) (nm o)
-                   ((^) "[" ((^) (pc i) ((^) "]);" ((^) nl (rest g scr))))))))))
+                   ((^) "[" ((^) (pc i) ((^) "]);" ((^) nl (rest0 g scr))))))))))
      | ISafeStore (x, e) ->
        (^) "*"
-         ((^) (nm x) ((^) " = " ((^) (pc e) ((^) ";" ((^) nl (rest g scr))))))
+         ((^) (nm x)
+           ((^) " = " ((^) (pc e) ((^) ";" ((^) nl (rest0 g scr))))))
      | IPWrite (tr, o, i, e) ->
        (^) (if tr then "*" else "")
          ((^) (nm o)
            ((^) "["
              ((^) (pc i)
-               ((^) "] = " ((^) (pc e) ((^) ";" ((^) nl (rest g scr))))))))
+               ((^) "] = " ((^) (pc e) ((^) ";" ((^) nl (rest0 g scr))))))))
      | IPtrLocal (t, p, x) ->
        (^) (cty t)
          ((^) "* "
-           ((^) p ((^) " = &" ((^) (nm x) ((^) ";" ((^) nl (rest g scr)))))))
+           ((^) p ((^) " = &" ((^) (nm x) ((^) ";" ((^) nl (rest0 g scr)))))))
      | IPtrRe (p, x) ->
-       (^) p ((^) " = &" ((^) (nm x) ((^) ";" ((^) nl (rest g scr)))))
+       (^) p ((^) " = &" ((^) (nm x) ((^) ";" ((^) nl (rest0 g scr)))))
      | IRecReadAt (_, o, ofs, _, hs, dflt) ->
        let g' = ("$lambda", TLoop) :: g in
        let ph =
@@ -164994,7 +165042,7 @@ let pi_cpp ss rs fa =
                       | Some b ->
                         (^) "[&](const auto&) {"
                           ((^) nl ((^) (pl g' scr b) ((^) "}," nl)))
-                      | None -> "") ((^) "});" ((^) nl (rest g scr)))))))))
+                      | None -> "") ((^) "});" ((^) nl (rest0 g scr)))))))))
      | IHeapNew (t, p, _, es) ->
        let args =
          match t with
@@ -165011,10 +165059,10 @@ let pi_cpp ss rs fa =
            ((^) p
              ((^) " = topstack::heap_new<"
                ((^) (cty t)
-                 ((^) ">(" ((^) args ((^) ");" ((^) nl (rest g scr)))))))))
+                 ((^) ">(" ((^) args ((^) ");" ((^) nl (rest0 g scr)))))))))
      | IHeapDel p ->
        (^) "topstack::heap_delete("
-         ((^) (nm p) ((^) ");" ((^) nl (rest g scr))))
+         ((^) (nm p) ((^) ");" ((^) nl (rest0 g scr))))
      | IEscNew (t, p, _, es) ->
        let args =
          match t with
@@ -165029,19 +165077,19 @@ let pi_cpp ss rs fa =
        (^) "topstack::Escape<"
          ((^) (cty t)
            ((^) "> "
-             ((^) p ((^) "(" ((^) args ((^) ");" ((^) nl (rest g scr))))))))
+             ((^) p ((^) "(" ((^) args ((^) ");" ((^) nl (rest0 g scr))))))))
      | IMap (k, v, o) ->
        (^) "topstack::HashMap<"
          ((^) (cty k)
            ((^) ", "
-             ((^) (cty v) ((^) "> " ((^) o ((^) ";" ((^) nl (rest g scr))))))))
+             ((^) (cty v) ((^) "> " ((^) o ((^) ";" ((^) nl (rest0 g scr))))))))
      | IMapPut (_, o, k, v) ->
        (^) "if (!"
          ((^) (nm o)
            ((^) ".put("
              ((^) (pc k)
                ((^) ", "
-                 ((^) (pc v) ((^) ")) " ((^) (fl g) ((^) nl (rest g scr)))))))))
+                 ((^) (pc v) ((^) ")) " ((^) (fl g) ((^) nl (rest0 g scr)))))))))
      | IMapGet (_, t, x, o, k, d) ->
        (^) (cty t)
          ((^) " "
@@ -165050,23 +165098,23 @@ let pi_cpp ss rs fa =
                ((^) (nm o)
                  ((^) ".get_or("
                    ((^) (pc k)
-                     ((^) ", " ((^) (pc d) ((^) ");" ((^) nl (rest g scr)))))))))))
+                     ((^) ", " ((^) (pc d) ((^) ");" ((^) nl (rest0 g scr)))))))))))
      | IMapHas (_, x, o, k) ->
        (^) "bool "
          ((^) x
            ((^) " = "
              ((^) (nm o)
                ((^) ".contains("
-                 ((^) (pc k) ((^) ");" ((^) nl (rest g scr))))))))
+                 ((^) (pc k) ((^) ");" ((^) nl (rest0 g scr))))))))
      | IMapDel (_, o, k) ->
        (^) (nm o)
-         ((^) ".remove(" ((^) (pc k) ((^) ");" ((^) nl (rest g scr)))))
+         ((^) ".remove(" ((^) (pc k) ((^) ");" ((^) nl (rest0 g scr)))))
      | ISlots (t, o) ->
        (^) "topstack::SlotArray<"
          ((^) (cty t)
            ((^) "> "
              ((^) o
-               ((^) ";" ((^) nl (rest ((o, (TOwn (KBuffer, t))) :: g) scr))))))
+               ((^) ";" ((^) nl (rest0 ((o, (TOwn (KBuffer, t))) :: g) scr))))))
      | ISlotOp (_, op, o, es) ->
        let val0 = fun l ->
          match l with
@@ -165153,7 +165201,7 @@ let pi_cpp ss rs fa =
                        ((^) ".get("
                          ((^) (pc i)
                            ((^) ")." ((^) f ((^) " = " ((^) (pc v) ";"))))))
-                   | _ :: _ -> "#error SlotArray")))) ((^) nl (rest g scr))
+                   | _ :: _ -> "#error SlotArray")))) ((^) nl (rest0 g scr))
      | IStr (op, x, es) ->
        (^)
          ((* If this appears, you're using String internals. Please don't *)
@@ -167376,8 +167424,8 @@ let pi_cpp ss rs fa =
                                        else "#error Str"
                                   else "#error Str")
               a)
-            op) ((^) nl (rest g scr))
-     | _ -> rest g scr)
+            op) ((^) nl (rest0 g scr))
+     | _ -> rest0 g scr)
   in pi_cpp0
 
 (** val print_cpp_block :
@@ -168551,8 +168599,8 @@ let rec ginit_struct ss a fs fuel s es =
              | _ -> go r es0)
         in go
       in
-      let (parts, rest) = go d.sd_fields es in
-      (((^) s ((^) " { " ((^) (sepj parts) " }"))), rest)
+      let (parts, rest0) = go d.sd_fields es in
+      (((^) s ((^) " { " ((^) (sepj parts) " }"))), rest0)
     | None -> ("", es))
     fuel
 
@@ -172833,6 +172881,213 @@ let lens l =
                    | AL _ -> true
                    | _ -> false) l
 
+(** val cls2 :
+    aop -> Zbig.t -> Zbig.t option -> Zbig.t option -> Zbig.t option **)
+
+let cls2 o g a b =
+  match a with
+  | Some p ->
+    (match b with
+     | Some q -> Some (Z.modulo (arith o p q) g)
+     | None -> None)
+  | None -> None
+
+(** val ecls : var -> Zbig.t -> Zbig.t -> expr -> Zbig.t option **)
+
+let rec ecls x g c = function
+| EConst z0 -> Some (Z.modulo z0 g)
+| EVar y -> if (=) x y then Some (Z.modulo c g) else None
+| EAdd (a, b) -> cls2 AAdd g (ecls x g c a) (ecls x g c b)
+| EArith (o, a, b) -> cls2 o g (ecls x g c a) (ecls x g c b)
+| EWrap (o, a, b) ->
+  if Z.eqb
+       (Z.modulo ((fun p -> Zbig.shift_left p 1)
+         ((fun p -> Zbig.shift_left p 1) ((fun p -> Zbig.shift_left p 1)
+         ((fun p -> Zbig.shift_left p 1) ((fun p -> Zbig.shift_left p 1)
+         ((fun p -> Zbig.shift_left p 1) ((fun p -> Zbig.shift_left p 1)
+         ((fun p -> Zbig.shift_left p 1) ((fun p -> Zbig.shift_left p 1)
+         ((fun p -> Zbig.shift_left p 1) ((fun p -> Zbig.shift_left p 1)
+         ((fun p -> Zbig.shift_left p 1) ((fun p -> Zbig.shift_left p 1)
+         ((fun p -> Zbig.shift_left p 1) ((fun p -> Zbig.shift_left p 1)
+         ((fun p -> Zbig.shift_left p 1) ((fun p -> Zbig.shift_left p 1)
+         ((fun p -> Zbig.shift_left p 1) ((fun p -> Zbig.shift_left p 1)
+         ((fun p -> Zbig.shift_left p 1) ((fun p -> Zbig.shift_left p 1)
+         ((fun p -> Zbig.shift_left p 1) ((fun p -> Zbig.shift_left p 1)
+         ((fun p -> Zbig.shift_left p 1) ((fun p -> Zbig.shift_left p 1)
+         ((fun p -> Zbig.shift_left p 1) ((fun p -> Zbig.shift_left p 1)
+         ((fun p -> Zbig.shift_left p 1) ((fun p -> Zbig.shift_left p 1)
+         ((fun p -> Zbig.shift_left p 1) ((fun p -> Zbig.shift_left p 1)
+         ((fun p -> Zbig.shift_left p 1)
+         Zbig.one)))))))))))))))))))))))))))))))) g) Zbig.zero
+  then cls2 o g (ecls x g c a) (ecls x g c b)
+  else None
+| ELin (k, m, a) ->
+  (match ecls x g c a with
+   | Some p -> Some (Z.modulo (Z.add (Z.mul k p) m) g)
+   | None -> None)
+| EBin (o, a, b) -> cls2 o g (ecls x g c a) (ecls x g c b)
+| EMod (_, m, a) ->
+  if (&&) (negb (Z.eqb m Zbig.zero)) (Z.eqb (Z.modulo m g) Zbig.zero)
+  then ecls x g c a
+  else None
+| _ -> None
+
+(** val keeps_cls : var -> Zbig.t -> Zbig.t -> stmt -> bool **)
+
+let rec keeps_cls x g c s =
+  (||) (negb (memn x (mods s)))
+    (match s with
+     | SSeq (a, b) -> (&&) (keeps_cls x g c a) (keeps_cls x g c b)
+     | SIf (_, a, b) -> (&&) (keeps_cls x g c a) (keeps_cls x g c b)
+     | SWhile (_, b) -> keeps_cls x g c b
+     | SAssign (_, e) ->
+       (match ecls x g c e with
+        | Some p -> Z.eqb p (Z.modulo c g)
+        | None -> false)
+     | SOwner (_, _, _, b) -> keeps_cls x g c b
+     | _ -> false)
+
+(** val consts : expr -> Zbig.t list **)
+
+let rec consts = function
+| EConst z0 -> z0 :: []
+| EAdd (a, b) -> app (consts a) (consts b)
+| EArith (_, a, b) -> app (consts a) (consts b)
+| EWrap (_, a, b) -> app (consts a) (consts b)
+| EBin (_, a, b) -> app (consts a) (consts b)
+| EMod (_, _, a) -> consts a
+| _ -> []
+
+(** val moves : var -> stmt -> Zbig.t list **)
+
+let rec moves x = function
+| SSeq (a, b) -> app (moves x a) (moves x b)
+| SIf (_, a, b) -> app (moves x a) (moves x b)
+| SWhile (_, b) -> moves x b
+| SAssign (y, e) -> if (=) x y then consts e else []
+| SOwner (_, _, _, b) -> moves x b
+| _ -> []
+
+(** val strides : var -> stmt -> Zbig.t list **)
+
+let strides x b =
+  let g =
+    fold_right (fun z0 g ->
+      gcdz (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+        (Stdlib.Int.succ
+        0))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+        (Z.abs z0) g) Zbig.zero (moves x b)
+  in
+  g :: ((Z.coq_land g (Z.opp g)) :: (((fun p -> Zbig.shift_left p 1)
+  Zbig.one) :: []))
+
+type walk = (var * Zbig.t) * Zbig.t
+
+(** val walks : facts list -> stmt -> walk list **)
+
+let walks ds b =
+  match ds with
+  | [] -> []
+  | d0 :: _ ->
+    flat_map (fun x ->
+      match cval0 d0 (AV x) with
+      | Some c ->
+        (match find (fun g ->
+                 (&&)
+                   ((&&) (Z.ltb Zbig.one g)
+                     (forallb (fun d ->
+                       match cval0 d (AV x) with
+                       | Some z0 -> Z.eqb (Z.modulo z0 g) (Z.modulo c g)
+                       | None -> false) ds)) (keeps_cls x g c b))
+                 (strides x b) with
+         | Some g -> ((x, g), c) :: []
+         | None -> [])
+      | None -> []) (nodup (=) (mods b))
+
+(** val rest : var -> lexp -> lexp **)
+
+let rest x l =
+  ((fst l), (filter (fun t -> negb (atom_eqb (AV x) (fst t))) (snd l)))
+
+(** val moved_to : facts -> walk -> con -> facts **)
+
+let moved_to d w q =
+  let (p, c) = w in
+  let (x, g) = p in
+  if fst q
+  then []
+  else let k = kof (AV x) (snd (snd q)) in
+       if (||) (Z.eqb k Zbig.one) (Z.eqb k (Zbig.neg Zbig.one))
+       then (match asc d (rest x (snd q)) with
+             | Some z0 ->
+               if Z.eqb k Zbig.one
+               then (ge (atl (AV x))
+                      (constl (Z.add (Z.opp z0) (Z.modulo (Z.add c z0) g)))) :: []
+               else (ge (constl (Z.sub z0 (Z.modulo (Z.sub z0 c) g)))
+                      (atl (AV x))) :: []
+             | None -> [])
+       else []
+
+(** val stepped : walk list -> facts -> facts **)
+
+let stepped ws d =
+  fold_right (fun w d0 ->
+    fold_right add0 d0
+      (app
+        (if ent1 d0 (atl (AV (fst (fst w))))
+         then (ge (atl (AV (fst (fst w))))
+                (constl (Z.modulo (snd w) (snd (fst w))))) :: []
+         else []) (flat_map (moved_to d0 w) d0))) d ws
+
 (** val notflag : int list -> atom -> bool **)
 
 let notflag flags = function
@@ -172870,9 +173125,16 @@ let rec an flags trk pt0 cx ops ln ds h s =
      a_outs = (leave h (app r1.a_outs r2.a_outs)); a_recs =
      (app r1.a_recs r2.a_recs); a_ln = ln }
    | SWhile (c, b) ->
+     let ws = match cx with
+              | Some _ -> []
+              | None -> walks ds b in
      let run = fun j ->
-       let rs = conds (map tidy j) c in
-       let r = an flags trk pt0 cx ops ln (taken true rs) (h1 h) b in
+       let rs = conds (map (fun d -> stepped ws (tidy d)) j) c in
+       let r =
+         an flags trk pt0 cx ops ln
+           (norm flags (map (stepped ws) (flat_map (fun r -> r.r_c true) rs)))
+           (h1 h) b
+       in
        ((leave (h2 h) r.a_outs), { a_fs =
        (app (flat_map (fun e -> e.r_f) rs) r.a_fs); a_outs =
        (leave (later cx h)

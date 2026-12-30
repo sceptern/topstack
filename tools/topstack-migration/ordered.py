@@ -12,9 +12,10 @@ import re, sys
 import clang.cindex as cl
 import certify_rewrites as cr
 from certify_rewrites import K, _walk, _kids, _strip, _apply, _semi_end, _indent_at, _body, _mine, _scalar
-from array_rewrites import Unit, refused, fresh, nid, _whole, DEBUG, _plain_struct
+from array_rewrites import Unit, in_order, refused, fresh, nid, _whole, DEBUG, _plain_struct
 
 from flow import held
+from moving_tables import Moves
 
 TK = cl.TypeKind
 KIND = re.compile(r"^(?:const )?std::(map|set|unordered_map|unordered_set)<")
@@ -73,6 +74,12 @@ static int topstack_slot_{N}(std::vector<{E}>& m, {P} k) {{
     return i;
 }}
 """
+_READ = """// what m[k] holds, as a copy (k is made if there is none)
+static {V1} topstack_read_{N}(std::vector<{E}>& m, {P} k) {{
+    int i = topstack_slot_{N}(m, k);
+    return m[i].val;
+}}
+"""
 _PUT = """static void topstack_put_{N}(std::vector<{E}>& m, {P} k, {Q} v) {{
     int i = topstack_slot_{N}(m, k);
     m[i].val = v;
@@ -115,7 +122,7 @@ def ordered(path, flags):
             if DEBUG: print(f"    [ordered] std::{k}: {e}", file=sys.stderr)
             continue
         if not edits: continue
-        was = u.src; _apply(path, was, sorted(set(edits), key=lambda e: (e[0], e[1])))
+        was = u.src; _apply(path, was, in_order(edits))
         if refused(path, was, flags, "ordered"): continue
         if not done: print("  note: a map or set became a vector kept in order. A large one filled in random order gets much slower (from about 20,000 keys)")
         done += 1; u = Unit(path, flags)
@@ -184,6 +191,11 @@ def _convert(u, path, kd):
     for a, spans in types.items():
         N, T = info[a]
         for s, e in spans: edits.append((s, e, f"std::vector<{entry(N, T)}>"))
+    mv = Moves(u, path, lambda t: _kind(t) == kd, is_it)      # V101: what the program keeps while an entry is added or taken out
+    why = mv.kept()
+    if why: raise Refuse(why)
+    beside, why = mv.reads_beside_a_change()
+    if why: raise Refuse(why)
     members = []                                          # `.first` and `.second` of an entry
     for c, p in _walk(u.tu.cursor):
         if not _mine(c, path): continue
@@ -251,6 +263,9 @@ def _convert(u, path, kd):
                                          (k.extent.end.offset, r.extent.start.offset, ", "), (r.extent.end.offset, r.extent.end.offset, ")")]
             else:
                 if re.search(r"[\[(]", mt): raise Refuse(f"`{mt}`")
+                if nid(c) in beside:
+                    use(N, "read"); edits += [(c.extent.start.offset, m.extent.start.offset, ""), (m.extent.start.offset, m.extent.start.offset, f"topstack_read_{N}("), (m.extent.end.offset, k.extent.start.offset, ", "), (k.extent.end.offset, c.extent.end.offset, ")")]
+                    continue
                 use(N, "slot"); edits += [(k.extent.start.offset, k.extent.start.offset, f"topstack_slot_{N}({mt}, "), (k.extent.end.offset, k.extent.end.offset, ")"), (c.extent.end.offset, c.extent.end.offset, ".val")]
             continue
         if c.kind == K.MEMBER_REF_EXPR and _kids(c) and _kind(_kids(c)[0].type) == kd:
@@ -296,7 +311,7 @@ def _convert(u, path, kd):
     if "unordered" in kd and walked: raise Refuse("the program goes through it, and its order would show")
     if kd in ("map", "unordered_map") and not walked and not any(c.kind == K.FIELD_DECL and _kind(c.type) == kd for c, _ in _walk(u.tu.cursor)) and all(all(t[0] != "std::string" and "{" not in t[2] for t in T) for N, T in info.values()) and not any({"get", "add", "find"} & set(used.get(N, ())) for N, T in info.values()): raise Refuse("a HashMap does")
     # the helpers, each before what uses it
-    out, ahead = [], {"put": ("slot",), "add": ("has", "slot"), "remove": ("find",), "get": ("find",), "has": (), "find": (), "slot": ()}
+    out, ahead = [], {"put": ("slot",), "read": ("slot",), "add": ("has", "slot"), "remove": ("find",), "get": ("find",), "has": (), "find": (), "slot": ()}
     first = min([f.extent.start.offset for f in u.fns] + [c.extent.start.offset for c in u.tu.cursor.get_children() if _mine(c, path) and c.kind in (K.CLASS_DECL, K.STRUCT_DECL, K.VAR_DECL, K.NAMESPACE)] or [0])
     structs = []
     for a, (N, T) in info.items():
@@ -309,7 +324,7 @@ def _convert(u, path, kd):
                  move_up="m[j].key = m[j - 1].key;\n        m[j].val = m[j - 1].val;" if ismap else "m[j] = m[j - 1];", move_down="m[j - 1].key = m[j].key;\n        m[j - 1].val = m[j].val;" if ismap else "m[j - 1] = m[j];",
                  do=f"int i = topstack_slot_{N}(m, k); m[i].val = v;" if ismap else f"topstack_slot_{N}(m, k);")
         if need: out.append(_AT.format(**f))
-        out += [t.format(**f) for h, t in (("has", _HAS), ("find", _FIND), ("slot", _SLOT), ("put", _PUT), ("add", _ADD), ("remove", _REMOVE), ("get", _GET)) if h in need]
+        out += [t.format(**f) for h, t in (("has", _HAS), ("find", _FIND), ("slot", _SLOT), ("read", _READ), ("put", _PUT), ("add", _ADD), ("remove", _REMOVE), ("get", _GET)) if h in need]
     vs = [T[1][0] for _, T in info.values() if ismap and "{" in T[1][2]]
     if vs:                                                # after the structs they hold
         first = max(first, max(_semi_end(src, c.extent.end.offset) for c, _ in _walk(u.tu.cursor) if c.kind in (K.STRUCT_DECL, K.CLASS_DECL) and c.is_definition() and c.spelling in vs and _mine(c, path)))

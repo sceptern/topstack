@@ -11,7 +11,7 @@ import re, sys
 import clang.cindex as cl
 import certify_rewrites as cr
 from certify_rewrites import K, ROOT, _walk, _kids, _strip, _apply, _semi_end, _indent_at, _body, _mine, _scalar
-from array_rewrites import Unit, refused, fresh, nid, _whole, no_effects, DEBUG
+from array_rewrites import Unit, in_order, refused, fresh, nid, _whole, no_effects, DEBUG
 from vector_flow import _is_vec, _elem_text
 
 TK = cl.TypeKind
@@ -258,7 +258,7 @@ def _iterators(u, path, flags, params):
                 first = min((g.extent.start.offset for g in u.fns), default=0)
                 at = max((m.end() for m in re.finditer(rb"^[ \t]*#[ \t]*include[^\n]*\n", src, re.M) if m.end() <= first), default=0)
                 edits.append((at, at, "".join(made.values())))
-            _apply(path, src, sorted(set(edits), key=lambda e: (e[0], e[1])))
+            _apply(path, src, in_order(edits))
             if not refused(path, src, flags, "iterators"): return 1
         except Refuse as e:
             if DEBUG: print(f"    [iterators] {f.spelling}: {e}", file=sys.stderr)
@@ -643,5 +643,5 @@ def pushed_text(path, flags):
             t = fresh(src, "s"); pre += f"topstack::Str {t} = {u.text(x)};\n{ind}"; edits.append((lo, hi, t)); n += 1
         edits.append((o, o, pre))
     if not edits: return 0
-    _apply(path, src, sorted(set(edits), key=lambda e: (e[0], e[1])))
+    _apply(path, src, in_order(edits))
     return 0 if refused(path, src, flags, "pushed_text") else n

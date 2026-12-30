@@ -8,7 +8,7 @@ import re
 import clang.cindex as cl
 import certify_rewrites as cr
 from certify_rewrites import K, _walk, _kids, _strip, _apply, _semi_end, _indent_at, _body, _mine, _scalar
-from array_rewrites import Unit, refused, nid, _whole
+from array_rewrites import Unit, in_order, refused, nid, _whole
 
 TK = cl.TypeKind
 
@@ -175,7 +175,7 @@ def plain_class_names(path, flags):
                         a = f.location.offset + len(f.spelling); edits = [e for e in edits if not (a <= e[0] <= f.extent.end.offset)]
                         edits.append((a, f.extent.end.offset, f" = {v}"))
                     edits.append((c.location.offset + len(c.spelling), b.extent.start.offset + 1, m[1].rstrip() + " {" + "".join(sets)))
-                    _apply(path, src, sorted(set(edits), key=lambda x: (x[0], x[1])))
+                    _apply(path, src, in_order(edits))
                     if refused(path, src, flags, "plain_class_names"): return 0
                     return 1 + plain_class_names(path, flags)
             if not _kids(b) and re.fullmatch(r"\s*\(\s*\)\s*(noexcept)?\s*", head): edits.append(_line_cut(src, c.extent.start.offset, _semi_end(src, c.extent.end.offset)))
@@ -185,7 +185,7 @@ def plain_class_names(path, flags):
                 was = {cl.AccessSpecifier.PUBLIC: "public", cl.AccessSpecifier.PROTECTED: "protected"}.get(ms[0].access_specifier, "private")
                 edits += [(a, e, ""), (m0, m0, f"{acc}:\n    {u.text(c)}\n{was}:\n    ")]
     if not edits: return 0
-    _apply(path, src, sorted(set(edits), key=lambda x: (x[0], x[1])))
+    _apply(path, src, in_order(edits))
     return 0 if refused(path, src, flags, "plain_class_names") else len(edits)
 
 

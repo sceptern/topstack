@@ -631,6 +631,30 @@
  "c26_functions.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
+ "c270_odd_plain.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c271_odd_factor.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c272_odd_times.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c273_odd_for.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c274_steps_by4.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c275_steps_by3b.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c276_steps_while8.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c277_steps_two_steps.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c27_mutual_recursion.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
@@ -3103,12 +3127,60 @@
   "problem": "namespace-scope using",
   "result": "NOT_CERTIFIED"
  },
+ "n530_odd_even_start.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n531_odd_step3.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n532_odd_step_n.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n533_odd_zero_branch.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n534_odd_two_starts.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n535_odd_xor.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n536_odd_even_times.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n537_odd_set_n.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n538_odd_inner.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n539_steps_by4_1022.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
  "n53_using_directive.cpp -fwrapv": {
   "problem": "using-directives",
   "result": "NOT_CERTIFIED"
  },
+ "n53_using_directive.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n540_steps_from2.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n541_steps_mixed.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n542_steps_start_m.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n543_steps_down.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
  "n54_ordinary_uses_object.cpp -fwrapv": {
   "problem": "ordinary code uses struct Box",
+  "result": "NOT_CERTIFIED"
+ },
+ "n54_ordinary_uses_object.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "NOT_CERTIFIED"
  },
  "n56_island_reference.cpp -fwrapv": {

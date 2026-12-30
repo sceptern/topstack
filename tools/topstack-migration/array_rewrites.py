@@ -174,8 +174,15 @@ def fail_of(f):
     return r
 
 
+def in_order(edits):
+    """V101: the edits, each once, in the order they are applied. At the same place, what opens keeps the order it was
+    found in, and what closes (`)`, `.val`) goes the other way round: found from the outside in, the innermost closes first."""
+    e = [(x[0], x[1], 1, -i, x) if x[0] == x[1] and x[2][:1] in (")", "]", ".") else (x[0], x[1], 0, i, x) for i, x in enumerate(dict.fromkeys(edits))]
+    return [x[-1] for x in sorted(e, key=lambda x: x[:4])]
+
+
 def overlaps(edits):
-    e = sorted(set(edits), key=lambda x: (x[0], x[1]))
+    e = in_order(edits)
     return any(a[1] > b[0] and not (a[0] == a[1]) for a, b in zip(e, e[1:]))
 
 
@@ -511,11 +518,11 @@ def casts(path, flags):
     if u.errs: return 0
     edits, seen, bools, extra = [], set(), [], 0
     has_str = b"topstack::Str" in u.src
-    def put(e, to):
+    def put(e, to, small=False):
         s = _strip(e)
         while s.kind == K.UNEXPOSED_EXPR and _kids(s): s = _strip(_kids(s)[0])
         a = _plain(s.type)
-        if a not in _RANK and a not in _MANT or to not in _RANK and to not in _MANT or _keeps(a, to): return
+        if a not in _RANK and a not in _MANT or to not in _RANK and to not in _MANT or _keeps(a, to) and not small: return
         if s.kind in (K.INTEGER_LITERAL, K.CXX_BOOL_LITERAL_EXPR, K.CHARACTER_LITERAL) and to in _RANK and to != "bool" and not (to == "char" and s.kind == K.INTEGER_LITERAL): return
         if s.kind == K.UNARY_OPERATOR and re.fullmatch(r"-\s*\d+", u.text(s)) and _RANK.get(to, (0,))[0]: return
         if s.kind == K.FLOATING_LITERAL and to in _RANK and to not in ("bool", "char") and re.fullmatch(r"\d{1,9}\.0*", u.text(s).strip()) and e.extent == s.extent:      # V85: `int m = 3.0;`
@@ -573,6 +580,7 @@ def casts(path, flags):
                     for k, z in zip(ks, (a, b)):
                         size = re.search(r"\.size\(\)$", u.text(ks[1] if k is ks[0] else ks[0]))
                         if _RANK[z][0] and not (size and u.op(c) in ("<", ">", "<=", ">=")) and _strip(k).kind != K.INTEGER_LITERAL: put(k, big)
+                        elif not _RANK[z][0] and 1 < _RANK[z][1] < 32 and no_effects(k): put(k, big, small=True)      # V101: an unsigned char beside an unsigned goes through int
     if not edits and not bools: return 0
     edits += bools
     order = {id(e): i for i, e in enumerate(edits)}
@@ -2695,7 +2703,7 @@ def _vectors_to_bufs(path, flags, only, groups):
     edits = [e for r in ch for e in g.edits.get(r, [])]
     if overlaps(edits):
         if DEBUG:
-            e = sorted(set(edits), key=lambda x: (x[0], x[1]))
+            e = in_order(edits)
             for a, b in zip(e, e[1:]):
                 if a[1] > b[0] and a[0] != a[1]: print('    [vectors_to_bufs] edits overlap:', a, b, file=sys.stderr)
         return -1
@@ -3090,4 +3098,7 @@ def install(passes):
     nested = r"\s*<\s*(?:std\s*::\s*)?vector\s*<", r"std::vector<std::vector<"
     for n, kinds, look, of in (("ordered", maps, r"\s*<", None), ("map_bufs", maps, r"\s*<", None), ("lists_as_vectors", ("list", "deque"), r"\s*<", None), ("row_vectors", ("vector",), *nested)):
         passes[at(n)] = (n, flow.by_group(dict(passes)[n], kinds, look, of))
+    import small_spellings as sp                                                                   # V101
+    passes.insert(at("casts"), ("bool_numbers", sp.bool_numbers)); passes.insert(at("casts"), ("idle_statements", sp.idle_statements)); passes.insert(at("brace_all") + 1, ("idle_statements", sp.idle_statements))
+    passes.insert(at("init_scalars"), ("plain_makes", sp.plain_makes)); passes[0:0] = [("word_operators", sp.word_operators), ("brace_numbers", sp.brace_numbers), ("runtime_functions", sp.runtime_functions)]
     return passes

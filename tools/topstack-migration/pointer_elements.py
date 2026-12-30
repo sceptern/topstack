@@ -10,7 +10,7 @@ import re, sys
 import clang.cindex as cl
 import certify_rewrites as cr
 from certify_rewrites import K, ROOT, _walk, _kids, _strip, _apply, _semi_end, _indent_at, _body, _mine, _in_lambda
-from array_rewrites import Unit, refused, fresh, nid, key, _whole, DEBUG, Groups, _callee
+from array_rewrites import Unit, in_order, refused, fresh, nid, key, _whole, DEBUG, Groups, _callee
 
 TK = cl.TypeKind
 
@@ -149,7 +149,7 @@ def pointer_elements(path, flags):
         if any(ds[0].kind == K.FIELD_DECL and S[k].hash == s.hash and ds[0].semantic_parent.hash == s.hash for k, ds in decls.items()):
             o = s.extent.start.offset; edits.append((o, o, f"struct {s.spelling};\nstruct topstack_{s.spelling}_ref {{ {s.spelling}* p = nullptr; }};\n"))
         else: edits.append((o, o, f"\nstruct topstack_{s.spelling}_ref {{ {s.spelling}* p = nullptr; }};"))
-    _apply(path, src, sorted(set(edits), key=lambda e: (e[0], e[1])))
+    _apply(path, src, in_order(edits))
     return 0 if refused(path, src, flags, "pointer_elements") else len(ch)
 
 

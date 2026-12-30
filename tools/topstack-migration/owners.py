@@ -12,7 +12,7 @@ import re, sys
 import clang.cindex as cl
 import certify_rewrites as cr
 from certify_rewrites import K, ROOT, _walk, _kids, _strip, _apply, _semi_end, _indent_at, _body, _mine, _scalar, _in_lambda
-from array_rewrites import Unit, refused, fresh, nid, _whole, DEBUG
+from array_rewrites import Unit, in_order, refused, fresh, nid, _whole, DEBUG
 
 TK = cl.TypeKind
 FREE = ("heap_delete", "free")
@@ -58,7 +58,7 @@ def owner_refs(path, flags):
                 if DEBUG: print(f"    [owner_refs] {S.spelling}: {e}", file=sys.stderr)
                 continue
             if not edits: continue
-            _apply(path, u.src, sorted(set(edits), key=lambda e: (e[0], e[1])))
+            _apply(path, u.src, in_order(edits))
             if refused(path, u.src, flags, "owner_refs"): continue
             done += 1; break
         else: return done

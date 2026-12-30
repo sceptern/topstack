@@ -453,7 +453,9 @@ can only describe rules the checker has.
   not to wrap needs a test. (V92) It also follows the largest and smallest value stored in a buffer (for structs,
   per field), so `count[a[i]]` needs no test when what was put in `a` shows it, or when `count` was made as long
   as the largest value that a loop found. (V95) A recursive function that only reads a table keeps
-  what is known about it: a depth-first search over a table of edges needs no tests. A buffer that comes from outside, or is filled from input, still needs
+  what is known about it: a depth-first search over a table of edges needs no tests. (V101) A loop variable
+  that starts at a known number and moves in steps keeps its remainder: an odd `k` that goes up by 2 is never 0, and `a[i + 3]` is
+  in range for `for (int i = 0; i < 1024; i += 4)`. A buffer that comes from outside, or is filled from input, still needs
   one, and so do sums of stored values and indexes stored in linked nodes. It proves whole roots
   without pointers; a root that reads through pointers is Goose's. It has 300 s
   (`TOPSTACK_PROOF_SECONDS=900` gives it more) and 1.5 GB per file; running out proves nothing.

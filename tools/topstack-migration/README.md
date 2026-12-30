@@ -300,6 +300,13 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
   A width in one statement and its text in the next; `static int a = 1, b = 1;` lost its `static`; `v.assign(3, v.size())`, `v = v;`, `v = {v[1], v[0]};`; prints in a loop without braces.
 - (V100) Fixed: a loop over a buffer that calls functions was converted only if its variable had one letter; a default argument beside a vector result. `topstack-scopes` took 2^n steps for n `<<` in a row.
   It also counted an object that a method hands back (`return *this;`) as a new one, and put a `Scope` in loops that allocate nothing.
+- (V101) **Objects of the whole file, of any type** (`globals_struct`): `Queue queue;`, `std::map<int, int> memo;`, `Node* head;` become the root function's own, and the functions, methods and
+  recursive calls that use them are handed them. Left alone: a type with a destructor, a base or virtual methods, a constructor that prints or reads another global, a name used twice in the file, and
+  functions whose address is taken. A constructor that only sets one (`list() { head = NULL; }`) sets it where the object is made.
+- (V101) `small_spellings.py`: `and`, `or`, `not`; `int x{5};`; `constexpr` functions that nothing uses while compiling; a bool compared with a number; a statement that does nothing (`a[0], a[1];`). A small
+  unsigned number beside an `unsigned` gets the cast that C++ does by itself.
+- (V101) **Fixed, wrong output, in every version since `chain_reads`:** `x += p->next ? p->next->v : 5;` and `if (p->next && p->next->v > 2) .. else ..` did nothing when `p->next` was null: the whole statement
+  was put under a null test. Found by random programs (`topstack_proofs/experiments/migration/globalfuzz.py`). In an `if`, only the test is rewritten: its branches may change the pointer.
 
 Not converted: arrays of `std::complex`; iterators kept in variables across changes, `splice`; pointer arithmetic on arrays (`a + k`
 handed on); exceptions; some templates; virtual functions; `std::map` with a comparison of its own.

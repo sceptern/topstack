@@ -214,9 +214,10 @@ let rec an way flags trk pt cx ops ln ds h path s : anr * hint =
     ({ a_fs = fmap (fun e -> e.r_f) rs @ r1.a_fs @ r2.a_fs; a_outs = outs; a_recs = r1.a_recs @ r2.a_recs; a_ln = ln },
      HL (None, cut, hd0 h, ha, hb))
   | SWhile (c, b) ->
+    let ws = if cx = None then walks ds b else [] in
     let run j =
-      let rs = conds (List.map tidy j) c in
-      let (r, hb) = an' cx ops ln (taken true rs) (h1 h) (0 :: path) b in
+      let rs = conds (List.map (fun d -> stepped ws (tidy d)) j) c in
+      let (r, hb) = an' cx ops ln (norm flags (List.map (stepped ws) (fmap (fun r -> r.r_c true) rs))) (h1 h) (0 :: path) b in
       let (back, cut2) = leave flags (1 :: path) (h2 h) r.a_outs in
       let (outs, cut) = leave flags path (if cx = None then HN else h) (List.map (closed trk ops) (fmap (fun r -> r.r_c false) rs)) in
       (back, ({ a_fs = fmap (fun e -> e.r_f) rs @ r.a_fs; a_outs = outs; a_recs = r.a_recs; a_ln = ln },

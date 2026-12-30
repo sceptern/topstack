@@ -8,7 +8,7 @@ import re, sys
 import clang.cindex as cl
 import certify_rewrites as cr
 from certify_rewrites import K, _walk, _kids, _strip, _apply, _semi_end, _indent_at, _body, _mine, _scalar
-from array_rewrites import Unit, refused, fresh, nid, _whole, DEBUG, _is_ts_str, LOOPS
+from array_rewrites import Unit, in_order, refused, fresh, nid, _whole, DEBUG, _is_ts_str, LOOPS
 
 from flow import held
 
@@ -83,7 +83,7 @@ def row_vectors(path, flags):
             except Refuse as e:
                 if DEBUG: print(f"    [row_vectors] of {T}: {e}", file=sys.stderr)
                 continue
-            was = u.src; _apply(path, was, sorted(set(edits), key=lambda e: (e[0], e[1])))
+            was = u.src; _apply(path, was, in_order(edits))
             if refused(path, was, flags, "row_vectors"): continue
             done += 1; break
         else: return done

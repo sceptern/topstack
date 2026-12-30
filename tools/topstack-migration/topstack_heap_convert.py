@@ -1466,6 +1466,8 @@ def main():
 
 
 if __name__ == "__main__":
+    if "PYTHONHASHSEED" not in os.environ:                # V101: a set's order changes from run to run without it: one program, one result
+        os.execve(sys.executable, [sys.executable, *sys.argv], dict(os.environ, PYTHONHASHSEED="0"))
     try: sys.exit(main())
     finally:                                   # V85: no mark stays behind, also where the tool gave up early
         for f in marked_in:
