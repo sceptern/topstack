@@ -170,7 +170,9 @@ Every program, the settings and how to rerun them: [docs/BENCHMARK.md](docs/BENC
 - **A stack reserves 16 GB of address space** (not memory) and holds at most 2 GB.
   Tools that cap address space, like Valgrind or `ulimit -v`, may refuse to make stacks.
 - **Memory goes back to the OS only when a stack is destroyed.**
-- **`fail` skips destructors** between it and `catch_from`, because it uses `longjmp`.
+- **`fail` leaks plain locals.** It jumps to `catch_from` with `longjmp`, so a local
+  `std::string` or `std::vector` in a function it leaves is never destroyed. Use a
+  `GrowBuf`, or `make` the object on a stack: topstack cleans those up.
 - **Records are plain structs** of up to 32 fields, and links can't be record fields.
 - **Strings and containers inside nodes** still use `malloc` unless they are `std::pmr`
   containers given a `StackResource`.

@@ -11,6 +11,7 @@
 #include <bit>
 #include <vector>
 #include <type_traits>
+#include <concepts>
 #include <utility>
 #include <topstack/heap_hook.hpp>
 
@@ -37,6 +38,15 @@
 #  define TOPSTACK_SLOW_PATH [[gnu::noinline, gnu::cold, clang::preserve_all]]
 #else
 #  define TOPSTACK_SLOW_PATH [[gnu::noinline, gnu::cold]]
+#endif
+
+// For the few hot calls whose fast path is a handful of instructions (Stack::alloc,
+// try_alloc, free_top): GCC and Clang at -O2 otherwise leave them as calls, which costs
+// more than the work, and keep `align` from folding to a constant.
+#if defined(_MSC_VER) && !defined(__clang__)
+#  define TOPSTACK_HOT_INLINE __forceinline
+#else
+#  define TOPSTACK_HOT_INLINE [[gnu::always_inline]] inline
 #endif
 
 namespace topstack {
@@ -379,8 +389,8 @@ class Stack {
         Stack(const Stack&) = delete;
         Stack& operator=(const Stack&) = delete;
 
-        [[nodiscard]] AllocResult try_alloc(std::size_t bytes, std::size_t align=alignof(std::max_align_t));
-        [[nodiscard]] void* alloc(std::size_t bytes, std::size_t align=alignof(std::max_align_t));
+        [[nodiscard]] TOPSTACK_HOT_INLINE AllocResult try_alloc(std::size_t bytes, std::size_t align=alignof(std::max_align_t));
+        [[nodiscard]] TOPSTACK_HOT_INLINE void* alloc(std::size_t bytes, std::size_t align=alignof(std::max_align_t));
 
         std::size_t used() const { return current_top(); }
         std::size_t committed() const {return committed_;}
@@ -392,15 +402,26 @@ class Stack {
         bool growing() const { return grower_ != nullptr; }
         void add_cleanup(void* object, void (*destroy)(void*)) { notes_.push_back({object, destroy}); }
         inline void rewind(Mark m);
-        bool free_top(void* p, std::size_t bytes) {
-            const auto address = reinterpret_cast<std::uintptr_t>(p);
-            const auto base = reinterpret_cast<std::uintptr_t>(base_);
-            if (address < base) return false;
-            const auto offset = address - base;
-            const auto current = current_top();
-            if (offset > current || bytes != current - offset) return false;
-            rewind({offset, notes_.size(), this});
-            return true;
+        // Freeing the top few bytes is the common case (a pop), so it skips rewind's general
+        // checks: no GrowBuf may be growing, and at most 64 KB may be freed, which can reach
+        // at most one 64 KB region start. That region is then wholly free, so its relay
+        // count is reset, as rewind's relay::freed would. Everything else goes to rewind.
+        TOPSTACK_HOT_INLINE bool free_top(void* p, std::size_t bytes) {
+            const auto a = reinterpret_cast<std::uintptr_t>(p);
+            const auto e = reinterpret_cast<std::uintptr_t>(cur_);
+            if (!grower_ && a >= reinterpret_cast<std::uintptr_t>(base_) && e - a == bytes &&
+                bytes <= (std::size_t(1) << relay::region_bits)) [[likely]] {
+                if (((a - 1) >> relay::region_bits) != ((e - 1) >> relay::region_bits)) [[unlikely]] {
+                    const std::uintptr_t block = os::block_of(base_);
+                    relay::counts(block)[(e - 1 - block) >> relay::region_bits] = 0;
+                }
+                #ifndef NDEBUG
+                    std::memset(p, 0xDD, bytes);
+                #endif
+                cur_ = static_cast<char*>(p);
+                return true;
+            }
+            return free_top_slow(p, bytes);
         }
         template <class T, class... Args>
         [[nodiscard]] MakeResult<T> try_make(Args&&... args) {
@@ -445,6 +466,16 @@ class Stack {
         }
     private:
         inline Stack(char* base, std::size_t reserved, std::size_t step);
+        TOPSTACK_SLOW_PATH bool free_top_slow(void* p, std::size_t bytes) {
+            const auto address = reinterpret_cast<std::uintptr_t>(p);
+            const auto base = reinterpret_cast<std::uintptr_t>(base_);
+            if (address < base) return false;
+            const auto offset = address - base;
+            const auto current = current_top();
+            if (offset > current || bytes != current - offset) return false;
+            rewind({offset, notes_.size(), this});
+            return true;
+        }
         std::size_t top() const { return static_cast<std::size_t>(cur_ - base_); }
         void set_top(std::size_t t) { cur_ = base_ + t; }
         std::size_t current_top() const {
@@ -599,25 +630,75 @@ inline void unlink_if_linked(Unwind&) {}
 #endif
 }
 
-class Scope {
+// A Scope rewinds a stack to where it was when the Scope was made, when the Scope is
+// destroyed: Scope a; for the thread's plain stack, Scope a(stack); for a Stack, and
+// Scope a(cs); for any other stack type with scope_stack() and scope_enter(), such as a
+// CompactStack. For those, the Scope marks the Stack that scope_stack() gives, and
+// scope_enter() leaves a cleanup there that rewinds the other stack, so the Scope's own
+// rewind of that Stack rewinds the other stack too.
+//
+// Scope is BasicScope<Stack>. BasicScope e(cs); (or auto e = cs.scope();) is a
+// BasicScope<CompactStack>, which marks and rewinds cs itself: a faster Scope on a
+// CompactStack, for a hot loop. Both are undone by fail()/catch_from in the same way.
+template <class S = Stack>
+class BasicScope;
+
+template <>
+class BasicScope<Stack> {
     private:
         Stack& stack_;
         Stack::Mark mark_;
         heap_hook::Mark heap_;
         TOPSTACK_NO_UNIQUE_ADDRESS detail::Unwind unwind_;
     public:
-        explicit Scope(Stack& s) : stack_(s), mark_(s.mark()), heap_(heap_hook::enter()) {
+        explicit BasicScope(Stack& s) : stack_(s), mark_(s.mark()), heap_(heap_hook::enter()) {
             detail::link_if_catching(unwind_, this);
         }
-        inline Scope();
-        ~Scope() {
+        template <class S>
+            requires(!std::is_same_v<S, Stack> && requires(S& s) {
+                { s.scope_stack() } -> std::same_as<Stack&>;
+                s.scope_enter();
+            })
+        explicit BasicScope(S& s) : BasicScope(s.scope_stack()) {
+            s.scope_enter();
+        }
+        inline BasicScope();
+        ~BasicScope() {
             detail::unlink_if_linked(unwind_);
             heap_hook::exit(heap_);
             stack_.rewind(mark_);
         }
-        Scope(const Scope&) = delete;
-        Scope& operator=(const Scope&) = delete;
+        BasicScope(const BasicScope&) = delete;
+        BasicScope& operator=(const BasicScope&) = delete;
 };
+
+using Scope = BasicScope<Stack>;
+
+template <class S>
+class BasicScope {
+    static_assert(requires(S& s) { s.rewind(s.mark()); }, "BasicScope<S> needs S::mark() and S::rewind(Mark)");
+    private:
+        S& stack_;
+        typename S::Mark mark_;
+        heap_hook::Mark heap_;
+        TOPSTACK_NO_UNIQUE_ADDRESS detail::Unwind unwind_;
+    public:
+        explicit BasicScope(S& s) : stack_(s), mark_(s.mark()), heap_(heap_hook::enter()) {
+            detail::link_if_catching(unwind_, this);
+        }
+        ~BasicScope() {
+            detail::unlink_if_linked(unwind_);
+            heap_hook::exit(heap_);
+            stack_.rewind(mark_);
+        }
+        BasicScope(const BasicScope&) = delete;
+        BasicScope& operator=(const BasicScope&) = delete;
+};
+
+BasicScope() -> BasicScope<Stack>;
+template <class S>
+    requires requires(S& s) { s.rewind(s.mark()); }
+BasicScope(S&) -> BasicScope<S>;
 
 CreateResult Stack::create(std::size_t size, std::size_t step) {
     if (step == 0) {

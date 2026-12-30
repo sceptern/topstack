@@ -115,7 +115,7 @@ inline detail::DefaultSetOwner::~DefaultSetOwner() {
     }
 }
 
-inline Scope::Scope() : Scope(plain_stack()) {}
+inline BasicScope<Stack>::BasicScope() : BasicScope(plain_stack()) {}
 
 // Plain allocations on the thread's plain stack, with no stack named.
 [[nodiscard]] inline AllocResult try_alloc(std::size_t bytes, std::size_t align = alignof(std::max_align_t)) {
