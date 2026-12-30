@@ -1,8 +1,8 @@
 #!/bin/sh
 # Runs the comparisons and saves the output, for the report. ./report.sh --help for usage.
-DEFAULT="compare extra malloc more bumpalo suite protobuf hugepages json"
+DEFAULT="compare extra malloc more bumpalo suite protobuf hugepages json concurrency"
 ALL="$DEFAULT arenas arenas_more"
-LATEST_USES="malloc protobuf arenas"
+LATEST_USES="malloc protobuf arenas concurrency"
 
 usage() {
     cat <<'HELP'
@@ -21,26 +21,30 @@ Which scripts (as a name or --name; several allowed):
   protobuf      compare_protobuf.sh: Google's protobuf Arena
   hugepages     compare_hugepages.sh: huge pages on and off (asks for sudo once, at the start)
   json          compare_json.sh: cJSON with topstack, against cJSON and RapidJSON
+  concurrency   compare_concurrency.sh: larson, xmalloc, Hoard's tests, binary-trees and a
+                queue on several threads, against the mallocs (10 to 30 minutes)
   arenas        compare_arenas.sh: Folly, mimalloc heaps, BDE, Boost pmr
   arenas_more   compare_arenas_more.sh: five more benchmarks on the strongest arenas
   --arenas      both arena scripts
-With no script named: everything except the two arena scripts (about an hour and a half),
-or, with --libs latest, the three scripts that use those libraries: malloc protobuf arenas.
+With no script named: everything except the two arena scripts (about an hour and three
+quarters), or, with --libs latest, the four scripts that use those libraries: malloc
+protobuf arenas concurrency.
 
 Which library versions:
   --libs system   Ubuntu's packages (the default)
   --libs latest   the latest mimalloc, jemalloc, tcmalloc (gperftools), Boost and
                   protobuf, built by ./latest_libs.sh into ~/src/topstack-latest-libs
                   (LATEST_LIBS_DIR=... to change). The first build takes a while, mostly
-                  for protobuf; later runs reuse it. Only malloc, protobuf and arenas
-                  use these libraries; the results file name ends in _latest.
+                  for protobuf; later runs reuse it. Only malloc, protobuf, arenas and
+                  concurrency use these libraries; the results file name ends in _latest.
 
 Examples:
   ./report.sh                         everything but the arenas, Ubuntu's libraries
   ./report.sh --arenas                both arena scripts
-  ./report.sh --libs latest           malloc, protobuf and arenas, latest libraries
+  ./report.sh --libs latest           malloc, protobuf, arenas and concurrency, latest libraries
   ./report.sh --libs latest malloc    compare_malloc.sh alone, latest libraries
   ./report.sh hugepages json          just those two
+  ./report.sh concurrency             the multithreaded benchmarks alone
 
 A script that fails is noted and skipped. compare_hugepages.sh reuses the builds of
 compare.sh, compare_more.sh and compare_suite.sh; compare_malloc.sh and
