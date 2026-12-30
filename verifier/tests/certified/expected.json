@@ -664,6 +664,18 @@
  "c27_mutual_recursion.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
+ "c280_virtual_texts.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c281_virtual_text_empty.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c282_moves_merge_sort.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c283_moves_together.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c28_small_ints.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
@@ -1969,7 +1981,7 @@
   "result": "NOT_CERTIFIED"
  },
  "n308_factor_changed_in_loop.cpp -fwrapv -fstack-clash-protection": {
-  "detail": "cannot show that `r * cols + c` is between 0",
+  "detail": "cannot show that `r * cols + c` is below",
   "line": 14,
   "result": "NOT_CERTIFIED"
  },
@@ -3214,6 +3226,50 @@
   "result": "NOT_CERTIFIED"
  },
  "n54_ordinary_uses_object.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n550_virtual_text_null_call.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`a` is not null",
+  "result": "NOT_CERTIFIED"
+ },
+ "n551_virtual_text_reference.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "const topstack::Str &",
+  "result": "NOT_CERTIFIED"
+ },
+ "n552_virtual_text_first_value.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "`label`",
+  "result": "NOT_CERTIFIED"
+ },
+ "n553_virtual_text_own_str.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "`label`",
+  "result": "NOT_CERTIFIED"
+ },
+ "n554_virtual_text_size_index.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`k` is below `b.size()`",
+  "result": "NOT_CERTIFIED"
+ },
+ "n555_virtual_text_divide.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`k` is not 0",
+  "result": "NOT_CERTIFIED"
+ },
+ "n556_moves_one_too_far.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`k` is below `a.size()`",
+  "result": "NOT_CERTIFIED"
+ },
+ "n557_moves_faster.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`k` is below `a.size()`",
+  "result": "NOT_CERTIFIED"
+ },
+ "n558_moves_wrong_start.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`k` is below `a.size()`",
+  "result": "NOT_CERTIFIED"
+ },
+ "n559_moves_merge_bound.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`i` is below `a.size()`",
+  "result": "NOT_CERTIFIED"
+ },
+ "n560_moves_sometimes.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`k` is below `a.size()`",
   "result": "NOT_CERTIFIED"
  },
  "n561_scope_rewritten.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {

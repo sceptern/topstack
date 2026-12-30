@@ -239,6 +239,16 @@ class Swap:
         if "std" in q: return True
         return any(k.kind == K.DESTRUCTOR for k in cls.get_children())
 
+    @staticmethod
+    def holds_pointers(call):
+        """The container that this method belongs to holds plain pointers (alone, or as the values of a map)."""
+        t = (list(call.get_children())[0].get_children() if list(call.get_children()) else iter(()))
+        for o in t:
+            c = o.type.get_canonical()
+            if c.kind == cl.TypeKind.POINTER: c = c.get_pointee().get_canonical()
+            return any(c.get_template_argument_type(i).get_canonical().kind == cl.TypeKind.POINTER for i in range(min(2, max(0, c.get_num_template_arguments()))))
+        return False
+
     def new_skip(self, c, text, parents):
         if not re.match(r"(::\s*)?new\b", text): return "a new written by a macro"
         rest = re.sub(r"^(::\s*)?new\s*", "", text)
@@ -250,6 +260,8 @@ class Swap:
             p = parents.get(p.hash)
         if p is not None:
             if p.kind == K.CALL_EXPR and self.smart(p):
+                return "handed to a smart pointer or a class with its own destructor, which would call plain delete on it"
+            if p.kind == K.CALL_EXPR and p.spelling.startswith("emplace") and p.referenced is not None and p.referenced.kind == K.CXX_METHOD and not self.holds_pointers(p):      # V102: `v.emplace_back(new T)` of a std::vector<std::unique_ptr<T>>
                 return "handed to a smart pointer or a class with its own destructor, which would call plain delete on it"
             if p.kind == K.CALL_EXPR and p.spelling == "reset":
                 return "handed to reset() (a smart pointer would call plain delete on it)"
@@ -1215,6 +1227,12 @@ def main():
     if a.auto_certify and re.search(rb"\b(?:unique_ptr|shared_ptr)\s*<", src.read_bytes()):         # V78
         import smart_nodes
         if src != out: out.write_bytes(src.read_bytes())
+        if b"template" in out.read_bytes():                                                         # V102: nodes in a class template are written out first
+            import array_rewrites, text_fields, plain_forms
+            was = out.read_bytes()
+            plain_forms.early_templates(out, flags)
+            if array_rewrites.write_instances(out, flags): text_fields.nested_structs(out, flags)
+            if b"template" in out.read_bytes() and out.read_bytes() == was or parse(out, flags)[1]: out.write_bytes(was)
         if k := smart_nodes.smart_nodes(out, flags): src = out; print(f"  {k} unique_ptr and shared_ptr became plain pointers: the Scope owns the nodes")
     sw = Swap(src, flags)
     if sw.errors:

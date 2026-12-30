@@ -177,14 +177,23 @@ def nested_structs(path, flags):
     while n < 30:
         tu, errs = _parse(path, flags)
         if errs: return n
-        src = path.read_bytes(); hit = None
+        src = path.read_bytes(); hit = None; again = False
         for c, p in _walk(tu.cursor):
             if c.kind not in (K.STRUCT_DECL, K.CLASS_DECL) or not c.is_definition() or not _mine(c, path) or p is None or p.kind not in (K.STRUCT_DECL, K.CLASS_DECL) or not c.spelling or not c.location.offset: continue
             if (p.spelling, c.spelling) in skip or not re.match(rb"(?:struct|class)\s+" + c.spelling.encode() + rb"\b", src[c.extent.start.offset:]): continue
             top = p
             while top.semantic_parent is not None and top.semantic_parent.kind in (K.STRUCT_DECL, K.CLASS_DECL): top = top.semantic_parent
-            if any(x.kind in (K.STRUCT_DECL, K.CLASS_DECL) and x.spelling == c.spelling and x.is_definition() and x.hash != c.hash and _mine(x, path) for x, _ in _walk(tu.cursor)): skip.add((p.spelling, c.spelling)); continue
+            if any(x.kind in (K.STRUCT_DECL, K.CLASS_DECL) and x.spelling == c.spelling and x.is_definition() and x.hash != c.hash and _mine(x, path) for x, _ in _walk(tu.cursor)):
+                new = f"{p.spelling}_{c.spelling}"                                  # V102: two classes with a `Node` each: List_Node, Tree_Node
+                if re.search(rb"\b" + new.encode() + rb"\b", src): skip.add((p.spelling, c.spelling)); continue
+                a, b = p.extent.start.offset, p.extent.end.offset; w = c.spelling.encode()
+                inner = re.sub(rb'("(?:\\.|[^"\\\n])*"|//[^\n]*|/\*.*?\*/)|(?<![\w.>~])(~?)' + w + rb"\b(?!\s*::\s*~)", lambda m: m[1] or m[2] + new.encode(), src[a:b], flags=re.S)
+                full = rb"\b" + p.spelling.encode() + rb"\s*::\s*" + w + rb"\b"; to = p.spelling.encode() + b"::" + new.encode()
+                path.write_bytes(re.sub(full, to, src[:a]) + inner + re.sub(full, to, src[b:]))
+                if _parse(path, flags)[1]: path.write_bytes(src); skip.add((p.spelling, c.spelling)); continue
+                again = True; break
             hit = c, p, top; break
+        if again: n += 1; continue
         if hit is None: return n
         c, p, top = hit; a, b = c.extent.start.offset, _semi_end(src, c.extent.end.offset)
         if b == c.extent.end.offset: skip.add((p.spelling, c.spelling)); continue                # `struct Node {...} *head;`

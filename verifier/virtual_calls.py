@@ -30,6 +30,9 @@ What this rests on, and where it is checked:
       values before the constructor's function runs, and the original has not. So the struct of such a family gets a field `topstackv_strict`, which Surface.v's `dl_flds` refuses by its name: the older rule stays,
       where nothing uses a deleted pointer.
 
+- C8  (V102) A text (`topstack::Str`) is a plain value: a parameter, a result or a field of that type is copied over as it stands. A field has no first value in the original,
+      where C++ makes it empty; the copy's object starts with `topstack::Str()`, the same empty text. What the text's characters are, and that they still live, the checker follows in the copy.
+
 Losing `const` changes nothing: the compiler has checked it in the original, and two overloads that differ in it alone don't compile in the copy.
 
 Refused, each with its reason: see the `Refused` in `classes`, `members`, `method`, `built` and `visit`.
@@ -57,6 +60,7 @@ class Refused(Exception):
 
 def kids(c): return list(c.get_children())
 def canon(t): return t.get_canonical()
+def is_str(t): t = canon(t); return t.kind == TK.RECORD and t.spelling == "topstack::Str" and in_topstack(t.get_declaration())      # V102: a text, by value
 def noref(t): t = canon(t); return canon(t.get_pointee()) if t.kind in (TK.LVALUEREFERENCE, TK.RVALUEREFERENCE) else t
 def is_ref(t): return canon(t).kind in (TK.LVALUEREFERENCE, TK.RVALUEREFERENCE)
 def defn(c): return c.get_definition() or c
@@ -230,7 +234,11 @@ class Rewrite:
         """The field's first value, a literal."""
         t = canon(f.type); e = [k for k in kids(f) if k.kind.is_expression()]
         if not f.spelling or f.is_bitfield() or f.is_mutable_field(): raise Refused(f, "bit fields, `mutable` and unnamed fields aren't supported in a class with virtual functions")
-        if t.kind not in NUMBERS and not (t.kind == TK.POINTER and canon(t.get_pointee()).kind in NUMBERS | {TK.RECORD}): raise Refused(f, f"`{f.spelling}`: a class with virtual functions may only have numbers and pointers as fields so far")
+        if is_str(t) and all(k.kind == K.CALL_EXPR and k.extent.start.offset >= f.location.offset for k in e):                              # V102: it starts empty, here and there
+            if self.src[f.location.offset + len(f.spelling):f.extent.end.offset].strip(): raise Refused(f, f"write `topstack::Str {f.spelling};`: a text field starts empty, and a constructor may set it")
+            new = f"topstackv_{c.name}_{f.spelling}"; self.fields[f.hash] = new; self.back[new] = f.spelling; self.seen.add(f.location.offset)
+            return "topstack::Str()"
+        if t.kind not in NUMBERS and not (t.kind == TK.POINTER and canon(t.get_pointee()).kind in NUMBERS | {TK.RECORD}): raise Refused(f, f"`{f.spelling}`: a class with virtual functions may only have numbers and pointers as fields so far, and texts (`topstack::Str`)")
         if len(e) == 1 and e[0].kind == K.INIT_LIST_EXPR and len(kids(e[0])) == 1: e = kids(e[0])
         new = f"topstackv_{c.name}_{f.spelling}"
         self.fields[f.hash] = new; self.back[new] = f.spelling; self.seen.add(f.location.offset)
@@ -238,7 +246,7 @@ class Rewrite:
         if len(e) != 1 or not LITERAL.fullmatch(self.text(e[0])): raise Refused(f, f"give `{f.spelling}` a plain first value: `= {self.zero(t)};`")
         return self.text(e[0])
 
-    def zero(self, t): t = canon(t); return {TK.POINTER: "nullptr", TK.BOOL: "false", TK.DOUBLE: "0.0", TK.FLOAT: "0.0f"}.get(t.kind, "0")
+    def zero(self, t): t = canon(t); return {TK.POINTER: "nullptr", TK.BOOL: "false", TK.DOUBLE: "0.0", TK.FLOAT: "0.0f"}.get(t.kind, "topstack::Str()" if is_str(t) else "0")
 
     def method(self, c, d):
         m = Method(d, c); here = f"`{c.name}::{m.name}`"
@@ -275,13 +283,13 @@ class Rewrite:
         u = canon(t); r = "&" if u.kind == TK.LVALUEREFERENCE else ""
         if r: u = canon(u.get_pointee())
         name = re.sub(r"\b(?:const|__restrict) ?|\(anonymous namespace\)::", "", u.spelling).strip()
-        if u.kind in NUMBERS or result and not r and u.kind == TK.VOID: return name + r
+        if u.kind in NUMBERS or result and not r and u.kind == TK.VOID or not r and is_str(u): return name + r
         to = canon(u.get_pointee()) if u.kind == TK.POINTER else u
         d = defn(to.get_declaration()) if to.kind == TK.RECORD else None
         if d is not None and d.hash in self.cls and (r or u.kind == TK.POINTER) and not (r and (u.kind == TK.POINTER or result)): return self.cls[d.hash].tag + ("*" if u.kind == TK.POINTER else "&")
         if u.kind == TK.POINTER and not r and (to.kind in NUMBERS - CHARS or d is not None and in_file(d, self.path) and d.semantic_parent.kind in (K.TRANSLATION_UNIT, K.NAMESPACE)): return name.replace(" *", "*")
         if r and not result and d is not None and name.startswith("topstack::") and not self.mentions(u): return name + r
-        raise Refused(node, f"the type `{t.spelling}` isn't supported here, in a class with virtual functions: use numbers, pointers to numbers and to structs of this file, and buffers as `&`")
+        raise Refused(node, f"the type `{t.spelling}` isn't supported here, in a class with virtual functions: use numbers, texts (`topstack::Str`, by value), pointers to numbers and to structs of this file, and buffers as `&`")
 
     def shape(self, m):
         return "void" if m.new is not None else self.spell(m.d.result_type, m.d, True), [self.spell(p.type, p) for p in m.params], m.d.is_const_method()
@@ -535,7 +543,11 @@ class Rewrite:
             if f.hash in first:
                 at, e = first[f.hash]
                 if reads(e) & todo or calls_own(e): raise Refused(at, f"`{f.spelling}` is given a value that needs a field without one, or a method, before all fields are set (the order is the one the fields are declared in)")
-                if e.kind == K.INIT_LIST_EXPR and len(kids(e)) < 2: e = kids(e)[0] if kids(e) else None
+                if is_str(f.type) and e.kind == K.CALL_EXPR and e.referenced is not None and e.referenced.kind == K.CONSTRUCTOR and e.extent.start.offset == at.location.offset:      # C8: `name(n)`, where clang shows the whole of it
+                    a = list(e.get_arguments())
+                    if len(a) > 1: raise Refused(at, f"`{f.spelling}`: give a text field one text")
+                    e = a[0] if a else None
+                if e is not None and e.kind == K.INIT_LIST_EXPR and len(kids(e)) < 2: e = kids(e)[0] if kids(e) else None
                 if e is not None and (e.extent.start.offset >= e.extent.end.offset or not list(e.get_tokens())): e = None                                       # `value()`: zero
                 if e is not None: self.visit(e, (*up, at), how, out)
                 pieces += [f"topstackv_this{how}{self.fields[f.hash]} = ", (e.extent.start.offset, e.extent.end.offset) if e is not None else self.zero(f.type), "; "]
@@ -599,7 +611,7 @@ class Rewrite:
                 if d is ds[-1]:
                     strict = any(c.special for c in made)                                             # C7
                     parts += [at_line(made[0].d.location.line), f" struct {made[0].tag} {{ int topstackv_kind = 0; "]
-                    for f, v in (x for c in made for x in c.fields): parts += [at_line(f.location.line), f"{self.spell(f.type, f)} {self.fields[f.hash]} = {v}; "]
+                    for f, v in (x for c in made for x in c.fields): parts += [at_line(f.location.line), f"{self.spell(f.type, f)} {self.fields[f.hash]}" + ("; " if is_str(f.type) else f" = {v}; ")]
                     if strict: parts.append("int topstackv_strict = 0; ")
                     parts.append("};")
                 edits.append((d.extent.start.offset, end(d).end(), parts))

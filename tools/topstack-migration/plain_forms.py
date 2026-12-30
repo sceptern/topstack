@@ -157,7 +157,7 @@ def optionals(tu, src, path):
     M = re.compile(r"(?:const )?std::optional<(int|bool|char|double|float|long|unsigned int|unsigned long|long long)>(?: &)?")
     def opt(t):
         m = M.fullmatch(t.get_canonical().spelling); return m and m[1]
-    edits, kinds = [], set()
+    edits, kinds, ors = [], set(), set()
     if b"optional" not in src: return None
     parent = {}
     for c, p in _walk(tu.cursor): parent[(c.extent.start.offset, c.extent.end.offset, c.kind)] = p
@@ -197,16 +197,18 @@ def optionals(tu, src, path):
             seen.add((a, b))
             m = re.match(r"\s*\.\s*(has_value|value)\s*\(\s*\)", src[b:b + 40].decode(errors="replace"))
             if m: edits.append((b, b + len(m[0]), ".has" if m[1] == "has_value" else ".value"))
-            elif re.match(r"\s*\.\s*value_or\s*\(", after): return None
+            elif (m := re.match(rb"\s*\.\s*value_or\s*\(", src[b:b + 40])): edits += [(a, a, f"topstack_or_{opt(c.referenced.type).replace(' ', '_')}("), (b, b + len(m[0]), ", ")]; ors.add(opt(c.referenced.type))      # V102
             elif before.endswith("*") and re.match(r"\s*[;,)<>+\-*/%=!]", after) and re.search(r"(?:^|[(,=<>+\-*/%&|!;{]|return)\s*\*$", src[max(0, a - 12):a].decode(errors="replace")): edits += [(a - 1, a, ""), (b, b, ".value")]
             elif re.match(r"\s*(\)|&&|\|\||\?)", after) and re.search(r"(?:[(!]|&&|\|\|)\s*$", src[max(0, a - 6):a].decode(errors="replace")): edits.append((b, b, ".has"))
             else: return None
         if c.kind == K.CALL_EXPR and c.referenced is not None and c.referenced.kind in BODIES and _mine(c.referenced, path) and opt(c.type):
             after = src[c.extent.end.offset:c.extent.end.offset + 4].decode(errors="replace")
+            m = re.match(rb"\s*\.\s*value_or\s*\(", src[c.extent.end.offset:c.extent.end.offset + 40])
+            if m: a = c.extent.start.offset; b = c.extent.end.offset; edits += [(a, a, f"topstack_or_{opt(c.type).replace(' ', '_')}("), (b, b + len(m[0]), ", ")]; ors.add(opt(c.type)); kinds.add(opt(c.type)); continue
             if re.match(r"\s*\)", after) and re.search(r"(?:if|while)\s*\(\s*!?\s*$", src[max(0, c.extent.start.offset - 12):c.extent.start.offset].decode(errors="replace")): edits.append((c.extent.end.offset, c.extent.end.offset, ".has"))
     if not edits: return None
     first = min([c.extent.start.offset for c in _kids(tu.cursor) if _mine(c, path) and c.kind not in (K.USING_DIRECTIVE, K.USING_DECLARATION, K.INCLUSION_DIRECTIVE, K.MACRO_DEFINITION, K.MACRO_INSTANTIATION)])
-    edits.append((first, first, "".join(f"struct {name(T)} {{ bool has = false; {T} value = {zero.get(T, '0')}; }};\n" for T in sorted(kinds))))
+    edits.append((first, first, "".join(f"struct {name(T)} {{ bool has = false; {T} value = {zero.get(T, '0')}; }};\n" + (f"static {T} topstack_or_{T.replace(' ', '_')}({name(T)} o, {T} other) {{ if (o.has) {{ return o.value; }} return other; }}\n" if T in ors else "") for T in sorted(kinds))))
     return sorted(set(edits))
 
 
@@ -1147,7 +1149,7 @@ def default_args(tu, src, path):
             for i, p in enumerate(d.get_arguments()):
                 v = [x for x in _kids(p) if x.kind not in (K.TYPE_REF, K.NAMESPACE_REF, K.TEMPLATE_REF)]
                 if v: ps.append((i, p, v[-1]))
-        if not ps or not any("basic_string" in p.type.get_canonical().spelling for _, p, _ in ps) and not re.search(r"basic_string<|std::vector<", ds[0].result_type.get_canonical().spelling) or any(d.is_virtual_method() for d in ds if d.kind == K.CXX_METHOD): continue
+        if not ps or not any("basic_string" in p.type.get_canonical().spelling for _, p, _ in ps) and not re.search(r"basic_string<|std::vector<", ds[0].result_type.get_canonical().spelling) and len(ds) == 1 or any(d.is_virtual_method() for d in ds if d.kind == K.CXX_METHOD): continue
         text = {i: re.sub(r"^\s*=\s*", "", src[p.location.offset + len(p.spelling):p.extent.end.offset].decode()) for i, p, v in ps}
         n = len(list(ds[0].get_arguments())); first = min(text)
         if set(text) != set(range(first, n)) or any(not re.fullmatch(r'\s*(?:"(?:\\.|[^"\\\n])*"|-?[\d.]+\w*|true|false|\'(?:\\.|[^\'\\])\'|(?:std::)?string\(\)|\{\s*\})\s*', t) for t in text.values()): continue

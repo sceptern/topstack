@@ -184,7 +184,7 @@ p.cpp:9: PARALLEL: a task only reads what it didn't make: `total` is from outsid
 - **Refused for now:** parallel calls in methods and templates, `parallel_sum` of doubles, a recursive function that builds a
   tree in a `Scope` of the task (leave the `Scope` out, and the tree stays), and `--certificate` for such files.
 
-**Virtual functions (V91, V93).** You write ordinary `virtual` code, and it is certified as it is:
+**Virtual functions (V91, V93, V102).** You write ordinary `virtual` code, and it is certified as it is:
 
 ```cpp
 namespace {
@@ -210,7 +210,8 @@ virtual call tests the kind. The copy goes through the usual check; what you com
 - **The call itself needs an object:** `p->area()` is refused where `p` may be null, also if no `area` reads a field.
 - **The classes** are in one file, in an unnamed namespace, before the code that uses them: then nobody else can add an override. Any number of levels, abstract classes
   (`= 0`), empty destructors and bodies written outside the class are fine.
-- **Fields** are numbers and pointers. Each has a plain first value (`int r = 0;`), or every constructor sets it, in its list or in the first statements of its body.
+- **Fields** are numbers, pointers and (V102) texts, `topstack::Str name;`. A text starts empty, and a constructor may set it in its list or body. Parameters and results may be texts too, by value:
+  `virtual topstack::Str name() const`. Each other field has a plain first value (`int r = 0;`), or every constructor sets it, in its list or in the first statements of its body.
 - **Objects** are made with `topstack::make<C>(...)` and `if (!p) return;` right after it, with `C* p = topstack::heap_new<C>(...);`, or as a local `C x(...);`.
 - **A call** is a statement of its own on a named object: `int a = p->area();`, where `p` is a variable, a parameter or `this`. Read a pointer field into a variable and
   test it first. `Shape::area()` works too.
@@ -455,7 +456,8 @@ can only describe rules the checker has.
   as the largest value that a loop found. (V95) A recursive function that only reads a table keeps
   what is known about it: a depth-first search over a table of edges needs no tests. (V101) A loop variable
   that starts at a known number and moves in steps keeps its remainder: an odd `k` that goes up by 2 is never 0, and `a[i + 3]` is
-  in range for `for (int i = 0; i < 1024; i += 4)`. A buffer that comes from outside, or is filled from input, still needs
+  in range for `for (int i = 0; i < 1024; i += 4)`. (V102) Two variables that move at the same rate (`a[k] = b[i]; k++; i++;`), and one that moves whenever one of two others does (merge sort),
+  keep their distance. A buffer that comes from outside, or is filled from input, still needs
   one, and so do sums of stored values and indexes stored in linked nodes. It proves whole roots
   without pointers; a root that reads through pointers is Goose's. It has 300 s
   (`TOPSTACK_PROOF_SECONDS=900` gives it more) and 1.5 GB per file; running out proves nothing.

@@ -6,7 +6,7 @@
     p.get()  p.reset()  p.reset(q)        p   p = nullptr   p = q
     const std::unique_ptr<N>& p           N* p             (a parameter; a `&` that is not const stays one: N*& p)
 
-A node then lives until the Scope ends and not until its last owner lets go. So N may have no destructor of its own, and nothing may ask who owns it:
+A node then lives until the Scope ends and not until its last owner lets go. So N (and, V102, any class derived from it) may have no destructor of its own that does something, and nothing may ask who owns it:
 use_count, weak_ptr, release, custom deleters and enable_shared_from_this keep everything as it is."""
 import re
 import clang.cindex as cl
@@ -37,6 +37,16 @@ def _peel(e):
         return e
 
 
+def _quiet_family(u, path, flags):
+    """V102: every class of the file that has a base or is one is written there, and none has anything to do at its end."""
+    for c, _ in _walk(u.tu.cursor):
+        if c.kind not in (K.STRUCT_DECL, K.CLASS_DECL) or not c.is_definition() or not _mine(c, path): continue
+        bases = [k for k in _kids(c) if k.kind == K.CXX_BASE_SPECIFIER]
+        if any(not _mine(b.type.get_canonical().get_declaration(), path) for b in bases): return False
+        if (bases or any(k.kind == K.CXX_METHOD and k.is_virtual_method() for k in _kids(c))) and any(k.kind == K.DESTRUCTOR and not re.search(r"=\s*default\s*$|\{\s*\}\s*$", u.text(k)) for k in _kids(c)): return False
+    return True
+
+
 def smart_nodes(path, flags):
     src0 = path.read_bytes()
     code = re.sub(rb'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', b"", src0, flags=re.S)
@@ -48,7 +58,8 @@ def smart_nodes(path, flags):
     if total != len(re.findall(PTR.encode(), code)): return 0                       # arrays, deleters, const N
     for c, _ in _walk(u.tu.cursor):                                                  # N: a struct of the file with nothing to do at its end
         if c.kind in (K.STRUCT_DECL, K.CLASS_DECL) and c.is_definition() and _mine(c, path) and c.spelling in {n.split("::")[-1] for n in names}:
-            if any(k.kind == K.DESTRUCTOR and not re.search(r"=\s*default|\{\s*\}", u.text(k)) or k.kind == K.CXX_BASE_SPECIFIER or k.kind == K.CXX_METHOD and k.is_virtual_method() for k in _kids(c)): return 0
+            if any(k.kind == K.DESTRUCTOR and not re.search(r"=\s*default|\{\s*\}", u.text(k)) for k in _kids(c)): return 0
+            if any(k.kind == K.CXX_BASE_SPECIFIER or k.kind == K.CXX_METHOD and k.is_virtual_method() for k in _kids(c)) and not _quiet_family(u, path, flags): return 0
             names.discard(c.spelling)
     if any("::" not in n and n for n in names): return 0
     # 1. moves, each a statement's own

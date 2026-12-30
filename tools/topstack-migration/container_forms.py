@@ -97,6 +97,9 @@ def _filled(u, x, e, ind):
     m = re.fullmatch(r"(?:std::vector\s*<.*?>\s*)?(?:\{\s*\}|\(\s*\))", t, re.S)
     if m: return []
     args = _parts(e)
+    if args is None and t.startswith("{"):                                          # V102: `x = {v.begin(), v.end()}`: a range in braces
+        z = next((list(k.get_arguments()) for k, _ in _walk(e) if k.kind == K.CALL_EXPR and k.spelling == "vector" and len(list(k.get_arguments())) >= 2), [])[:2]
+        if len(z) == 2 and _span(u, *z): args = z
     r = next((k for k, _ in _walk(e) if k.kind == K.CALL_EXPR and re.match(r"std::vector\s*<", u.text(k)) and len(list(k.get_arguments())) >= 2), None)
     span = _span(u, *list(r.get_arguments())[:2]) if r is not None else _span(u, *args) if args and len(args) == 2 else None
     if span:
@@ -174,6 +177,17 @@ def _call(u, c):
         b = re.fullmatch(r"(.*?)\breturn\s+([^;]*?)\s*;\s*", L[2], re.S)
         if not b or re.search(r"\breturn\b", b[1]): return None
         return [(*_whole(u, c), _loop(u, i, "0", _size(s[0], s[2]), f"{L[1][0]} {L[0][0]} = {s[0]}[{i}]; {b[1].strip()} {to(b[2])}".replace("  ", " ")))]
+    if w in ("set_intersection", "set_union", "set_difference", "set_symmetric_difference", "merge") and whole and len(a) == 5:      # V102: two sorted vectors, read side by side
+        s, t = _span(u, a[0], a[1]), _span(u, a[2], a[3]); m = re.fullmatch(rf"std::back_inserter\(\s*({PLACE})\s*\)", u.text(a[4]).strip())
+        if s is None or t is None or m is None or _sq(m[1]) in (_sq(s[0]), _sq(t[0])): return None
+        i, j, n, k = (fresh(u.src, x) for x in ("i", "j", "n", "m")); A, B, r = s[0], t[0], m[1]
+        one, two = (lambda x: f"{r}.push_back({A}[{i}]); " if x else "")(w != "set_intersection"), (lambda x: f"{r}.push_back({B}[{j}]); " if x else "")(w in ("set_union", "set_symmetric_difference", "merge"))
+        both = f"{r}.push_back({A}[{i}]); {i}++;" + ("" if w == "merge" else f" {j}++;") if w in ("set_intersection", "set_union", "merge") else f"{i}++; {j}++;"
+        out = (f"int {i} = {_int(_size(A, s[1]))};{nl}int {j} = {_int(_size(B, t[1]))};{nl}int {n} = {_int(_size(A, s[2]))};{nl}int {k} = {_int(_size(B, t[2]))};{nl}"
+               f"while ({i} < {n} && {j} < {k}) {{ if ({A}[{i}] < {B}[{j}]) {{ {one}{i}++; }} else if ({B}[{j}] < {A}[{i}]) {{ {two}{j}++; }} else {{ {both} }} }}")
+        if one: out += f"{nl}while ({i} < {n}) {{ {one}{i}++; }}"
+        if two: out += f"{nl}while ({j} < {k}) {{ {two}{j}++; }}"
+        return [(*_whole(u, c), out)]
     if w == "for_each" and whole and len(a) == 3:
         s = _span(u, a[0], a[1]); f = _strip(a[2])
         if s is None or f.kind != K.DECL_REF_EXPR or f.referenced is None or f.referenced.kind != K.FUNCTION_DECL: return None
@@ -193,6 +207,12 @@ def _call(u, c):
 def _decl(u, d):
     """A declaration of a vector whose start has another form."""
     p = u.parent.get(nid(d))
+    if _str(d.type) and d.type.kind not in (TK.LVALUEREFERENCE, TK.RVALUEREFERENCE) and p is not None and p.kind == K.DECL_STMT and len(_kids(p)) == 1 and u.up(p) is not None and u.up(p).kind == K.COMPOUND_STMT and not re.search(r"\b(?:static|const)\b", u.text(p)):
+        c = next((k for k, _ in _walk(d) if k.kind == K.CALL_EXPR and k.spelling == "basic_string" and len([z for z in k.get_arguments() if u.text(z)]) == 2), None)      # V102: `std::string s(n, c);`
+        a = [z for z in c.get_arguments() if u.text(z)] if c is not None else []
+        if len(a) == 2 and re.match(rf"(?:std::)?string\s+{d.spelling}\s*\(", u.text(d)) and a[0].type.get_canonical().kind in (TK.INT, TK.UINT, TK.LONG, TK.ULONG) and a[1].type.get_canonical().kind in (TK.CHAR_S, TK.INT) and no_effects(a[1]):
+            i, n = fresh(u.src, "i"), fresh(u.src, "n"); nl = "\n" + _indent_at(u.src, p.extent.start.offset)
+            return [(*_whole(u, p), f"std::string {d.spelling};{nl}int {n} = static_cast<int>({u.text(a[0])});{nl}for (int {i} = 0; {i} < {n}; {i}++) {{ {d.spelling} += static_cast<char>({u.text(a[1])}); }}")]
     T = _vec(d.type)
     if T is None or d.type.kind in (TK.LVALUEREFERENCE, TK.RVALUEREFERENCE) or p is None or p.kind != K.DECL_STMT or len(_kids(p)) != 1: return None
     t = u.text(d); ind = _indent_at(u.src, p.extent.start.offset); nl = "\n" + ind

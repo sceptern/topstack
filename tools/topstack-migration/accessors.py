@@ -133,19 +133,30 @@ def vector_members(path, flags):
         for k, e, x, y in inits:
             T = _vector(k.referenced.type) if k.referenced is not None else None
             t = src[k.extent.start.offset:y].decode(); inner = src[x:y].decode().strip()
+            if T is not None and re.match(r"std::vector<(?!std::vector)", T) and inner.startswith("(") and inner[1:-1].strip():      # V102: a matrix
+                a = [x for x in _strip(e).get_arguments() if _txt(src, x)] if _strip(e).kind == K.CALL_EXPR else []; w = inner[1:-1].strip(); h = f"this->{k.spelling}" if any(q.spelling == k.spelling for q in f.get_arguments()) else k.spelling
+                if len(a) == 2 and _vector(a[0].type) is None or len(a) == 1 and _vector(a[0].type) is not None: moved.append(f"{h}.assign({w});" if len(a) == 2 else f"{h} = {w};"); continue
             if T is None or T.startswith("std::vector<"): left.append(t); continue        # (rows have rules of their own)
             call = _strip(e); args = [a for a in call.get_arguments() if _txt(src, a)] if call.kind == K.CALL_EXPR else None
             el = {"int": "0", "bool": "false", "char": "'\\0'", "double": "0.0", "float": "0.0f", "long": "0L", "unsigned int": "0u", "unsigned long": "0ul", "unsigned char": "0"}.get(T)
             if el is None and T.endswith("*"): el = "nullptr"
             if el is None: el = T + "{}"
             if inner in ("()", "{}"): continue
+            here = f"this->{k.spelling}" if any(q.spelling == k.spelling for q in f.get_arguments()) else k.spelling
             if call.kind == K.CALL_EXPR and call.referenced is not None and call.referenced.kind != K.CONSTRUCTOR:     # V100: `values(up_to(n, 1))` is what that function returns, not n ones
                 if not re.fullmatch(r"\((.*)\)", inner, re.S): bad = True; break
-                moved.append(f"{k.spelling} = {inner[1:-1].strip()};"); continue
-            if args is None or not inner.startswith("(") or not 1 <= len(args) <= 2: bad = True; break
-            if not re.fullmatch(r"(?:const )?(?:unsigned |signed )?(?:int|long|long long|short|char|unsigned|size_t)", _strip(args[0]).type.get_canonical().spelling): bad = True; break
+                moved.append(f"{here} = {inner[1:-1].strip()};"); continue
+            whole = inner[1:-1].strip()
+            if inner.startswith("{") and (args is None or not args or _vector(args[0].type) is None or len(args) > 1) and whole:      # V102: `t{1, 2, 3}`, `t(v)`, `t(v.begin(), v.end())`: what `t = ..;` does in the body
+                moved.append(f"{here} = {{{whole}}};"); continue
+            if args is None or not inner.startswith(("(", "{")) or not 1 <= len(args) <= 2: bad = True; break
+            if len(args) == 1 and _vector(args[0].type) is not None: moved.append(f"{here} = {whole};"); continue
+            if not inner.startswith("("): bad = True; break
+            if not re.fullmatch(r"(?:const )?(?:unsigned |signed )?(?:int|long|long long|short|char|unsigned|size_t)", _strip(args[0]).type.get_canonical().spelling):
+                if len(args) == 2: moved.append(f"{here} = std::vector<{T}>({whole});"); continue
+                bad = True; break
             v = _txt(src, args[1]) if len(args) == 2 else el; n = fresh(src, "n"); j = fresh(src, "k")
-            moved += [f"int {n} = static_cast<int>({_txt(src, args[0])});", f"for (int {j} = 0; {j} < {n}; ++{j}) {{ {k.spelling}.push_back({v}); }}"]
+            moved += [f"int {n} = static_cast<int>({_txt(src, args[0])});", f"for (int {j} = 0; {j} < {n}; ++{j}) {{ {here}.push_back({v}); }}"]
         if bad or not moved: continue
         if any(re.search(rf"\b{re.escape(k.spelling)}\b", t.split('(', 1)[-1]) for k, e, x, y in inits if (_vector(k.referenced.type) or 'std::vector<').startswith('std::vector<') is False for t in left): continue      # one that reads the vector
         ind = _indent_at(src, f.extent.start.offset) + "    "
@@ -159,7 +170,7 @@ def vector_members(path, flags):
 
 
 # ---------------------------------------------------------------- accessors
-PURE = {K.DECL_REF_EXPR, K.MEMBER_REF_EXPR, K.INTEGER_LITERAL, K.CHARACTER_LITERAL, K.CXX_BOOL_LITERAL_EXPR, K.FLOATING_LITERAL, K.PAREN_EXPR, K.UNEXPOSED_EXPR,
+PURE = {K.CXX_NULL_PTR_LITERAL_EXPR, K.DECL_REF_EXPR, K.MEMBER_REF_EXPR, K.INTEGER_LITERAL, K.CHARACTER_LITERAL, K.CXX_BOOL_LITERAL_EXPR, K.FLOATING_LITERAL, K.PAREN_EXPR, K.UNEXPOSED_EXPR,
         K.ARRAY_SUBSCRIPT_EXPR, K.CXX_THIS_EXPR, K.CXX_STATIC_CAST_EXPR, K.CSTYLE_CAST_EXPR, K.TYPE_REF, K.NAMESPACE_REF, K.CXX_FUNCTIONAL_CAST_EXPR}
 
 
@@ -169,7 +180,7 @@ def _pure(c, src):
         if x.kind in PURE: continue
         if x.kind == K.BINARY_OPERATOR and not re.search(r"(?<![=!<>])=(?!=)", _txt(src, x)): continue
         if x.kind == K.UNARY_OPERATOR and not re.search(r"\+\+|--", _txt(src, x)): continue
-        if x.kind == K.CALL_EXPR and x.spelling in ("operator[]", "size") and x.referenced is not None and _library(x.referenced): continue
+        if x.kind == K.CALL_EXPR and x.spelling in ("operator[]", "size", "empty") and x.referenced is not None and _library(x.referenced): continue
         return False
     return True
 
@@ -289,6 +300,17 @@ def _unused(path, flags):
     return len(edits)
 
 
+def _asks(f, src):
+    """V102: `bool empty() const { return v.empty(); }`: a number or an answer about a container of the class. Written where it is asked,
+    so that what the answer means is known there: `while (!s.empty()) s.pop();`."""
+    if f.is_virtual_method() or f.is_static_method() or f.semantic_parent.kind == K.CLASS_TEMPLATE or f.result_type.get_canonical().kind not in (TK.BOOL, TK.INT, TK.UINT, TK.LONG, TK.ULONG) or f.spelling.startswith("operator"): return False
+    e = _returned(f, src)
+    if e is None or len(_txt(src, e)) > 60 or not _pure(e, src): return False
+    if f.result_type.get_canonical().kind == TK.BOOL and re.fullmatch(r"!\s*(?:this->)?\w+|(?:this->)?\w+\s*[!=]=\s*(?:nullptr|NULL)|(?:nullptr|NULL)\s*[!=]=\s*(?:this->)?\w+", _txt(src, e).strip()): return any(x.type.get_canonical().kind == TK.POINTER for x, _ in _walk(e) if x.kind == K.MEMBER_REF_EXPR)
+    return any(x.kind == K.CALL_EXPR and x.spelling in ("size", "empty") for x, _ in _walk(e)) and not any(x.kind == K.CALL_EXPR and x.spelling == "operator[]" for x, _ in _walk(e)) \
+        and _strip(e).type.get_canonical().kind == f.result_type.get_canonical().kind or f.result_type.get_canonical().kind == TK.INT and re.fullmatch(r"(?:static_cast<int>\(|\(int\)\s*)?\w+\.size\(\)\)?", _txt(src, e)) is not None
+
+
 def _accessors(path, flags):
     done = 0
     while done < 300:
@@ -299,6 +321,7 @@ def _accessors(path, flags):
             if f.kind in (K.CXX_METHOD, K.FUNCTION_DECL) and f.is_definition() and _mine(f, path) and f.result_type.get_canonical().kind == TK.LVALUEREFERENCE:
                 e = _returned(f, src)
                 if e is not None and _pure(e, src): defs[f.canonical.hash] = (f, e)
+            elif f.kind == K.CXX_METHOD and f.is_definition() and _mine(f, path) and _asks(f, src): defs[f.canonical.hash] = (f, _returned(f, src))
         if not defs: return done
         spans = [(f.extent.start.offset, f.extent.end.offset, f.semantic_parent) for f, _ in _walk(tu.cursor)
                  if f.kind in (K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR) and f.is_definition() and _mine(f, path)]
@@ -334,7 +357,7 @@ def _accessors(path, flags):
             t = _written(f, e, src, obj, texts)
             if t is None: continue
             a, b = c.extent.start.offset, c.extent.end.offset
-            edit = [(a, b, t if re.fullmatch(r"[\w.]+(\[[^\[\]]*\])?", t) or _strip(e).kind != K.UNARY_OPERATOR else f"({t})")]
+            edit = [(a, b, t if re.fullmatch(r"[\w.]+(\[[^\[\]]*\])?", t) or _strip(e).kind not in (K.UNARY_OPERATOR, K.BINARY_OPERATOR, K.CONDITIONAL_OPERATOR) else f"({t})")]
             cls = f.semantic_parent if f.kind == K.CXX_METHOD else None
             if cls is not None and not any(s <= a < z and p.canonical == cls.canonical for s, z, p in spans):
                 specs = [k for k in _kids(cls) if k.kind == K.CXX_ACCESS_SPEC_DECL]

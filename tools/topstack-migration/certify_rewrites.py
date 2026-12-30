@@ -882,7 +882,7 @@ def cin_locals(path, flags):
         if head not in (["std", "::", "cin"], ["cin"]): continue
         v = _strip(a[1])
         if v.kind != K.DECL_REF_EXPR or v.referenced is None or v.referenced.kind != K.VAR_DECL: continue
-        if v.type.get_canonical().kind != cl.TypeKind.INT: continue
+        if v.type.get_canonical().kind != cl.TypeKind.INT or re.match(r"topstack_in[\d_]*$", v.spelling): continue
         ls = src.rfind(b"\n", 0, c.extent.start.offset) + 1
         ind = re.match(rb"[ \t]*", src[ls:]).group(0).decode()
         nm = f"topstack_in{n}"; n += 1
@@ -2483,8 +2483,8 @@ def flat_namespaces(path, flags):
         # declarations of one function or type (a prototype, then its body) are one name
         ident = c.canonical.hash if c.canonical is not None else c.hash
         if c.kind in (K.FUNCTION_DECL, K.FUNCTION_TEMPLATE):
-            # overloads in different namespaces would merge: refuse any second function by that name
-            ident = (c.canonical.hash, )
+            # overloads in different namespaces would merge: refuse those. V102: those of one namespace stay what they are
+            ident = ("in", c.semantic_parent.get_usr() or c.semantic_parent.kind.name)
         names.setdefault(key, set()).add(ident)
     if any(len(v) > 1 for v in names.values()): return 0
     edits = []

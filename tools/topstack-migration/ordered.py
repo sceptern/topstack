@@ -31,6 +31,20 @@ def _kind(t):
     return m[1] if m else None
 
 
+def _value_struct(d, path):
+    """V102: numbers and texts (and structs of them), made without arguments: with texts in it too, one is a value like any other."""
+    if _plain_struct(d.type): return True
+    if any(k.kind in (K.CXX_BASE_SPECIFIER, K.DESTRUCTOR) or k.kind == K.CXX_METHOD and k.is_virtual_method() for k in _kids(d)): return False
+    news = [k for k in _kids(d) if k.kind == K.CONSTRUCTOR]
+    if news and not any(not list(k.get_arguments()) for k in news): return False
+    for k in _kids(d):
+        if k.kind != K.FIELD_DECL: continue
+        t = k.type.get_canonical(); e = t.get_declaration()
+        if _scalar(t) or t.spelling.startswith("std::basic_string<char") or t.kind == TK.ENUM: continue
+        if t.kind != TK.RECORD or e is None or not _mine(e, path) or not _value_struct(e, path): return False
+    return True
+
+
 _AT = """// where k is, or would go, in the order of the keys
 static int topstack_at_{N}(const std::vector<{E}>& m, {P} k) {{
     int lo = 0;
@@ -162,7 +176,7 @@ def _convert(u, path, kd):
             elif x == "string": T.append(("std::string", "const std::string&", '""'))
             else:
                 d = next((c for c, _ in _walk(u.tu.cursor) if c.kind in (K.STRUCT_DECL, K.CLASS_DECL) and c.is_definition() and c.spelling == x and _mine(c, path)), None)
-                if d is None or a.index(x) == 0 or not _plain_struct(d.type) or not ismap: raise Refuse(f"of `{x}`")
+                if d is None or a.index(x) == 0 or not _value_struct(d, path) or not ismap: raise Refuse(f"of `{x}`")
                 T.append((x, f"const {x}&", x + "{}"))
         N = "_".join(re.sub(r"\W+", "_", x) for x in a)
         info[a] = (N, T)

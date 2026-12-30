@@ -109,6 +109,7 @@ def _one(u, path, T):
             if not mine(t):
                 if re.search(r"std::vector<std::vector<" + re.escape(T) + r"\b", t.get_canonical().spelling): raise Refuse("inside another type")
                 continue
+            if c.kind in (K.TYPEDEF_DECL, K.TYPE_ALIAS_DECL) and not any(x.kind == K.TYPE_REF and x.referenced is not None and x.referenced.canonical.hash == c.canonical.hash and _mine(x, path) for x, _ in _walk(u.tu.cursor)): continue      # V102: a name nothing uses any more
             if c.kind not in (K.VAR_DECL, K.PARM_DECL, K.FIELD_DECL): raise Refuse("a result or a name for the type")
             if c.kind == K.VAR_DECL and (p.kind not in (K.DECL_STMT,) or len(_kids(p)) != 1): raise Refuse("declared with others, or at file scope")
             a, b = typed(c, c.extent.start.offset); edits.append((a, b, R))

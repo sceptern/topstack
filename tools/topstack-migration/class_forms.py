@@ -68,6 +68,7 @@ def one_constructor(path, flags):
                     v = u.up(c); ds = u.parent.get(nid(v)) if v is not None else None
                     if v is None or v.kind != K.VAR_DECL or ds is None or ds.kind != K.DECL_STMT or len(_kids(ds)) != 1 or v.type.get_canonical().get_declaration().hash != cls.hash or u.up(ds) is None or u.up(ds).kind != K.COMPOUND_STMT: ok = False; break
                     t = src[v.location.offset + len(v.spelling):v.extent.end.offset].decode().strip()
+                    if not t and all("=" in x for x in cr._split_top(params.strip()[1:-1])): t = "(" + ", ".join(x.split("=", 1)[1].strip() for x in cr._split_top(params.strip()[1:-1])) + ")"      # V102: `C x;` of C(long v = 0)
                     if not re.match(r"[({]", t) or "static" in u.text(ds).split(): ok = False; break
                     lo, hi = _whole(u, ds); ed.append((lo, hi, f"{cls.spelling} {v.spelling};\n{_indent_at(src, lo)}{v.spelling}.{nm}({t[1:-1].strip()});"))
                 if not ok: break

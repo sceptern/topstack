@@ -119,6 +119,43 @@ let squared c b =
   ex c; st b;
   (List.sort_uniq compare !sq, List.sort_uniq compare !others, List.sort_uniq compare !steps)
 
+(* V102: `k = l; i = 0; while (i < n) { a[k] = ..; k++; i++; }`: how far each variable of the loop moves, when every assignment to it
+   in the body adds the same number *)
+let moves b =
+  let t = Hashtbl.create 17 in
+  let rec strip e = match e with EMod (_, _, a) -> strip a | _ -> e in
+  let step x e = match strip e with
+    | EWrap (AAdd, a, EConst z) | EArith (AAdd, a, EConst z) | EBin (AAdd, a, EConst z) | EAdd (a, EConst z) when strip a = EVar x -> Some z
+    | EWrap (ASub, a, EConst z) | EArith (ASub, a, EConst z) | EBin (ASub, a, EConst z) when strip a = EVar x -> Some (Zbig.neg z)
+    | _ -> None in
+  let rec st s = match s with
+    | SSeq (a, b) | SIf (_, a, b) -> st a; st b
+    | SWhile (_, b) | SOwner (_, _, _, b) | SInputOr (_, b) -> st b
+    | SAssign (x, e) -> Hashtbl.replace t x (match step x e, Hashtbl.find_opt t x with
+        | Some z, None -> Some z | Some z, Some (Some y) when z = y -> Some z | _ -> None)
+    | _ -> () in
+  st b;
+  List.filter (fun x -> Hashtbl.mem t x) (mods b) |> List.sort_uniq compare
+  |> List.filter_map (fun x -> match Hashtbl.find t x with Some z when Zbig.sign z <> 0 -> Some (x, z) | _ -> None)
+
+(* What is known before the loop about such a [p], said of [p - (q - q0)] for another one [q] that moves as far and starts at [q0]
+   (`k + n <= 8` becomes `k - i + n <= 8`), and of [p - (q - q0) - (r - r0)], for two that share the way of p (a merge). *)
+let together d ms b =
+  let mv = moves b in
+  if List.length mv < 2 || List.length mv > 8 then [] else
+  let start = List.filter (fun (a, _) -> match a with AV x -> List.mem_assoc x mv | _ -> false) (solves d ms ms) in
+  fmap (fun (p, zp) ->
+    let about = List.filter (fun (_, (_, ts)) -> List.mem_assoc (AV p) ts && List.length ts <= 6) d in
+    if about = [] || List.length about > 24 then [] else
+    let off = List.filter_map (fun (a, l) -> match a with
+      | AV q when q <> p -> let zq = List.assoc q mv in
+        if zq = zp then Some (AV q, subl (atl a) l) else if zq = Zbig.neg zp then Some (AV q, subl l (atl a)) else None
+      | _ -> None) start in
+    let ways = List.map (fun (a, l) -> ([a], l)) off
+      @ (if List.length off > 4 then [] else fmap (fun (a, l) -> List.filter_map (fun (b, m) -> if a < b then Some ([a; b], addl l m) else None) off) off) in
+    fmap (fun (e, (z, ts)) -> fmap (fun (qs, l) ->
+      if List.exists (fun q -> List.mem_assoc q ts) qs then [] else [(e, subl (z, ts) (scalel (List.assoc (AV p) ts) l))]) ways) about) mv
+
 (* what the loop [s] has to know: about the variables in it, and those that the ones it changes are compared with *)
 let own_facts ops s extra d =
   let own = Hashtbl.create 97 in
@@ -247,7 +284,7 @@ let rec an way flags trk pt cx ops ln ds h path s : anr * hint =
           @ (if x <> None || List.length ms > 16 then [] else
              List.filter_map (fun m -> match m with AV _ -> Some (if u then ge (atl a) (atl m) else ge (atl m) (atl a)) | _ -> None) ms)
         | _ -> []) mine) in
-    let seed o d = seeds d o ms bs @ ends d @ rooty d @ news d in
+    let seed o d = seeds d o ms bs @ ends d @ rooty d @ news d @ List.filter (ent d) (together d ms b) in
     if cx <> None || ds = [] then invariant way path flags run seed ds else
     let pre = norm flags (List.map (own_facts ops s (reads c)) ds) in
     let (r, hint) = reuse way path pre (fun () -> invariant way path flags run seed pre) in

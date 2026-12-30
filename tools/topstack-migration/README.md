@@ -307,9 +307,22 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
   unsigned number beside an `unsigned` gets the cast that C++ does by itself.
 - (V101) **Fixed, wrong output, in every version since `chain_reads`:** `x += p->next ? p->next->v : 5;` and `if (p->next && p->next->v > 2) .. else ..` did nothing when `p->next` was null: the whole statement
   was put under a null test. Found by random programs (`topstack_proofs/experiments/migration/globalfuzz.py`). In an `if`, only the test is rewritten: its branches may change the pointer.
+- (V102) **Objects that hold a vector and are used like numbers** (`value_objects.py`): a matrix, polynomial or big number class. Its operators get names, a function that gives such an object back fills the
+  caller's (`P r = f(a);` is `P r; f(a, r);`), a copy goes through the fields, one object given twice to a call is copied, and `a.add(1).add(2);` is two statements. A class with a destructor, a copy constructor or
+  a constructor that prints keeps its vector. `class C : public std::vector<T>` has the vector as a field.
+- (V102) **Class families behind smart pointers** (`smart_nodes.py`): `std::vector<std::unique_ptr<Shape>>` with virtual methods, also ones that give a text back, when no destructor does anything. A reference that is
+  always given `*p` is a pointer.
+- (V102) **Structs in structs** (`nested_values.py`): `struct Emp { std::string name; Date hired; };` in a vector, and a map whose values are such structs, are written out field by field. `std::tuple` with `tie`, `get`
+  and names is a struct; a recursive function that gives a struct of numbers back fills the caller's numbers.
+- (V102) `conditions.py`: `if (auto x = f())`, `if (init; test)`, `while (T x = f())`, `std::cin >>` for every kind of number and in chains, `i < std::max(a, b)` in a loop. `common_texts.py`: `std::count`, `std::equal`
+  with `rbegin`, `std::next_permutation` and others over a whole text, a pointer to a vector or text as a parameter, functions that only give literals back, a stream that is always `std::cout`, spaces as in `v.begin( )`.
+- (V102) `common_uses.py` lists the rest (matrices: `matrices.py`): lambdas with names, tables of test cases, `friend` and `static` functions of a class, `std::bitset`, maps and sets with first values. Templates that call
+  themselves are written out for each type.
+- (V102) **Fixed, wrong output:** `v.emplace_back(new T)` on a vector of smart pointers became a `heap_new`, which the smart pointer then freed with `delete`: the program crashed at its end.
+  `algos.py` took `static_cast` for `static`.
 
 Not converted: arrays of `std::complex`; iterators kept in variables across changes, `splice`; pointer arithmetic on arrays (`a + k`
-handed on); exceptions; some templates; virtual functions; `std::map` with a comparison of its own.
+handed on); `try` and `catch`; some templates; destructors that do something in a class with virtual functions; rows of different lengths that recursion fills; `std::map` with a comparison of its own.
 
 Every rewrite keeps the program's behaviour, except that a failed `push` or an added null test
 stops where the original would run out of memory or crash. The tool still adds null tests for

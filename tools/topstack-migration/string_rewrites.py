@@ -487,6 +487,7 @@ class Strs:
             return
         if c.spelling in ("operator==", "operator!=", "operator<", "operator>", "operator<=", "operator>=", "operator<=>", "operator[]", "size", "at", "back", "front",
                           "pop_back", "clear", "empty", "begin", "end", "vector", "~vector", "operator=", "endl"): return
+        if c.spelling == "heap_new" and all(not _strict(a.type) or _peel(a).kind == K.DECL_REF_EXPR for a in args): return       # V102: a constructor of the file gets it (common_texts.new_texts names it first)
         if any(_strict(a.type) for a in args) and not self.outside(c, p, args): self.no(c, f"a string passed to `{c.spelling}`")
 
     def print_(self, c):

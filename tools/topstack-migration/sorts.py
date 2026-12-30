@@ -170,7 +170,7 @@ def _one(u, c, path):
     e = _elem(o.type); T = e.spelling; ec = e.get_canonical(); num = ec.kind not in (TK.RECORD, TK.POINTER)
     if ec.kind == TK.POINTER or re.search(r"[<(]", T.replace("std::basic_string<char>", "")) and not T.startswith("std::basic_string"): return None
     if T.startswith("std::basic_string") or ec.spelling.startswith("std::basic_string<char>"): T = "std::string"
-    x, y, body = "a", "b", None
+    x, y, body = "a", "b", None; caught = []
     if len(a) == 2:
         if num: return None                                                  # vectors_to_bufs has the short form
         body = "return a < b;"
@@ -194,7 +194,9 @@ def _one(u, c, path):
         else:
             f = next((k for k, _ in _walk(a[2]) if k.kind == K.LAMBDA_EXPR), None)
             if f is not None:
-                m = re.match(r"\[\s*\]\s*\(\s*([^()]*?)\s*\)\s*(?:->\s*bool\s*)?\{(.*)\}\s*$", u.text(f), re.S)
+                caught = _caught(u, f, o)
+                if caught is None: return None
+                m = re.match(r"\[[^\]]*\]\s*\(\s*([^()]*?)\s*\)\s*(?:->\s*bool\s*)?\{(.*)\}\s*$", u.text(f), re.S)
                 if not m: return None
                 ps = [p.strip() for p in m[1].split(",")]
                 if len(ps) != 2: return None
@@ -213,6 +215,7 @@ def _one(u, c, path):
     v, n = r; n = f"static_cast<int>({v}.size())" if n is None else f"static_cast<int>({n})"
     _N[0] += 1; k = str(_N[0]); fill = lambda z: z.format(T=T, a=x, b=y, body=" ".join(body.split())).replace("@", k)
     text = fill(SORT.split("static void topstack_insert_@")[0] + STABLE) if c.spelling == "stable_sort" else fill(SORT + QUICK)
+    if caught: text = _with_caught(text, k, caught)
     f = u.fn(c)
     while f is not None and f.semantic_parent is not None and f.semantic_parent.kind in (K.CLASS_DECL, K.STRUCT_DECL): f = f.semantic_parent      # a method: before its class
     if f is None: return None
@@ -220,4 +223,41 @@ def _one(u, c, path):
     while at > 0 and u.src[at - 1:at] != b"\n": at -= 1
     s0, s1 = _whole(u, c)
     if at > s0: return None
-    return sorted([(at, at, text + "\n"), (s0, s1, f"topstack_sort_{k}({v}, {n});")])
+    return sorted([(at, at, text + "\n"), (s0, s1, f"topstack_sort_{k}({v}, {n}{''.join(', ' + z for _, z in caught)});")])
+
+
+def _caught(u, f, o):
+    """V102: [(its type as a parameter, its name)] of the locals around it that the lambda f reads; None when one has no form as a parameter,
+    or is the vector o that is being sorted."""
+    head = re.match(r"\[([^\]]*)\]", u.text(f))
+    if head is None or re.search(r"\bthis\b|=.*=|\w\s*=", head[1]): return None
+    a, b = f.extent.start.offset, f.extent.end.offset; got = {}
+    for x, _ in _walk(f):
+        if x.kind == K.CXX_THIS_EXPR or x.kind == K.MEMBER_REF_EXPR and not _kids(x): return None                      # a field of the object around it
+        if x.kind != K.DECL_REF_EXPR or x.referenced is None or x.referenced.kind not in (K.VAR_DECL, K.PARM_DECL): continue
+        d = x.referenced
+        if a <= d.location.offset < b or u.fn(d) is None or d.spelling in got: continue
+        if o.referenced is not None and d.canonical.hash == o.referenced.canonical.hash: return None
+        t = d.type.get_canonical()
+        if t.kind == TK.LVALUEREFERENCE: t = t.get_pointee().get_canonical()
+        s = re.sub(r"^const ", "", t.spelling)
+        if t.kind not in (TK.RECORD, TK.POINTER, TK.CONSTANTARRAY, TK.UNEXPOSED, TK.INCOMPLETEARRAY, TK.VARIABLEARRAY): got[d.spelling] = s
+        elif s.startswith("std::basic_string<char>"): got[d.spelling] = "const std::string&"
+        elif s.startswith("std::vector<"):
+            e = t.get_template_argument_type(0).get_canonical().spelling
+            if e.startswith("std::basic_string<char>"): e = "std::string"
+            elif re.search(r"[<(*]", e): return None
+            got[d.spelling] = f"const std::vector<{e}>&"
+        else: return None
+    return [(t, n) for n, t in got.items()]
+
+
+def _with_caught(text, k, caught):
+    """The functions of a sort hand what the comparison reads on to it."""
+    from certify_rewrites import _match_paren
+    out, at = "", 0
+    for m in re.finditer(rf"topstack_(less|insert|split|sift|part|sort)_{k}\(", text):
+        e = _match_paren(text, m.end() - 1) - 1; line = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
+        made = re.fullmatch(r"static (?:bool|void|int) ", line) is not None
+        out += text[at:e] + "".join(f", {t} {'' if m[1] == 'less' else 'topstack_'}{n}" if made else f", topstack_{n}" for t, n in caught); at = e
+    return out + text[at:]

@@ -21,7 +21,7 @@ def _lambda(u, e):
     if f is None: return None
     m = re.match(r"\[[^\]]*\]\s*\(([^()]*)\)\s*(?:mutable\s*)?(?:->\s*[\w: ]+)?\s*\{(.*)\}\s*$", u.text(f), re.S)
     ps = [k for k in _kids(f) if k.kind == K.PARM_DECL]
-    if not m or not ps or "static" in m[2]: return None
+    if not m or not ps or re.search(r"\bstatic\b", m[2]): return None      # (`static_cast` is fine)
     for p in ps:
         t = p.type.get_canonical()
         if t.kind == TK.LVALUEREFERENCE and not t.get_pointee().is_const_qualified(): return None

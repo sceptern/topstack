@@ -996,7 +996,7 @@ def named_lists(tu, src, path):
         m = re.fullmatch(r"(?:const\s+)?(?:auto|std::initializer_list<[^{}]*>)\s*&?\s*" + v.spelling + r"\s*=?\s*(\{.*\})\s*", _txt(src, v), re.S)
         if not m: continue
         e = v.type.get_canonical(); e = e.get_template_argument_type(0).get_canonical()
-        T = "std::string" if e.kind == TK.POINTER and e.get_pointee().get_canonical().kind == TK.CHAR_S or _class(e) == "basic_string" else e.spelling.replace("const ", "") if e.kind in NUMBERS + (TK.FLOAT,) else e.get_declaration().spelling if e.kind == TK.RECORD and _mine(e.get_declaration(), path) else None
+        T = "std::string" if e.kind == TK.POINTER and e.get_pointee().get_canonical().kind == TK.CHAR_S or _class(e) == "basic_string" else e.spelling.replace("const ", "") if e.kind in NUMBERS + (TK.FLOAT,) else e.get_declaration().spelling if e.kind in (TK.RECORD, TK.ENUM) and _mine(e.get_declaration(), path) else None
         if T: return [(v.extent.start.offset, v.extent.end.offset, f"const std::vector<{T}> {v.spelling} = {m[1]}")] + [(0, 0, f"#include <{h}>\n") for h in ("vector", "string") if f"#include <{h}>".encode() not in src]
 
 

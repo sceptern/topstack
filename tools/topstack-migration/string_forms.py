@@ -34,7 +34,7 @@ def _is_str(t):
 def string_forms(path, flags):
     src = path.read_bytes()
     if not re.search(rb"\bstring\b", src): return 0
-    return _getters(path, flags) + _letters(path, flags) + _words(path, flags) + shown_strings(path, flags) + size_adds(path, flags)
+    return _getters(path, flags) + _letters(path, flags) + _words(path, flags) + _fields(path, flags) + shown_strings(path, flags) + size_adds(path, flags)
 
 
 def _getters(path, flags):
@@ -76,6 +76,50 @@ def _letters(path, flags):
         if refused(path, u.src, flags, "string_forms"): skip.add(c.extent.start.offset); continue
         n += 1
     return n
+
+
+FIELD = """// std::getline(stream, item, d) over a string: the text of s from `at` up to the next d; false when nothing is left
+static bool topstack_field(const std::string& s, int& at, std::string& item, char d) {
+    int n = static_cast<int>(s.size());
+    if (at > n) { return false; }
+    int b = at;
+    if (b < 0) { return false; }
+    if (b == n) { item = ""; at = n + 1; return false; }
+    int i = b;
+    while (i < n) { char c = s[i]; if (c == d) { break; } i = i + 1; }
+    item = s.substr(b, i - b);
+    at = i + 1;
+    return true;
+}
+"""
+
+
+def _fields(path, flags):
+    """V102: `std::stringstream in(s); while (std::getline(in, item, ','))`: the stream is a place in the string."""
+    u = Unit(path, flags); edits, n = [], 0
+    if u.errs or not re.search(rb"stringstream", u.src) or b"getline" not in u.src: return 0
+    if re.search(rb"\bregex_\w+\s*\(", u.src): return 0                                 # a line that a regular expression reads stays a std::string, and the rest of its loop with it (test c84)
+    for v, p in _walk(u.tu.cursor):
+        if v.kind != K.VAR_DECL or not _mine(v, path) or p is None or p.kind != K.DECL_STMT or len(_kids(p)) != 1 or not re.search(r"basic_i?stringstream<char>", v.type.get_canonical().spelling): continue
+        m = re.fullmatch(r"(?:std\s*::\s*)?i?stringstream\s+(\w+)\s*[({]\s*(.+?)\s*[)}]", u.text(v).strip(), re.S)
+        if not m: continue
+        name = v.spelling; ed, ok = [], True; at = f"{name}_at"
+        for x, _ in _walk(u.fn(v)):
+            if x.kind != K.DECL_REF_EXPR or x.referenced is None or x.referenced.hash != v.hash: continue
+            c = u.up(x); a = list(c.get_arguments()) if c is not None and c.kind == K.CALL_EXPR else []
+            a = [z for z in a if u.text(z)]
+            if c is None or c.spelling != "getline" or len(a) not in (2, 3) or not _is_str(a[1].type) or not re.fullmatch(r"\w+(?:\.\w+)*", u.text(a[1]).strip()) or len(a) == 3 and a[2].type.get_canonical().kind != TK.CHAR_S: ok = False; break
+            q = u.up(c)
+            while q is not None and (q.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR, K.MEMBER_REF_EXPR) or q.kind == K.CALL_EXPR and q.spelling == "operator bool"): q = u.up(q)
+            if q is None or q.kind not in (K.WHILE_STMT, K.IF_STMT, K.COMPOUND_STMT, K.UNARY_OPERATOR, K.BINARY_OPERATOR, K.FOR_STMT): ok = False; break
+            ed.append((c.extent.start.offset, c.extent.end.offset, f"topstack_field({name}_text, {at}, {u.text(a[1]).strip()}, {u.text(a[2]).strip() if len(a) == 3 else chr(39) + chr(92) + 'n' + chr(39)})"))
+        if not ok or not ed: continue
+        edits += ed + [(*_whole(u, p), f"std::string {name}_text = {m[2]};\n{_indent_at(u.src, p.extent.start.offset)}int {at} = 0;")]; n += 1
+    if not n: return 0
+    if b"static bool topstack_field(" not in u.src:
+        ms = [m.end() for m in re.finditer(rb"^[ \t]*#[^\n]*\n", u.src, re.M)]; a0 = ms[-1] if ms else 0; edits.append((a0, a0, FIELD))
+    _apply(path, u.src, sorted(edits))
+    return 0 if refused(path, u.src, flags, "string_forms") else n
 
 
 def _words(path, flags):

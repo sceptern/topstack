@@ -231,7 +231,7 @@ def shown_ranges(path, flags):
     for c, _ in _walk(u.tu.cursor):
         if c.kind not in (K.CALL_EXPR, K.UNEXPOSED_EXPR) or not _mine(c, path): continue
         t = u.text(c).strip()
-        m = re.fullmatch(r"(?:std\s*::\s*)?(?:ranges\s*::\s*)?copy\s*\(\s*(?:(?P<v>[\w.]+?)\.c?begin\(\)\s*,\s*(?P=v)\.c?end\(\)|(?:std\s*::\s*)?begin\(\s*(?P<w>[\w.]+)\s*\)\s*,\s*(?:std\s*::\s*)?end\(\s*(?P=w)\s*\)|(?P<r>[\w.]+))\s*,\s*(?:std\s*::\s*)?ostream_iterator\s*<\s*[\w:\s]+\s*>\s*[({]\s*((?:std\s*::\s*)?cout)\s*(?:,\s*(\"(?:\\.|[^\"\\])*\"))?\s*[)}]\s*\)", t)
+        m = re.fullmatch(r"(?:std\s*::\s*)?(?:ranges\s*::\s*)?copy\s*\(\s*(?:(?P<v>[\w.]+?(?:\[[^\[\]]*\])*)\.c?begin\(\)\s*,\s*(?P=v)\.c?end\(\)|(?:std\s*::\s*)?begin\(\s*(?P<w>[\w.]+(?:\[[^\[\]]*\])*)\s*\)\s*,\s*(?:std\s*::\s*)?end\(\s*(?P=w)\s*\)|(?P<r>[\w.]+(?:\[[^\[\]]*\])*))\s*,\s*(?:std\s*::\s*)?ostream_iterator\s*<\s*[\w:\s]+\s*>\s*[({]\s*((?:std\s*::\s*)?cout)\s*(?:,\s*(\"(?:\\.|[^\"\\])*\"))?\s*[)}]\s*\)", t)
         if not m or (c.extent.start.offset, c.extent.end.offset) in [(a, b) for a, b, _ in edits]: continue
         q = u.up(c)
         if q is None or q.kind not in (K.COMPOUND_STMT, K.IF_STMT, K.FOR_STMT, K.WHILE_STMT, K.CXX_FOR_RANGE_STMT): continue
