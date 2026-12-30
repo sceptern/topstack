@@ -37,7 +37,7 @@ import tempfile
 from pathlib import Path
 from clang import cindex as cl
 import slot_arrays
-from clangutil import system_includes
+from clangutil import is_scope, system_includes
 
 K, TK = cl.CursorKind, cl.TypeKind
 CALLS = ("parallel_for", "parallel_sum", "update_all")
@@ -85,7 +85,12 @@ def topstack_name(t):
     """`GrowBuf` for a topstack::GrowBuf<..>, and so on; None for any other type."""
     d = noref(t).get_declaration()
     p = d.semantic_parent if d is not None else None
-    return d.spelling if p is not None and p.kind == K.NAMESPACE and p.spelling == "topstack" else None
+    return owner_name(d) if p is not None and p.kind == K.NAMESPACE and p.spelling == "topstack" else None
+
+
+def owner_name(d):
+    """V102 (TRUSTED): a class's name; BasicScope<Stack> is what the rules call `Scope`, any other BasicScope is not."""
+    return "Scope" if d.spelling == "BasicScope" and is_scope(d.type) else d.spelling
 
 
 def in_topstack(c):
@@ -270,7 +275,7 @@ def keeps(tu, path, bodies):
             if any(noref(a.type).kind == TK.RECORD and topstack_name(a.type) is None for a in copied):
                 raise Refused(x, "tasks keep objects that a Ref, Ref16 or Link8 in this struct can lead to, each on its worker's own stack, so the struct can't be copied")
             if not in_topstack(f): continue
-            owner = f.semantic_parent.spelling if f.semantic_parent is not None else ""
+            owner = owner_name(f.semantic_parent) if f.semantic_parent is not None else ""
             if owner in LINKS and (f.kind == K.CONSTRUCTOR or f.spelling == "operator="): to = args[0 if f.kind == K.CONSTRUCTOR else 1:]
             elif f.spelling in ("make", "heap_new") and canon(x.type).kind == TK.POINTER and canon(canon(x.type).get_pointee()).kind == TK.RECORD:
                 to, ts = [], set()
@@ -450,7 +455,7 @@ class Body:
             raise Refused(x, "this call isn't understood inside a task")
         if self.is_changes(f) or f.semantic_parent is not None and f.semantic_parent.spelling == "Changes" and in_topstack(f): return
         if in_topstack(f):
-            owner = f.semantic_parent.spelling if f.semantic_parent is not None else ""
+            owner = owner_name(f.semantic_parent) if f.semantic_parent is not None else ""
             if f.spelling == "make":
                 if any(has_link(a.type) for a in x.get_arguments()): raise Refused(x, "a task can't copy an object with a Ref, Ref16 or Link8 in it: the link may lead to another stack. Give make the fields: `make<T>(a, b)`")
                 made = canon(canon(x.type).get_pointee())

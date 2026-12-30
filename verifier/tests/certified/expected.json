@@ -655,6 +655,12 @@
  "c277_steps_two_steps.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
+ "c278_basic_scope_of_stack.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c279_basic_scope_inner.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c27_mutual_recursion.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
@@ -3176,11 +3182,42 @@
  "n543_steps_down.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "NOT_CERTIFIED"
  },
+ "n544_scope_of_other_stack.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n545_basic_scope_other_stack.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "declaration of type topstack::BasicScope<Mine>",
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
+ },
+ "n546_basic_scope_same_spelling.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "declaration of type topstack::BasicScope<Stack>",
+  "result": "NOT_CERTIFIED",
+  "root": "UNSUPPORTED"
+ },
+ "n547_scope_named_stack.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "differs from the checked",
+  "result": "NOT_CERTIFIED",
+  "root": "MISMATCH"
+ },
+ "n548_compact_stack.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "is not the pinned TopStack header",
+  "result": "NOT_CERTIFIED"
+ },
+ "n549_basic_scope_used_after.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "does not outlive the destination",
+  "result": "NOT_CERTIFIED",
+  "root": "GOOSE_REJECT"
+ },
  "n54_ordinary_uses_object.cpp -fwrapv": {
   "problem": "ordinary code uses struct Box",
   "result": "NOT_CERTIFIED"
  },
  "n54_ordinary_uses_object.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "NOT_CERTIFIED"
+ },
+ "n561_scope_rewritten.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "redefinition of",
   "result": "NOT_CERTIFIED"
  },
  "n56_island_reference.cpp -fwrapv": {

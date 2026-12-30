@@ -31,7 +31,7 @@ from clang import cindex as cl
 for _k, _n in ((155, "CXX_PAREN_LIST_INIT_EXPR"), (156, "PACK_INDEXING_EXPR")):      # V96: kinds clang 18 has and its Python
     if len(cl.CursorKind._kinds) <= _k or cl.CursorKind._kinds[_k] is None:           # bindings may not name: refused with a line, not a crash
         setattr(cl.CursorKind, _n, cl.CursorKind(_k))
-from clangutil import K, kids as _kids, system_includes, walk, topstack_node
+from clangutil import K, kids as _kids, is_scope, system_includes, walk, topstack_node
 
 
 class DepCursor:
@@ -654,6 +654,7 @@ ESC_PLACE = ("topstack::Escape<T> is allowed only as a local variable, declared 
              "Escape. Pass or copy the T* it holds instead (`T* q = e;`)")
 
 def ctype(t, esc=False) -> str:
+    if is_scope(t) and not t.get_canonical().is_const_qualified(): return "topstack::Scope"       # V102
     s = re.sub(r"\bstruct ", "", t.get_canonical().spelling).replace("(anonymous namespace)::", "").replace(" ", "")
     if (m := ESC.fullmatch(s)) is not None: s = m[1] + "*"     # V49: an Escape<T> holds a T*
     s = RESTRICT_BUF.sub(r"\1", s)     # V31: astcmp E20 decides where `__restrict` is allowed

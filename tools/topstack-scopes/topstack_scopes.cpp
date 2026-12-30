@@ -176,6 +176,16 @@ std::string class_name(QualType T) {
     return "";
 }
 bool is_stack_type(QualType T) { return class_name(T) == "topstack::Stack"; }
+// topstack::Scope is BasicScope<Stack>; a BasicScope of another kind of stack is not one.
+bool is_scope_type(QualType T) {
+    if (class_name(T) == "topstack::Scope") return true;
+    if (class_name(T) != "topstack::BasicScope") return false;
+    T = T.getNonReferenceType().getCanonicalType();
+    if (const auto* P = T->getAs<PointerType>()) T = P->getPointeeType().getCanonicalType();
+    const auto* S = dyn_cast_or_null<ClassTemplateSpecializationDecl>(T->getAsCXXRecordDecl());
+    return S && S->getTemplateArgs().size() == 1 && S->getTemplateArgs()[0].getKind() == TemplateArgument::Type &&
+           is_stack_type(S->getTemplateArgs()[0].getAsType());
+}
 bool is_link_type(QualType T) {
     std::string n = class_name(T);
     return n == "topstack::BasicRef" || n == "topstack::BasicRef16" || n == "topstack::BasicLink8";
@@ -1320,7 +1330,7 @@ private:
             if (auto* DS = dyn_cast<DeclStmt>(S)) {
                 for (const Decl* D : DS->decls())
                     if (auto* V = dyn_cast<VarDecl>(D)) {
-                        if (class_name(V->getType()) == "topstack::Scope") {
+                        if (is_scope_type(V->getType())) {
                             Key k{Kind::Plain};
                             if (auto* CE = dyn_cast_or_null<CXXConstructExpr>(V->getInit()))
                                 if (CE->getNumArgs() >= 1) k = stack_key(CE->getArg(0));
@@ -1353,7 +1363,7 @@ private:
                         if (auto* DS = dyn_cast<DeclStmt>(c))
                             for (const Decl* D : DS->decls())
                                 if (auto* V = dyn_cast<VarDecl>(D))
-                                    if (class_name(V->getType()) == "topstack::Scope") {
+                                    if (is_scope_type(V->getType())) {
                                         Key k{Kind::Plain};
                                         if (auto* CE = dyn_cast_or_null<CXXConstructExpr>(V->getInit()))
                                             if (CE->getNumArgs() >= 1) k = stack_key(CE->getArg(0));
@@ -1464,7 +1474,7 @@ bool has_own_scope(const FunctionDecl* F) {
             if (auto* DS = dyn_cast<DeclStmt>(c))
                 for (const Decl* D : DS->decls())
                     if (auto* V = dyn_cast<VarDecl>(D))
-                        if (class_name(V->getType()) == "topstack::Scope") return true;
+                        if (is_scope_type(V->getType())) return true;
     return false;
 }
 

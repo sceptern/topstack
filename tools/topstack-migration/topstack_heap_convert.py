@@ -115,6 +115,11 @@ def walk(c, parent=None):
         yield from walk(x, c)
 
 
+def is_scope(t):
+    """topstack::Scope, which is BasicScope<Stack> (clang spells the argument as it was written)."""
+    return t.get_canonical().spelling.startswith(("topstack::Scope", "topstack::BasicScope<Stack>", "topstack::BasicScope<topstack::Stack>"))
+
+
 def in_main(c, path):
     f = c.extent.start.file
     return f is not None and Path(f.name).resolve() == path
@@ -456,7 +461,7 @@ def scope_before(tu, path, line):
                 if st.extent.start.offset >= call.extent.start.offset: break
                 if st.kind == K.DECL_STMT:
                     for v in st.get_children():
-                        if v.kind == K.VAR_DECL and v.type.get_canonical().spelling.startswith("topstack::Scope"):
+                        if v.kind == K.VAR_DECL and is_scope(v.type):
                             return call
         return None
     return None
@@ -889,7 +894,7 @@ def root_scope_call(tu, path, line):
     body = next((k for k in root.get_children() if k.kind == K.COMPOUND_STMT), None)
     first = next(iter(body.get_children()), None) if body is not None else None
     if first is None or first.kind != K.DECL_STMT or not any(
-            v.kind == K.VAR_DECL and v.type.get_canonical().spelling.startswith("topstack::Scope") for v in first.get_children()):
+            v.kind == K.VAR_DECL and is_scope(v.type) for v in first.get_children()):
         return None
     return next((c for c, _ in walk(tu.cursor) if c.kind == K.CALL_EXPR and c.spelling == "heap_delete"
                  and c.extent.start.line == line and in_main(c, path)), None)
