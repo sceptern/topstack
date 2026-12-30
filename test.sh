@@ -26,8 +26,12 @@ for t in stack_test grow_buf_test stack_set_test ref_test ref16_test link8_test 
     run build/$t
     $CXX $F $SAN tests/$t.cpp -o build/${t}_asan -pthread
     # catch_from's frames must be on the real stack. Clang 18's ASan moves locals to
-    # "fake stacks" on the heap by default, so it's turned off for fail()'s test.
-    opts=""; [ $t = fail_test ] && opts="ASAN_OPTIONS=detect_stack_use_after_return=0"
+    # "fake stacks" on the heap by default, so it's turned off for the tests where fail()
+    # jumps over Scopes.
+    opts=""
+    case $t in
+        fail_test|compact_stack_untyped_test) opts="ASAN_OPTIONS=detect_stack_use_after_return=0" ;;
+    esac
     run build/${t}_asan "$opts"
 done
 # The threaded headers again under ThreadSanitizer, where it runs (some kernels' address layouts stop it).
