@@ -40,12 +40,14 @@ def main():
     p.add_argument("--json", type=Path)
     p.add_argument("--jobs", type=int, default=1)
     p.add_argument("--part", default="1/1", help="K/N: only every N-th case, starting at the K-th")
+    p.add_argument("--match", default="", help="only the files with one of these words in their name (comma-separated)")
     a = p.parse_args()
     d = HERE / "tests" / "certified"
     expected = json.loads((d / "expected.json").read_text())
     k, n = map(int, a.part.split("/"))
     if not 1 <= k <= n: p.error("--part K/N needs 1 <= K <= N")
     expected = dict(list(expected.items())[k - 1::n])
+    expected = {k: v for k, v in expected.items() if any(w in k.split()[0] for w in a.match.split(","))}
     fake = Path(tempfile.mkdtemp())
     shutil.copytree(a.include / "topstack", fake / "topstack")
     (fake / "topstack" / "grow_buf.hpp").write_text((fake / "topstack" / "grow_buf.hpp").read_text() + "\n")

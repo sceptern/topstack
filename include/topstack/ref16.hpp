@@ -81,30 +81,63 @@ class BasicRef16 {
             return reinterpret_cast<T*>(block + relay::entry(block, region, slot).target);
         }
 
+        [[noreturn]] TOPSTACK_SLOW_PATH static void off_stack() {
+            rule_violation("a Ref16 or OptRef16 and its target must be on the same topstack stack (a link "
+                           "in a local variable or temporary is on the native stack). Keep "
+                           "linked objects on one stack, and build them in place.");
+        }
+
         TOPSTACK_SLOW_PATH void set_far(T* target) {
             std::uintptr_t self = reinterpret_cast<std::uintptr_t>(this);
             std::uintptr_t block = os::block_of(this);
-            if (os::block_of(target) != block || self - block >= relay::span) {
-                rule_violation("a Ref16 or OptRef16 and its target must be on the same topstack stack (a link "
-                               "in a local variable or temporary is on the native stack). Keep "
-                               "linked objects on one stack, and build them in place.");
-            }
+            const auto t = reinterpret_cast<std::uintptr_t>(target);
+            if (!relay::same_stack(block, self, t)) [[unlikely]] { return set_far_first(t); }
             std::size_t region = (self - block) >> relay::region_bits;
-            std::uint32_t& count = relay::counts(block)[region];
+            std::uint32_t& count = relay::recs(block)[region].count;   // the record just checked
+            unsigned slot = count;
+            // The common case takes a slot whose table is ready and calls nothing, so it
+            // saves no registers. The first big slot (its table must be committed first) and
+            // a full region go to set_far_rare.
+            if ((slot == relay::dense_slots) | (slot >= relay::slots)) [[unlikely]] {
+                return set_far_rare(block, region, t);
+            }
+            count = slot + 1;
+            write_entry(block, region, slot, t);
+        }
+        // The first far link in a region of a stack: its record is written, then the link
+        // is set as any other. Anything else that fails the check stops the program.
+        TOPSTACK_SLOW_PATH void set_far_first(std::uintptr_t t) {
+            const std::uintptr_t self = reinterpret_cast<std::uintptr_t>(this);
+            const std::uintptr_t block = os::block_of(this);
+            if (os::block_of(reinterpret_cast<void*>(t)) != block || !relay::adopt(block, self) ||
+                !relay::same_stack(block, self, t)) {
+                off_stack();
+            }
+            set_far(reinterpret_cast<T*>(t));
+        }
+        TOPSTACK_SLOW_PATH void set_far_rare(std::uintptr_t block, std::size_t region, std::uintptr_t t) {
+            std::uint32_t& count = relay::recs(block)[region].count;
             unsigned slot;
             if (count < relay::slots) {
-                slot = count++;
-                if (slot == relay::dense_slots && !relay::commit_big(block, region)) {
+                if (!relay::commit_big(block, region)) {
                     rule_violation("Ref16: the OS refused memory for a relay table");
                 }
+                slot = count++;
             } else {
-                slot = find_dead(block, region, self);
+                slot = find_dead(block, region, reinterpret_cast<std::uintptr_t>(this));
             }
-            relay::entry(block, region, slot) = {
-                static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(target) - block),
-                static_cast<std::uint16_t>(self - block),
-                0};
-            store(far_value(slot));
+            write_entry(block, region, slot, t);
+        }
+        // One 8-byte store for the entry: the target's offset in the window (its low 32
+        // bits, as windows are 2^34-aligned and the target is in the data area), and where
+        // the link is in its 64 KB region (the link's low 16 bits). Then the link's value.
+        TOPSTACK_HOT_INLINE void write_entry(std::uintptr_t block, std::size_t region, unsigned slot, std::uintptr_t t) {
+            const std::uint64_t e = static_cast<std::uint32_t>(t) |
+                std::uint64_t(static_cast<std::uint16_t>(reinterpret_cast<std::uintptr_t>(this))) << 32;
+            static_assert(sizeof(relay::Entry) == sizeof e);
+            std::memcpy(&relay::entry(block, region, slot), &e, sizeof e);
+            const std::int16_t v = far_value(slot);
+            std::memcpy(bytes_, &v, 2);
         }
 
         static unsigned find_dead(std::uintptr_t block, std::size_t region, std::uintptr_t self) {

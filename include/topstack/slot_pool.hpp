@@ -1,6 +1,7 @@
 #pragma once
 #include <topstack/grow_buf.hpp>
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -84,7 +85,7 @@ public:
         return p ? static_cast<std::size_t>(p - items_.data()) : std::size_t(-1);
     }
 
-    void free(T* p) { free_index(index_of(p)); }
+    void free(T* p) { free_checked(index_of(p)); }     // index_of has checked it
 
     void free_index(std::size_t i) {
         // In every build, as Goose's slot_pool free(i): a wrong index would otherwise be
@@ -92,20 +93,7 @@ public:
         if (i >= items_.size()) {
             rule_violation("SlotPool::free_index: not a slot of this pool");
         }
-        #if TOPSTACK_POOL_CHECKS
-        if (is_freed(i)) {
-            rule_violation("SlotPool: a slot was freed twice");
-        }
-        #endif
-        if constexpr (!std::is_trivially_destructible_v<T>) {
-            T* p = &items_[i];
-            std::destroy_at(p);
-            std::construct_at(p);
-        }
-        push_free(i);
-        #if TOPSTACK_POOL_CHECKS
-        set_freed(i, true);
-        #endif
+        free_checked(i);
     }
 
     void recycle_all() {
@@ -128,10 +116,16 @@ public:
         std::uintptr_t a = reinterpret_cast<std::uintptr_t>(p);
         std::uintptr_t first = reinterpret_cast<std::uintptr_t>(items_.begin());
         std::uintptr_t last = reinterpret_cast<std::uintptr_t>(items_.end());
-        if (a < first || a >= last || (a - first) % sizeof(T) != 0) {
+        // offset / sizeof(T) and whether it divides evenly, with one multiply: times the inverse
+        // of sizeof(T)'s odd part modulo 2^64, a multiple gives the quotient (once its low
+        // bits, all 0, are rotated away) and anything else a number too large to be one.
+        constexpr unsigned twos = static_cast<unsigned>(std::countr_zero(sizeof(T)));
+        const std::uint64_t offset = a - first;
+        const std::uint64_t i = std::rotr(offset * inverse(sizeof(T) >> twos), static_cast<int>(twos));
+        if (offset >= last - first || i > ~std::uint64_t(0) / sizeof(T)) [[unlikely]] {   // (a < first wraps around)
             rule_violation("SlotPool: the pointer is not to a slot of this pool");
         }
-        return (a - first) / sizeof(T);
+        return static_cast<std::size_t>(i);
     }
 
     T& operator[](std::size_t i)             { return items_[i]; }
@@ -150,6 +144,27 @@ private:
     #endif
     std::uint32_t* free_top_ = free_.data();
 
+    void free_checked(std::size_t i) {
+        #if TOPSTACK_POOL_CHECKS
+        if (is_freed(i)) {
+            rule_violation("SlotPool: a slot was freed twice");
+        }
+        #endif
+        if constexpr (!std::is_trivially_destructible_v<T>) {
+            T* p = &items_[i];
+            std::destroy_at(p);
+            std::construct_at(p);
+        }
+        push_free(i);
+        #if TOPSTACK_POOL_CHECKS
+        set_freed(i, true);
+        #endif
+    }
+    static constexpr std::uint64_t inverse(std::uint64_t odd) {
+        std::uint64_t x = odd;                              // right in 3 bits, and each round doubles them
+        for (int k = 0; k < 5; ++k) x *= 2 - odd * x;
+        return x;
+    }
     std::size_t free_count() const {
         return static_cast<std::size_t>(free_top_ - free_.begin());
     }

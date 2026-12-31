@@ -4,11 +4,62 @@ mirror.py and selective.py modules of the old V1-V4 verifier).
 TRUSTED: topstack_node() decides whether a file uses TopStack at all (an ORDINARY file
 is compiled unchanged)."""
 from __future__ import annotations
+import gc
 import subprocess
 from pathlib import Path
 from clang import cindex as cl
 
 K = cl.CursorKind
+
+
+# Speed only. The libclang binding makes a new C callback for every node it is asked the children of, and the passes walk the same tree many times, most of
+# it the compiler's own headers. A parsed tree never changes, so one callback serves all nodes, and a node remembers its children. Same nodes, same order.
+@cl.callbacks["cursor_visit"]
+def _collect(child, parent, out):
+    out.append(child)
+    return 1                                    # go on with the next child
+
+
+def _children(self):
+    got = self.__dict__.get("_children")
+    if got is None:
+        got = []
+        cl.conf.lib.clang_visitChildren(self, _collect, got)
+        tu = self._tu
+        for c in got: c._tu = tu                # as the binding does: a node keeps its tree alive
+        self._children = got = got or ()        # most have none
+    return iter(got)
+
+
+def _preorder(self):
+    todo = [self]
+    while todo:
+        c = todo.pop()
+        yield c
+        todo.extend(reversed(list(_children(c))))
+
+
+_root, _roots, _dropped = cl.TranslationUnit.cursor.fget, [], [0]
+
+
+def _cursor(self):
+    """The tree's root, the same node each time, for the last few trees. An older one forgets its nodes' children (they are only asked for again if it is
+    still used): something that holds a single node would otherwise keep hundreds of megabytes."""
+    for tu, c in _roots:
+        if tu is self: return c
+    c = _root(self)
+    _roots.append((self, c))
+    if len(_roots) > 2:
+        todo = [_roots.pop(0)[1]]
+        while todo: todo.extend(todo.pop().__dict__.pop("_children", ()))
+        _dropped[0] += 1
+        if _dropped[0] % 8 == 0: gc.collect()   # a run over many files: the trees themselves, held by loops of objects that nothing uses any more
+    return c
+
+
+cl.Cursor.get_children, cl.Cursor.walk_preorder = _children, _preorder
+cl.TranslationUnit.cursor = property(_cursor)
+gc.set_threshold(100_000, 10, 10)              # a tree is a few hundred thousand objects that all stay: looking through them again and again finds nothing
 
 
 def is_scope(t):

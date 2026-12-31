@@ -3,6 +3,7 @@
 
     python verifier/run_tests.py                       # everything below
     python verifier/run_tests.py --only fixtures,flags
+    python verifier/run_tests.py --only fixtures --match virtual,heap   # while working on something: a few minutes
     python verifier/run_tests.py --goose /path/to/goose --jobs 4
 
 Checks:
@@ -41,6 +42,7 @@ def main():
     p.add_argument("--only", default="", help="comma-separated check names")
     p.add_argument("--skip", default="", help="comma-separated check names to leave out")
     p.add_argument("--part", default="1/1", help="K/N: only this share of the fixtures")
+    p.add_argument("--match", default="", help="fixtures: only the files with one of these words in their name, comma-separated")
     a = p.parse_args()
     inc, goose, j = str(a.include.resolve()), a.goose, str(a.jobs)
     logs = HERE / "results" / "logs"; logs.mkdir(parents=True, exist_ok=True)
@@ -63,7 +65,7 @@ def main():
             print("\n".join("    " + x for x in text[-40:]), flush=True)
 
     run("build", ["sh", str(HERE / "certified" / "ocaml" / "build.sh")])
-    run("fixtures", [PY, str(RUN / "run_certified.py"), "--include", inc, "--goose", goose, "--jobs", j, "--part", a.part])
+    run("fixtures", [PY, str(RUN / "run_certified.py"), "--include", inc, "--goose", goose, "--jobs", j, "--part", a.part, "--match", a.match])
     run("flags", [PY, str(RUN / "run_flags.py"), "--include", inc, "--goose", goose])
     run("model-runs", [PY, str(RUN / "run_model_runs.py"), "--include", inc, "--goose", goose])
     run("launcher", [PY, str(RUN / "run_launcher.py"), "--include", inc, "--goose", goose, "--cxx", a.cxx])

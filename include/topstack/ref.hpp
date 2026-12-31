@@ -56,7 +56,8 @@ public:
         std::intptr_t d = static_cast<std::intptr_t>(reinterpret_cast<std::uintptr_t>(target) -
                                                      reinterpret_cast<std::uintptr_t>(this));
         if constexpr (ref_checks) {
-            if (!target || static_cast<std::uintptr_t>(d) + 0x80000000u > 0xFFFFFFFFu || d == 0) [[unlikely]] {
+            if (!target || static_cast<std::uintptr_t>(d) + 0x80000000u > 0xFFFFFFFFu || d == 0 ||
+                !relay::one_stack(reinterpret_cast<std::uintptr_t>(this), reinterpret_cast<std::uintptr_t>(target))) [[unlikely]] {
                 bad_target(target, d);
             }
         }
@@ -83,8 +84,8 @@ private:
             : d == 0
             ? "a Ref or OptRef can't point at its own address. This happens when an object's "
               "first field links to the object itself; put another field first."
-            : "a Ref or OptRef's target is more than 2 GB away from it: on a different stack, "
-              "or the link is in a local variable or temporary (the native stack). Keep "
+            : "a Ref or OptRef's target is on a different stack, or the link is in a local "
+              "variable or temporary (the native stack). Keep "
               "linked objects on the same stack, and build them in place with make or push.");
     }
 

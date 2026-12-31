@@ -21,6 +21,27 @@
 
 namespace topstack {
 
+namespace detail {
+// std::atomic_thread_fence(seq_cst), for the one on Queue's fast path. For it Clang 18 emits mfence,
+// which takes about twice as long as a locked instruction that changes nothing (what GCC emits), and
+// orders ordinary memory just the same. ThreadSanitizer can't see into assembly, so it gets the plain one.
+#if defined(__SANITIZE_THREAD__)
+#  define TOPSTACK_PLAIN_FENCE 1
+#elif defined(__has_feature)
+#  if __has_feature(thread_sanitizer)
+#    define TOPSTACK_PLAIN_FENCE 1
+#  endif
+#endif
+inline void full_fence() {
+#if defined(__x86_64__) && defined(__GNUC__) && !defined(TOPSTACK_PLAIN_FENCE)
+    __asm__ __volatile__("lock; orl $0, -4(%%rsp)" ::: "memory", "cc");
+#else
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+#endif
+}
+#undef TOPSTACK_PLAIN_FENCE
+} // namespace detail
+
 template <class T>
 class Queue {
     static_assert(std::is_trivially_copyable_v<T> && std::is_default_constructible_v<T>, "a Queue copies its values: use numbers and plain structs");
@@ -98,7 +119,7 @@ private:
         std::atomic<std::uint32_t> rung{0}, waiting{0};
         std::atomic<bool> ringing{false};
         void tell() {
-            std::atomic_thread_fence(std::memory_order_seq_cst);        // the value first, then the look at who waits
+            detail::full_fence();        // the value first, then the look at who waits
             if (waiting.load(std::memory_order_relaxed) && !ringing.exchange(true, std::memory_order_seq_cst)) {
                 rung.fetch_add(1, std::memory_order_seq_cst);
                 rung.notify_one();

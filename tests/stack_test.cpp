@@ -514,8 +514,12 @@ int main() {
         auto [big, e1] = Stack::create(std::size_t(1) << 30);
         char* b = static_cast<char*>(big->alloc(0, 1));
         CHECK(has_flag(vm_flags(b), "nh"));                                   // first 2 MB
-        CHECK(has_flag(vm_flags(b + (std::size_t(4) << 30)), "nh"));        // relay tables
+        CHECK(has_flag(vm_flags(reinterpret_cast<char*>(topstack::os::block_of(b) + topstack::relay::recs_at)),
+                       "nh"));                                                // relay tables
   #ifndef TOPSTACK_NO_HUGE_PAGES
+        // asked for once the stack grows past 2 MB
+        CHECK(!has_flag(vm_flags(b + (std::size_t(4) << 20)), "hg"));
+        CHECK(big->alloc(std::size_t(3) << 20, 1) != nullptr);
         CHECK(has_flag(vm_flags(b + (std::size_t(4) << 20)), "hg"));        // beyond 2 MB
   #endif
         auto [small, e2] = Stack::create(std::size_t(1) << 20);

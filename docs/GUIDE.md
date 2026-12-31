@@ -893,6 +893,7 @@ tests/pmr_test.cpp         StackResource with the standard pmr containers
 tests/fail_test.cpp        fail and catch_from: depths, freeing, nesting, the rules
 tests/prefault_test.cpp    TOPSTACK_PREFAULT: contents while the kernel populates ahead
 tests/color_test.cpp       stack coloring: offsets, and Ref16 relays at a stack's far end
+tests/relay_window_test.cpp  stacks that share a window: links within and between them, reuse
 tests/plain_only.cpp       Scope() and make() with only stack.hpp included
 tests/global_buf.cpp       a GrowBuf in a global variable exits cleanly
 ```
@@ -902,13 +903,15 @@ POSIX-only. The verifier has its own tests (`verifier/run_tests.py`).
 
 ## How it works
 
-- **Every stack is a 16 GB block of address space aligned to 16 GB:** up to 2 GB of
-  data near the start, and room for `Ref16` relay tables after it. Because of the
-  alignment, any address inside a stack finds its block's start by masking off the low
-  bits. Only address space is reserved; nothing uses memory until it is written.
-- **Stack coloring:** each stack's data starts 0 to 1 MB into its block, a different
-  number of pages for each stack, so two stacks used side by side don't compete for the
-  same cache slots. The relay tables cover that extra 1 MB.
+- **Stacks share windows, 16 GB of address space aligned to 16 GB:** about 3 GB of data,
+  cut into 64 KB regions of which each stack has a run (up to 2 GB), and after it the
+  `Ref16` relay tables for all of them. Because of the alignment, any address inside a
+  stack finds its window's start by masking off the low bits. Only address space is
+  reserved; nothing uses memory until it is written. Two stacks can be neighbors, so
+  with checks on, links look up whose regions both ends are in.
+- **Stack coloring:** each stack's data starts up to 1 MB into its first region (at most a
+  sixteenth of its size), a different number of pages for each stack, so two stacks used
+  side by side don't compete for the same cache slots.
 - **Committing** happens in steps that start at 64 KB and double, up to 64 MB at a
   time, so a big stack needs few system calls and a small one stays small. Committed
   memory only uses RAM once it is written.

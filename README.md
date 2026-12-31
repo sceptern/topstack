@@ -167,7 +167,7 @@ Every program, the settings and how to rerun them: [docs/BENCHMARK.md](docs/BENC
 
 - **Rule breaks are caught at runtime,** not at compile time, except in code the
   verifier certifies.
-- **A stack reserves 16 GB of address space** (not memory) and holds at most 2 GB.
+- **Stacks live in 16 GB windows of address space** (not memory), several to a window; one holds at most 2 GB.
   Tools that cap address space, like Valgrind or `ulimit -v`, may refuse to make stacks.
 - **Memory goes back to the OS only when a stack is destroyed.**
 - **`fail` leaks plain locals.** It jumps to `catch_from` with `longjmp`, so a local

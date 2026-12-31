@@ -29,14 +29,14 @@ int main() {
             const auto a = reinterpret_cast<std::uintptr_t>(p);
             const auto e = a + n;
             const std::size_t lo = (a - block) >> rb, hi = (e - 1 - block) >> rb;
-            std::uint32_t* c = relay::counts(block);
-            for (std::size_t r = (lo ? lo - 1 : 0); r <= hi + 1; ++r) c[r] = 7;
+            relay::Rec* c = relay::recs(block);
+            for (std::size_t r = (lo ? lo - 1 : 0); r <= hi + 1; ++r) c[r].count = 7;
             if (!st->free_top(p, n)) { std::puts("free_top refused"); return 4; }
             if (reinterpret_cast<std::uintptr_t>(st->base()) + st->used() != a) { std::puts("top wrong"); return 5; }
             for (std::size_t r = (lo ? lo - 1 : 0); r <= hi + 1; ++r) {
                 const std::uintptr_t start = block + (r << rb);
                 const bool freed = start >= a && start < e;
-                if ((c[r] == 0) != freed) { std::printf("region %zu: count %u, freed %d (a=%zx n=%zu)\n", r, c[r], freed, a - block, n); return 6; }
+                if ((c[r].count == 0) != freed) { std::printf("region %zu: count %u, freed %d (a=%zx n=%zu)\n", r, c[r].count, freed, a - block, n); return 6; }
                 crossings += freed;
                 ++checks;
             }

@@ -43,7 +43,7 @@ inline std::uint64_t hash_bytes(const unsigned char* s, std::size_t n) {
 // Hashes for HashMap. Integers, enums and pointers are mixed directly; text keys
 // (std::string_view, topstack::Text) hash their characters; other types whose bytes fully
 // determine their value (no padding, no floats: std::has_unique_object_representations)
-// are hashed byte by byte. Anything else needs a hash of its own, passed as HashMap's
+// are hashed as bytes, 8 at a time. Anything else needs a hash of its own, passed as HashMap's
 // third template argument.
 template <class K>
 struct Hash {
@@ -66,11 +66,7 @@ struct Hash {
                           "template argument");
             unsigned char bytes[sizeof(K)];
             std::memcpy(bytes, &k, sizeof(K));
-            std::uint64_t h = 0xcbf29ce484222325ull;
-            for (unsigned char b : bytes) {
-                h = (h ^ b) * 0x100000001b3ull;
-            }
-            return mix(h);
+            return detail::hash_bytes(bytes, sizeof(K));
         }
     }
 

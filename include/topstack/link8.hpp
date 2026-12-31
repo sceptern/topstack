@@ -68,12 +68,10 @@ private:
     TOPSTACK_SLOW_PATH void set_far(T* target) {
         std::uintptr_t self = reinterpret_cast<std::uintptr_t>(this);
         std::uintptr_t block = os::block_of(this);
-        if (os::block_of(target) != block || self - block >= relay::span) {
-            rule_violation("a Link8 and its target must be on the same topstack stack (a link in "
-                           "a local variable or temporary is on the native stack). Make the node "
-                           "with make, on the stack its targets are on.");
+        if (!relay::same_stack(block, self, reinterpret_cast<std::uintptr_t>(target))) [[unlikely]] {
+            return set_far_first(target);
         }
-        Stack& s = *static_cast<Stack*>(relay::owner(block));
+        Stack& s = *static_cast<Stack*>(relay::recs(block)[(self - block) >> relay::region_bits].owner);
         if (s.grower_) {
             rule_violation("a Link8 more than 64 bytes from its target can't be in a GrowBuf "
                            "element: its anchor would have to go on the buffer's stack. Make "
@@ -92,6 +90,20 @@ private:
         }
         std::intptr_t a = reinterpret_cast<std::uintptr_t>(anchor.ptr) - self;
         byte_ = static_cast<unsigned char>((a * 2) | 1);
+    }
+
+    // The first far link in a region of a stack: its record is written, then the link is
+    // set as any other. Anything else that fails the check stops the program.
+    TOPSTACK_SLOW_PATH void set_far_first(T* target) {
+        const std::uintptr_t self = reinterpret_cast<std::uintptr_t>(this);
+        const std::uintptr_t block = os::block_of(this);
+        if (os::block_of(target) != block || !relay::adopt(block, self) ||
+            !relay::same_stack(block, self, reinterpret_cast<std::uintptr_t>(target))) {
+            rule_violation("a Link8 and its target must be on the same topstack stack (a link in "
+                           "a local variable or temporary is on the native stack). Make the node "
+                           "with make, on the stack its targets are on.");
+        }
+        set_far(target);
     }
 
     static T* non_null(const unsigned char* t) {

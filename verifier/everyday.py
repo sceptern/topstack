@@ -63,7 +63,8 @@ def hi(c): return c.extent.end.offset
 
 
 class Copy:
-    def __init__(self, tu, path, include, const):
+    def __init__(self, tu, path, include, const, own):
+        self.own = own                                           # the file's nodes, in the order of a walk: most of the tree is the compiler's headers
         self.tu, self.path, self.include, self.const = tu, path, str(include), const
         self.src = path.read_bytes(); self.edits, self.back, self.n = [], {}, 0
         self.open = set()                                        # what gets braces of its own in the copy: a loop's single statement, a case
@@ -395,7 +396,7 @@ class Copy:
     def overloaded(self, f):
         if not hasattr(self, "called_so"):
             self.called_so = {}
-            for c, _ in walk(self.tu.cursor):
+            for c in self.own:
                 if c.kind in (*FNS, K.FUNCTION_TEMPLATE) and self.mine(c): self.called_so.setdefault(c.spelling, set()).add(c.canonical.get_usr())
         return len(self.called_so.get(f.spelling, ())) > 1
 
@@ -419,7 +420,7 @@ class Copy:
     def lasting(self):
         """Has the file a variable that outlives calls and may change?"""
         return any(c.kind == K.VAR_DECL and self.mine(c) and not c.type.is_const_qualified() and (c.semantic_parent.kind in (K.TRANSLATION_UNIT, K.NAMESPACE, *CLASS) or c.storage_class == cl.StorageClass.STATIC)
-                   for c, _ in walk(self.tu.cursor))
+                   for c in self.own)
 
     def consts(self, f):
         if f.kind not in (K.FUNCTION_DECL, K.CXX_METHOD) or f.spelling.startswith("operator") or self.overloaded(f): return        # E5: another one might be called
@@ -505,11 +506,11 @@ class Copy:
 
     def enums(self):
         """`enum class Color { red, blue };`: int, everywhere in the file."""
-        es = [c for c, _ in walk(self.tu.cursor) if c.kind == K.ENUM_DECL and c.is_definition() and self.mine(c) and c.spelling and canon(c.enum_type).kind in (TK.INT, TK.UINT)
+        es = [c for c in self.own if c.kind == K.ENUM_DECL and c.is_definition() and self.mine(c) and c.spelling and canon(c.enum_type).kind in (TK.INT, TK.UINT)
               and re.fullmatch(r"enum\s+(?:class\s+|struct\s+)?\w+\s*(?::\s*int\s*)?", self.text(lo(c), self.src.index(b"{", lo(c)))) and all(-2**31 <= v.enum_value < 2**31 for v in kids(c) if v.kind == K.ENUM_CONSTANT_DECL)]
         if not es or "is_enum" in self.words or "underlying_type" in self.words: return
         hs = {e.hash for e in es}; seen = set()
-        for c, _ in walk(self.tu.cursor):
+        for c in self.own:
             if not self.mine(c) or c.referenced is None: continue
             if c.kind == K.TYPE_REF and c.referenced.hash in hs:
                 a, b = lo(c), hi(c); m = re.search(rb"(?:\w+\s*::\s*)+$", self.src[max(0, a - 80):a])
@@ -536,11 +537,11 @@ def compiles(path, text, args):
     return not any(d.severity >= cl.Diagnostic.Error for d in tu.diagnostics)
 
 
-def respelled(tu, path, include, certified, args):
+def respelled(tu, path, include, certified, args, own):
     """The copy's text and what its new names stand for; None if there is nothing to write differently, or nothing that compiles."""
     code = [c for c in certified() if c.location.file is not None and c.location.file.name == str(path)]
     for const in (True, False) if code else ():                 # (a struct made on the spot can be bound to `const T&` only)
-        w = Copy(tu, path, include, const); text = w.make(code)
+        w = Copy(tu, path, include, const, own); text = w.make(code)
         if text is None or text.encode() == w.src or text.count("\n") != w.src.count(b"\n"): continue
         if compiles(path, text, args): return text, w.back
     return None

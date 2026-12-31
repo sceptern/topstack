@@ -127,11 +127,14 @@ def tu_index(tu) -> dict:
     # once per file rather than once per node
     lib = cl.conf.lib
     fptr, names = cl.c_object_p(), {}
+    what: dict = {}            # what a kind is, asked once per kind rather than once per node
     for c in tu.cursor.walk_preorder():
-        k = c.kind
-        if k in (K.FUNCTION_DECL, K.FUNCTION_TEMPLATE): fns.append(c)
-        if k in STRUCTISH: structs.append(c)
-        if k.is_declaration() and c.spelling in astcmp.STD_TYPEDEFS: typedefs.append(c)
+        w = what.get(c._kind_id)
+        if w is None:
+            k = c.kind; w = what[c._kind_id] = (k in (K.FUNCTION_DECL, K.FUNCTION_TEMPLATE), k in STRUCTISH, k.is_declaration())
+        if w[0]: fns.append(c)
+        if w[1]: structs.append(c)
+        if w[2] and c.spelling in astcmp.STD_TYPEDEFS: typedefs.append(c)
         lib.clang_getInstantiationLocation(lib.clang_getCursorLocation(c), ctypes.byref(fptr), None, None, None)
         key = ctypes.cast(fptr, ctypes.c_void_p).value
         if key is None: continue
@@ -3575,7 +3578,7 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
         ds = list(source_declarations(path, tu))
         fs, ss = certified_sets([c for c in ds if c.kind == K.FUNCTION_DECL and c.is_definition()], [c for c in ds if c.kind in (K.STRUCT_DECL, K.CLASS_DECL) and c.is_definition()], include)
         return [*fs, *ss]
-    if respell and emit_certificate is None and replay is None and not header_problems and (found := everyday.respelled(tu, path, include, certified_code, args)):      # V98, TRUSTED: everyday.py
+    if respell and emit_certificate is None and replay is None and not header_problems and (found := everyday.respelled(tu, path, include, certified_code, args, [c for c, name in tu_index(tu)["own"] if name == str(path)])):      # V98, TRUSTED: everyday.py
         more = dict(native=native, summaries=summaries, summary_out=summary_out)
         r = everyday.certify_respelled(certify, path, include, goose, cxx, flags, keep, found, **more)
         if r["result"] == "CERTIFIED" and not rep["problems"]: return r
