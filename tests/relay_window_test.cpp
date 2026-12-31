@@ -83,17 +83,27 @@ int main() {
     // And a link between two objects in memory that isn't TopStack's, even where that
     // memory is in the first 2 GB of a 16 GB range, where today's design would have
     // written relay tables over whatever is mapped 4 GB further on.
-    CHECK(aborts([] {
-        StackPtr keep = small_stack();   // some window exists
+    {
         const std::uintptr_t at = std::uintptr_t(0x500) << 34;
-        void* m = mmap(reinterpret_cast<void*>(at), 8u << 20, PROT_READ | PROT_WRITE,
-                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-        if (m == MAP_FAILED) std::abort();   // can't set the case up: counts as refused
-        char* mem = static_cast<char*>(m);
-        Node* a = new (mem) Node{1};
-        Node* b = new (mem + (1 << 20)) Node{2};
-        a->l = b;
-    }));
+        int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#ifdef MAP_FIXED_NOREPLACE
+        flags |= MAP_FIXED_NOREPLACE;   // Linux; elsewhere the address is only a hint
+#endif
+        const std::size_t bytes = std::size_t(8) << 20;
+        void* m = mmap(reinterpret_cast<void*>(at), bytes, PROT_READ | PROT_WRITE, flags, -1, 0);
+        if (reinterpret_cast<std::uintptr_t>(m) == at) {
+            CHECK(aborts([m] {
+                StackPtr keep = small_stack();   // some window exists
+                char* mem = static_cast<char*>(m);
+                Node* a = new (mem) Node{1};
+                Node* b = new (mem + (1 << 20)) Node{2};
+                a->l = b;
+            }));
+        } else {
+            std::printf("SKIP  link in foreign memory: the OS gave another address\n");
+        }
+        if (m != MAP_FAILED) munmap(m, bytes);
+    }
     // So is a link on a stack to a heap object.
     CHECK(aborts([] {
         StackPtr x = small_stack();
