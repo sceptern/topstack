@@ -95,13 +95,21 @@ for b in c1_arrays c2_vectors c3_list_idioms c4_objects_and_queues c5_strings c6
   else bad "$b: rc $rc"; sed 's/^/     /' "$out/$b.auto.log"; fi
 done
 [ "${ran/c47_/}" = "$ran" ] || { grep -q "topstack::OptRef16<T>" "$out/c47_small_links.auto.cpp" && ok "c47_small_links: links of 2 bytes" || bad "c47_small_links: no OptRef16"; }
-# Short of memory, the converted program stops with std::abort(), as the original does (V76), and never
-# ends as if all was well (the limit leaves room for the stack TopStack reserves; where the system has no
-# such limit, or a sanitizer needs more, nothing to test).
-[ "${ran/c21_/}" != "$ran" ] && "$out/c21_out_of_memory.auto" 1000 > /dev/null 2>&1 && if (ulimit -v 45000000) 2>/dev/null; then
-  (ulimit -c 0; ulimit -v 45000000; "$out/c21_out_of_memory.auto") > /dev/null 2>&1; rc=$?
-  [ $rc = 134 ] && ok "c21_out_of_memory: stops" || bad "c21_out_of_memory: rc $rc"
-fi
+# 5a. c21 with less and less memory: each run prints the right answer or stops with std::abort() and prints nothing, and in one of them
+# it is the buffer that got no memory (no message; the thread's own stack has one). The limit is on memory that can be written, so it does
+# not depend on how much address space the stacks reserve. Where the system has no such limit, or a sanitizer needs more, nothing to test.
+c21_limits() {
+  local mb rc buffer=0 stops=0 want got
+  want=$("$out/c21_out_of_memory.auto") || return 0
+  for mb in $(seq 2 48); do
+    got=$( (ulimit -c 0; ulimit -d $((mb * 1024)) && exec "$out/c21_out_of_memory.auto") 2> "$out/c21.err"); rc=$?
+    if [ $rc = 134 ] && [ -z "$got" ]; then stops=1; grep -q "topstack:" "$out/c21.err" || buffer=1
+    elif [ $rc != 0 ] || [ "$got" != "$want" ]; then bad "c21_out_of_memory: with $mb MB rc $rc, printed: $got"; return; fi
+  done
+  [ $stops = 0 ] && return
+  [ $buffer = 1 ] && ok "c21_out_of_memory: stops" || bad "c21_out_of_memory: no limit made the buffer fail"
+}
+[ "${ran/c21_/}" != "$ran" ] && c21_limits 2> /dev/null
 # 5b. Rewrites that once changed the output, in programs that need not certify.
 for b in c15_same_output c18_lambda_return c31_same_again c33_rows c48_array_in_struct c52_fill_table c54_input_state c70_moved_cursor c82_container_groups c89_same_order c92_constructor_works c95_copies_stay_apart c96_widths_and_order c97_shared_by_constructor c98_width_and_struct_text c102_objects_that_stay c103_read_on_some_runs c105_reads_beside_a_change c106_kept_over_a_change c127_objects_that_stay c128_nested_values c129_uses_that_stay c130_texts_bits_bases c131_class_families c132_vector_frees c133_whole_texts; do
   mine || continue
