@@ -63,8 +63,8 @@ No stack was set up by hand: each thread gets its stacks on first use.
 
 ## Why use it
 
-- **Faster than hand-written arenas.** Across 16 benchmark programs it is 1.11x faster
-  than expert C++ and 1.12x faster than Rust on average, with 1.4x less memory.
+- **Faster than hand-written arenas.** Across 16 benchmark programs it is 1.25x faster
+  than expert C++ and 1.26x faster than Rust on average, with 1.4x less memory.
 - **Smaller data.** `Ref`, `Ref16` and `Link8` are 4-, 2- and 1-byte links. A binary
   tree that takes 34 MB with pointers takes 5.5 MB with `Link8`.
 - **Arrays that never move.** Pointers into a `GrowBuf` stay valid while it grows, so
@@ -149,17 +149,17 @@ rules. Breaking one stops the program with a message saying what happened.
 ## Performance
 
 On the 16 programs of [Goose's benchmark suite](https://github.com/aardappel/goose/tree/master/bench),
-against the expert C++ and Rust versions of the same programs (geometric mean):
+against the expert C++, Rust and Goose versions of the same programs (geometric mean):
 
 | | Speed | Memory |
 |---|---|---|
-| vs expert C++ | 1.11x faster | 1.44x less |
-| vs Rust | 1.12x faster | 1.40x less |
+| vs expert C++ | 1.25x faster | 1.45x less |
+| vs Rust | 1.26x faster | 1.41x less |
+| vs Goose | 0.99x | the same |
 
-The biggest wins are on interpreters, parsers and event records: up to 2.4x faster
-and 4.3x less memory. topstack loses on graph (0.25x), where C++ and Rust use a
-compressed layout it has no port of, and on particles against C++ (0.78x). Against
-Goose itself it runs at 0.88x the speed with the same memory.
+The biggest wins are on interpreters, parsers and event records: up to 2.6x faster
+and 4.3x less memory. topstack is behind on lru against C++ (0.97x), on calc (0.90x) and
+blur (0.89x) against Rust, and most of all on bintrees against Goose (0.73x).
 
 Every program, the settings and how to rerun them: [docs/BENCHMARK.md](docs/BENCHMARK.md).
 
