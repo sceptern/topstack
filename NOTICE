@@ -29,7 +29,8 @@ bench/LICENSE-goose):
     bench/words_topstack.cpp, bench/particles_topstack.cpp, bench/lru_topstack.cpp,
     bench/scene_topstack.cpp, bench/calc_topstack.cpp, bench/respond_topstack.cpp,
     bench/blur_topstack.cpp, bench/tree_link8.cpp, bench/interp_link8.cpp,
-    bench/bintrees_link8.cpp
+    bench/bintrees_link8.cpp, bench/graph_topstack_csr.cpp,
+    bench/particles_topstack_soa.cpp, bench/respond_topstack_stream.cpp
 
 The comparison scripts also copy further Goose sources into bench/bin/ at run
 time; those copies are not part of this repository.

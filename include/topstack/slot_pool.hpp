@@ -1,7 +1,6 @@
 #pragma once
 #include <topstack/grow_buf.hpp>
 
-#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -116,16 +115,10 @@ public:
         std::uintptr_t a = reinterpret_cast<std::uintptr_t>(p);
         std::uintptr_t first = reinterpret_cast<std::uintptr_t>(items_.begin());
         std::uintptr_t last = reinterpret_cast<std::uintptr_t>(items_.end());
-        // offset / sizeof(T) and whether it divides evenly, with one multiply: times the inverse
-        // of sizeof(T)'s odd part modulo 2^64, a multiple gives the quotient (once its low
-        // bits, all 0, are rotated away) and anything else a number too large to be one.
-        constexpr unsigned twos = static_cast<unsigned>(std::countr_zero(sizeof(T)));
-        const std::uint64_t offset = a - first;
-        const std::uint64_t i = std::rotr(offset * inverse(sizeof(T) >> twos), static_cast<int>(twos));
-        if (offset >= last - first || i > ~std::uint64_t(0) / sizeof(T)) [[unlikely]] {   // (a < first wraps around)
+        if (a < first || a >= last || (a - first) % sizeof(T) != 0) {
             rule_violation("SlotPool: the pointer is not to a slot of this pool");
         }
-        return static_cast<std::size_t>(i);
+        return (a - first) / sizeof(T);
     }
 
     T& operator[](std::size_t i)             { return items_[i]; }
@@ -159,11 +152,6 @@ private:
         #if TOPSTACK_POOL_CHECKS
         set_freed(i, true);
         #endif
-    }
-    static constexpr std::uint64_t inverse(std::uint64_t odd) {
-        std::uint64_t x = odd;                              // right in 3 bits, and each round doubles them
-        for (int k = 0; k < 5; ++k) x *= 2 - odd * x;
-        return x;
     }
     std::size_t free_count() const {
         return static_cast<std::size_t>(free_top_ - free_.begin());
