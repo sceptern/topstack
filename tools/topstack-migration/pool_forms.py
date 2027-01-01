@@ -10,6 +10,7 @@
   pair_compares   `p == q`, `p < q` of two pairs: their parts
   unused_templates   a template that nothing uses goes
   local_structs   a struct declared in a function stands before it
+  digit_ranges    `for (char c : std::to_string(n)) ..`: the digits in an array of their own, without a text for each number
   named_ranges    `for (char c : std::to_string(n))`: the text gets a name
   call_operators  `acc(2.0)` of a class with operator(): a method with a name
   array_tables    `const std::array<std::array<int, 3>, 2> t = {{ .. }};` outside the functions: `const int t[2][3] = { .. };`
@@ -24,6 +25,7 @@
   global_fills    `const std::map<char, int> value = {{'I', 1}, ..};` outside the functions: filled at the start of main
   whole_params    `void show(std::vector<std::vector<int>> m)` that never changes m takes it by const reference; `for (std::vector<int> v : m)` too
   one_letters     `std::string(1, st.top())`: `std::string one; one += st.top();`
+  letter_assigns  `s = w[0];`, a letter given to a text: `char c = w[0]; s = ""; s += c;`
   global_params   texts and tables of texts outside the functions belong to main, which hands them to the functions that use them
   pair_gets       `std::get<0>(p)` of a pair: `p.first`
   long_lambdas    a lambda of several statements that the library is given only calls a function: `[&](int a, int b) { return topstack_fn1(a, b, v); }`
@@ -44,6 +46,7 @@ What does not compile afterwards is undone."""
 import re
 import clang.cindex as cl
 import certify_rewrites as cr
+import public_names
 from certify_rewrites import _parse, K, _walk, _kids, _apply, _mine, _strip, _indent_at
 from array_rewrites import Unit, _whole, fresh, refused, no_effects, nid, FUNC, LOOPS
 from container_forms import _vec, _str
@@ -329,7 +332,7 @@ def read_only(path, flags):
     if u.errs: return 0
     groups = {}
     for d, _ in _walk(u.tu.cursor):
-        if d.kind not in (K.FUNCTION_DECL, K.CXX_METHOD, K.CONSTRUCTOR) or not _mine(d, path) or d.spelling == "main" or d.kind == K.CXX_METHOD and d.is_virtual_method(): continue
+        if d.kind not in (K.FUNCTION_DECL, K.CXX_METHOD, K.CONSTRUCTOR) or not _mine(d, path) or d.spelling == "main" or d.kind == K.CXX_METHOD and d.is_virtual_method() or public_names.keeps(d): continue
         h, body = d.canonical.hash, next((k for k in _kids(d) if k.kind == K.COMPOUND_STMT), None); t = u.text(body) if body is not None else ""
         for i, p in enumerate(d.get_arguments()):
             r = p.type.get_pointee() if p.type.kind == TK.LVALUEREFERENCE else None
@@ -624,11 +627,42 @@ def local_structs(path, flags):
             if others: continue
             top = f
             while u.parent.get(nid(top)) is not None and u.parent[nid(top)].kind not in (K.TRANSLATION_UNIT, K.NAMESPACE): top = u.parent[nid(top)]
-            o = top.extent.start.offset; hit = [(o, o, u.src[a:b].decode(errors="replace") + "\n\n"), (a, b, "")]; break
+            o = top.extent.start.offset; text = u.src[a:b].decode(errors="replace")
+            if not public_names.one_program(): text = f"namespace {{\n{text}\n}}  // namespace"                # V105: another file may have a struct of that name
+            hit = [(o, o, text + "\n\n"), (a, b, "")]; break
         if hit is None: return n
         _apply(path, u.src, hit)
         if refused(path, u.src, flags, "local_structs"): continue
         n += 1
+    return n
+
+
+def digit_ranges(path, flags):
+    n = 0; skip = set()
+    while n < 40:
+        u = Unit(path, flags); hit = None
+        if u.errs or b"to_string" not in u.src: return n
+        for c, p in _walk(u.tu.cursor):
+            if c.kind != K.CXX_FOR_RANGE_STMT or not _mine(c, path) or p is None or p.kind != K.COMPOUND_STMT or c.extent.start.offset in skip: continue
+            e = next((k for k in _kids(c) if k.kind.is_expression() and not k.kind == K.COMPOUND_STMT), None); v = next((k for k in _kids(c) if k.kind == K.VAR_DECL), None); b = _kids(c)[-1]
+            x = _strip(e) if e is not None else None
+            while x is not None and x.kind == K.UNEXPOSED_EXPR and len(_kids(x)) == 1: x = _strip(_kids(x)[0])
+            if x is None or v is None or x.kind != K.CALL_EXPR or x.spelling != "to_string" or x.referenced is None or _mine(x.referenced, path) or not v.spelling or ";" in u.text(c)[:b.extent.start.offset - c.extent.start.offset]: continue
+            T = list(x.referenced.get_arguments())[0].type.get_canonical(); E = v.type.get_pointee() if v.type.kind in (TK.LVALUEREFERENCE, TK.RVALUEREFERENCE) else v.type; signed = T.kind in (TK.INT, TK.LONG, TK.LONGLONG)
+            if not signed and T.kind not in (TK.UINT, TK.ULONG, TK.ULONGLONG) or E.get_canonical().kind != TK.CHAR_S: continue
+            o = c.extent.start.offset; skip.add(o); nl = "\n" + _indent_at(u.src, o); a = u.text(list(x.get_arguments())[0]).strip(); w, d, k, l = (fresh(u.src, s) for s in ("value", "digits", "at", "left"))
+            size = {TK.INT: 11, TK.UINT: 10}.get(T.kind, 20); U = "unsigned int" if size < 12 else "unsigned long long"
+            head = f"{T.spelling} {w} = {a};{nl}{U} {l} = static_cast<{U}>({w});{nl}" + (f"if ({w} < 0) {{ {l} = 0 - {l}; }}{nl}" if signed else "")
+            head += f"char {d}[{size}] = {{}};{nl}int {k} = {size};{nl}while ({k} > 0 && ({l} > 0 || {k} == {size})) {{ {k} = {k} - 1; {d}[{k}] = static_cast<char>('0' + static_cast<int>({l} % 10)); {l} = {l} / 10; }}{nl}"
+            if signed: head += f"if ({w} < 0 && {k} > 0) {{ {k} = {k} - 1; {d}[{k}] = '-'; }}{nl}"
+            head += f"while ({k} < {size}) {{ char {v.spelling} = {d}[{k}]; {k} = {k} + 1;"
+            if b.kind == K.COMPOUND_STMT: hit = [(o, b.extent.start.offset + 1, head)]
+            else: z = _whole(u, b)[1]; hit = [(o, b.extent.start.offset, head + " "), (z, z, " }")]
+            break
+        if hit is None: return n
+        _apply(path, u.src, hit)
+        if refused(path, u.src, flags, "digit_ranges"): continue
+        n += 1; skip.clear()
     return n
 
 
@@ -954,7 +988,7 @@ def whole_params(path, flags):
         for c, _ in _walk(u.tu.cursor):
             if c.kind == K.CALL_EXPR and c.referenced is not None and _mine(c, path): calls.setdefault(c.referenced.canonical.hash, []).append(c)
         for f in u.fns:
-            if f.kind not in (K.FUNCTION_DECL, K.CXX_METHOD) or not _mine(f, path) or f.spelling.startswith("operator") or f.is_virtual_method(): continue
+            if f.kind not in (K.FUNCTION_DECL, K.CXX_METHOD) or not _mine(f, path) or f.spelling.startswith("operator") or f.is_virtual_method() or public_names.keeps(f): continue
             for k, q in enumerate(f.get_arguments()):
                 t = q.type.get_canonical()
                 if not _HOLDS.match(re.sub(r"^const ", "", t.spelling)) or t.kind != TK.RECORD or not q.spelling or (f.canonical.hash, k) in skip: continue
@@ -1013,6 +1047,31 @@ def one_letters(path, flags):
     return n
 
 
+def letter_assigns(path, flags):
+    u = Unit(path, flags); edits = []
+    if u.errs or b"string" not in u.src: return 0
+    for c, _ in _walk(u.tu.cursor):
+        if c.kind != K.CALL_EXPR or c.spelling != "operator=" or not _mine(c, path) or not u.is_stmt(c) or len(_kids(c)) < 2: continue
+        s, x = _kids(c)[0], _strip(list(c.get_arguments())[-1]); name = u.text(s).strip()
+        if not _str(s.type) or x.type.get_canonical().kind != TK.CHAR_S or not re.fullmatch(PLACE, name): continue
+        a, b = _whole(u, c); nl = "\n" + _indent_at(u.src, a); v = u.text(x).strip()
+        if re.fullmatch(r"\w+|'(?:\\.|[^'\\])+'", v): edits.append((a, b, f'{name} = "";{nl}{name} += {v};'))
+        else: w = fresh(u.src, "letter"); edits.append((a, b, f'char {w} = {v};{nl}{name} = "";{nl}{name} += {w};'))
+    if not edits: return 0
+    _apply(path, u.src, sorted(edits))
+    return 0 if refused(path, u.src, flags, "letter_assigns") else len(edits)
+
+
+def _holds_text(t, path):
+    """V105: a container of the program's own structs (a pair became one) that have a text in them."""
+    t = t.get_canonical()
+    for i in range(max(t.get_num_template_arguments(), 0)):
+        e = t.get_template_argument_type(i).get_canonical(); c = e.get_declaration()
+        if e.kind != TK.RECORD: continue
+        if _mine(c, path) and any("basic_string<char" in f.type.get_canonical().spelling for f in _kids(c) if f.kind == K.FIELD_DECL) or not _mine(c, path) and _holds_text(e, path): return True
+    return False
+
+
 def global_params(path, flags):
     n = 0; skip = set()
     while n < 30:
@@ -1023,7 +1082,7 @@ def global_params(path, flags):
         tops = [(d, q) for d, q in _walk(u.tu.cursor) if d.kind == K.VAR_DECL and _mine(d, path) and q is not None and q.kind in (K.TRANSLATION_UNIT, K.NAMESPACE)]; fnof = {}
         for d, _ in tops:
             t = d.type.get_canonical().spelling; o = d.extent.start.offset; X = d.spelling
-            if not re.match(r"(?:const )?std::(?:__cxx11::)?(?:vector|map|set|unordered_map|unordered_set|basic_string|deque|list)<", t) or "basic_string<char" not in t or o in skip or d.type.kind == TK.LVALUEREFERENCE: continue
+            if not re.match(r"(?:const )?std::(?:__cxx11::)?(?:vector|map|set|unordered_map|unordered_set|basic_string|deque|list)<", t) or "basic_string<char" not in t and not _holds_text(d.type, path) or o in skip or d.type.kind == TK.LVALUEREFERENCE: continue
             skip.add(o); w = u.text(d)
             if "constexpr" in w.split("=")[0] or "thread_local" in w or re.match(r"[^=({]*,", re.sub(r"<.*>", "", w)): continue
             tail = u.src[d.location.offset + len(X):d.extent.end.offset].decode(errors="replace"); T = re.sub(r"\b(?:static|inline|extern)\s+", "", u.src[o:d.location.offset].decode(errors="replace")).strip(); const = T.startswith("const ") or T.endswith(" const")

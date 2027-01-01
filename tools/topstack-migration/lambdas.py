@@ -146,8 +146,8 @@ def _taker(u, h, k):
     return (ps[k].spelling, None) if re.match(r"(?:const )?std::function<", ps[k].type.spelling) else None
 
 
-def _copy(u, h, k, taker, new, fn, caught, params=""):
-    """h as a function called new, whose parameter k is the function fn."""
+def _copy(u, h, k, taker, new, fn, caught, params="", full=False):
+    """h as a function called new, whose parameter k is the function fn. full: its one call gives every argument, so default values can go."""
     q, F = taker; t = u.text(h); a0 = h.extent.start.offset; ps = [p for p in _kids(h) if p.kind == K.PARM_DECL]
     body = next((x for x in _kids(h) if x.kind == K.COMPOUND_STMT), None)
     if body is None: return None
@@ -163,9 +163,10 @@ def _copy(u, h, k, taker, new, fn, caught, params=""):
     given = [re.search(r"(\w+)\s*$", z) for z in _split(params)]; wrap = None
     if caught and all(given): wrap = f"[&]({params}) {{ return {fn}({', '.join([z[1] for z in given] + list(names.values()))}); }}"
     inner = _calls_with("".join(out) + inner[at:], q, fn, list(names.values()), wrap)
-    if inner is None or "=" in "".join(u.text(p) for p in ps): return None
+    value = lambda p: re.sub(r"\s*=.*", "", u.text(p), flags=re.S) if full else u.text(p)
+    if inner is None or "=" in "".join(value(p) for p in ps) and (caught or "=" in u.text(ps[k])): return None
     first, last = ps[0].extent.start.offset - a0, ps[-1].extent.end.offset - a0
-    head = head[:first] + ", ".join([u.text(p) for i, p in enumerate(ps) if i != k] + [T + names[n] for n, T in caught]) + head[last:]
+    head = head[:first] + ", ".join([value(p) for i, p in enumerate(ps) if i != k] + [T + names[n] for n, T in caught]) + head[last:]
     head = re.sub(rf"\b{h.spelling}(?=\s*\()", new, head, count=1)
     if F:
         m = re.match(r"template\s*<", head); e = head.index(">"); z = [x for x in _split(head[m.end():e]) if not re.fullmatch(rf"(?:typename|class)\s+{F}", x)]
@@ -303,11 +304,12 @@ def _given(u, c):
         fn = me.name if L is None else fresh(u.src, "fn"); new = f"{h.spelling}_{re.sub(r'[^0-9]', '', fn)}" if L is not None else f"{h.spelling}_{fn}"
         if L is None and (re.search(rf"\b{new}\b", u.src.decode(errors="replace")) or re.search(rf"\b{fn}\b", re.sub(rf"\b{fn}\s*\(", "", _blank(u.text(h))))):
             new = fresh(u.src, h.spelling + "_")
-        body = _copy(u, h, k, t, new, fn, me.caught, me.params if L is not None else "")
+        inside = [x for x in args if u.text(x) and c.extent.start.offset <= x.extent.start.offset < c.extent.end.offset]                # (V105: not a default value, which stands in h)
+        body = _copy(u, h, k, t, new, fn, me.caught, me.params if L is not None else "", len(inside) == len(list(h.get_arguments())) and h.kind == K.FUNCTION_DECL)
         if body is None: continue
         s, e = c.extent.start.offset, c.extent.end.offset; z = u.src[s:e].decode(); o = _blank(z).index("(")
         if not re.fullmatch(rf"(?:::)?{h.spelling}\s*", z[:o]): continue
-        parts = [u.text(x) for i, x in enumerate(args) if i != k and u.text(x)]
+        parts = [u.text(x) for i, x in enumerate(args) if i != k and u.text(x) and c.extent.start.offset <= x.extent.start.offset < c.extent.end.offset]
         edits = [(s, e, f"{new}({', '.join(parts + [n for n, _ in me.caught])})")]
         if var is not None and sum(1 for x, _ in _walk(f) if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.hash == var.hash) == 1:
             edits.append((*_whole(u, u.parent[nid(var)]), ""))

@@ -205,10 +205,22 @@ def main_root(path, flags):
     if m is None or any(k.kind == K.PARM_DECL for k in _kids(m)) or any(f.spelling == ROOT for f in _fns(tu, path)): return 0
     body = _body(m)
     rets = [x for x, _ in _walk(body) if (x.kind == K.RETURN_STMT and not _in_lambda(x))]
+    status = "0"
     for r in rets:
         v = [t.spelling for t in r.get_tokens()][1:]
         if v and v[-1] == ";": v = v[:-1]
-        if v not in (["0"], ["EXIT_SUCCESS"]): return 0
+        if v in (["0"], ["EXIT_SUCCESS"]): continue
+        # V105: `return system("pause");` at the end: it reads nothing of main's, so the new main can work it out afterwards
+        own = lambda x: x.kind in (K.LAMBDA_EXPR, K.MEMBER_REF_EXPR) or x.kind == K.DECL_REF_EXPR and (x.referenced is None or x.referenced.kind != K.FUNCTION_DECL or _mine(x.referenced, path))
+        def says(t, deep=0):                                                     # something runs when it ends
+            while t.kind == cl.TypeKind.CONSTANTARRAY: t = t.element_type.get_canonical()
+            r = t.get_declaration()
+            if r.kind not in (K.STRUCT_DECL, K.CLASS_DECL, K.CLASS_TEMPLATE): return False
+            if not _mine(r, path): return any(says(t.get_template_argument_type(i).get_canonical(), deep + 1) for i in range(max(0, t.get_num_template_arguments()))) if deep < 9 else True
+            return deep > 8 or any(k.kind == K.DESTRUCTOR or k.kind in (K.FIELD_DECL, K.CXX_BASE_SPECIFIER) and says(k.type.get_canonical(), deep + 1) for k in _kids(r))
+        quiet = lambda d: not says(d.type.get_canonical())
+        if len(rets) > 1 or not v or _kids(body)[-1] != r or any(own(x) for x, _ in _walk(r)) or not all(quiet(x) for x, _ in _walk(body) if x.kind == K.VAR_DECL): return 0
+        status = _txt(src, _kids(r)[0])
     edits = [(m.extent.start.offset, body.extent.start.offset, f"void {ROOT}() ")]
     stmts = _kids(body)
     for r in rets:
@@ -219,7 +231,7 @@ def main_root(path, flags):
         else:
             edits.append((r.extent.start.offset, end, "return;"))
     edits.append((body.extent.start.offset + 1, body.extent.start.offset + 1, "\n    topstack::Scope topstack_scope;"))
-    edits.append((m.extent.end.offset, m.extent.end.offset, f"\n\nint main() {{\n    {ROOT}();\n    return 0;\n}}"))
+    edits.append((m.extent.end.offset, m.extent.end.offset, f"\n\nint main() {{\n    {ROOT}();\n    return {status};\n}}"))
     if b"topstack/stack.hpp" not in src: edits.append((0, 0, "#include <topstack/stack.hpp>\n"))   # the Scope's
     _apply(path, src, edits)
     return 1
@@ -477,17 +489,18 @@ def inline_once(path, flags):
 def make_static(path, flags):
     tu, errs = _parse(path, flags)
     if errs: return 0
-    src = path.read_bytes(); edits = []
+    src = path.read_bytes(); edits = []; import public_names
+    here = {f.canonical.hash for f in _fns(tu, path)}; used = {c.referenced.canonical.hash for c, _ in _walk(tu.cursor) if c.kind == K.DECL_REF_EXPR and c.referenced is not None}
     for f in _fns(tu, path):
         if f.spelling in ("main", ROOT) or f.semantic_parent.kind != K.TRANSLATION_UNIT: continue
-        if f.linkage != cl.LinkageKind.EXTERNAL: continue
+        if f.linkage != cl.LinkageKind.EXTERNAL or public_names.keeps(f): continue
         toks = [t.spelling for t in f.get_tokens()][:3]
         if "inline" in toks or "template" in toks: continue
         edits.append((f.extent.start.offset, f.extent.start.offset, "static "))
     for c, _ in _walk(tu.cursor):                      # declarations ahead of the definition
         if c.kind == K.FUNCTION_DECL and not c.is_definition() and _mine(c, path) \
                 and c.semantic_parent.kind == K.TRANSLATION_UNIT and c.spelling not in ("main", ROOT) \
-                and c.linkage == cl.LinkageKind.EXTERNAL:
+                and c.linkage == cl.LinkageKind.EXTERNAL and (c.canonical.hash in here or c.canonical.hash not in used) and not public_names.keeps(c):      # V105: not one that another file defines
             edits.append((c.extent.start.offset, c.extent.start.offset, "static "))
     if edits: _apply(path, src, edits)
     return len(edits)
@@ -1759,8 +1772,10 @@ def apply_all(path: Path, flags):
     if not compiles(path, flags):
         last = path.read_bytes()
         path.write_bytes(start)
-        if compiles(path, flags): done = _apply_passes(path, flags, lambda: compiles(path, flags))
+        if compiles(path, flags): done = _apply_passes(path, flags, lambda: compiles(path, flags) and not _parse(path, flags)[1])
         else: path.write_bytes(last)
+    import public_names
+    if not public_names.hide_new(path, flags): path.write_bytes(start); done = [("nothing changed: a new struct could not be kept to this file", 1)]       # V105
     return done
 
 
@@ -2484,7 +2499,7 @@ def flat_namespaces(path, flags):
     for c, par in _walk(tu.cursor):
         if not _mine(c, path) or par is None or par.kind not in (K.TRANSLATION_UNIT, K.NAMESPACE): continue
         if c.kind in (K.NAMESPACE, K.USING_DIRECTIVE, K.USING_DECLARATION, K.NAMESPACE_ALIAS): continue
-        if not c.spelling: continue
+        if not c.spelling or c.semantic_parent is not None and c.semantic_parent.kind in (K.CLASS_DECL, K.STRUCT_DECL, K.CLASS_TEMPLATE): continue          # V105: a method written outside its class is no name of the namespace
         key = c.spelling
         # declarations of one function or type (a prototype, then its body) are one name
         ident = c.canonical.hash if c.canonical is not None else c.hash
@@ -3241,7 +3256,7 @@ def anon_objects(path, flags):
     if errs: return 0
     src = path.read_bytes()
     top = [c for c in tu.cursor.get_children() if _mine(c, path)]
-    edits = []
+    edits = []; spans = []
     for i, c in enumerate(top):
         if c.kind not in (K.CLASS_DECL, K.STRUCT_DECL) or not c.is_definition(): continue
         if not any(k.kind in (K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR) for k in c.get_children()): continue
@@ -3266,7 +3281,11 @@ def anon_objects(path, flags):
         if any(v.kind == K.VAR_DECL and v.extent.start.offset <= c.extent.start.offset < v.extent.end.offset for v in top): continue
         s0 = c.extent.start.offset
         ls = src.rfind(b"\n", 0, s0) + 1
-        edits.append((ls, ls, "namespace {\n"))
+        for d in top:                                                    # V105: `class Node;` in front of it names the same class
+            if d.kind == c.kind and not d.is_definition() and d.get_usr() == c.get_usr() and d.semantic_parent.kind == K.TRANSLATION_UNIT and (m := re.compile(rb"\s*(?:class|struct)\s+\w+\s*;").match(src, d.extent.start.offset)):
+                edits += [(d.extent.start.offset, d.extent.start.offset, "namespace { "), (m.end(), m.end(), " }")]
+        if spans and s0 < spans[-1]: continue                             # V105: it stands between another class and that one's members
+        spans.append(e); edits.append((ls, ls, "namespace {\n"))
         le = src.find(b"\n", e)
         le = len(src) if le < 0 else le
         edits.append((le, le, "\n}  // namespace"))

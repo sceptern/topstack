@@ -673,6 +673,10 @@ def struct_tables(tu, src, path):
             if q is None or q.kind not in (K.ARRAY_SUBSCRIPT_EXPR, K.CXX_FOR_RANGE_STMT) and not (q.kind in (K.VAR_DECL, K.DECL_STMT) and "__range" in (q.spelling or "") ): ok = False; break
             f = next((f for f in fns if f.extent.start.offset <= x.extent.start.offset < f.extent.end.offset), None)
             if f is None: ok = False; break
+            if not inside or "static" in _txt(src, p).split("=")[0]:                      # V105: the table ends with the function now: no place in it may leave
+                r = up.get(q.hash)
+                while r is not None and r.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR, K.MEMBER_REF_EXPR, K.CONDITIONAL_OPERATOR): r = up.get(r.hash)
+                if f.result_type.get_canonical().kind in (TK.LVALUEREFERENCE, TK.POINTER) or r is not None and r.kind == K.UNARY_OPERATOR and _txt(src, r).startswith("&"): ok = False; break
             if all(g.hash != f.hash for g in users): users.append(f)
         if not ok or not users or len(users) > 4: continue
         new = f"std::vector<{m[2]}> {v.spelling} = {m[3]};"; inc = [(0, 0, "#include <vector>\n")] if b"#include <vector>" not in src else []
@@ -881,6 +885,10 @@ def uniques(tu, src, path):
                 name = _kids(s)[0]
                 if m and sum(1 for x, _ in _walk(tu.cursor) if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.hash == name.hash) == 1: z = _semi(src, n.extent.end.offset)
                 else: m = None
+        if not m and s.kind == K.DECL_STMT and i + 1 < len(st) and len(_kids(s)) == 1:                 # V105: with a test of its own: one statement, which stretches.py writes out
+            name = _kids(s)[0]; d = re.fullmatch(r"(?:auto|[\w:<>]+?iterator)\s*(\w+)\s*=\s*((?:std\s*::\s*)?unique\s*\(\s*([\w.]+?)\s*\.\s*begin.*\))\s*;?", _txt(src, s).strip(), re.S); n = st[i + 1]
+            if d and re.fullmatch(rf"{re.escape(d[3])}\.erase\({d[1]},{re.escape(d[3])}\.end\(\)\);?", re.sub(r"\s+", "", _txt(src, n))) and sum(1 for x, _ in _walk(tu.cursor) if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.hash == name.hash) == 1:
+                return [(a, _semi(src, n.extent.end.offset), f"{d[3]}.erase({d[2]}, {d[3]}.end());")]
         if not m: continue
         v = next((x for x, _ in _walk(s) if x.kind in (K.DECL_REF_EXPR, K.MEMBER_REF_EXPR) and _class(x.type) in ("vector", "basic_string") and _txt(src, x) == m[1]), None)
         if v is None: continue

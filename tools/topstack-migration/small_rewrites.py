@@ -201,9 +201,12 @@ def cmp_loops(path, flags):
 
 def line_ends(path, flags):
     """Windows line ends become plain ones: several passes match a line's text."""
-    src = path.read_bytes()
-    if b"\r\n" not in src: return 0
-    path.write_bytes(src.replace(b"\r\n", b"\n"))
+    src = path.read_bytes(); was = src
+    src = src.replace(b"\r\n", b"\n")
+    if b"\\\n" in src and b'R"' not in src:                   # V105: a text that goes on behind a `\\` at the line's end stands on one line
+        src = re.sub(rb'//[^\n]*|/\*.*?\*/|\'(?:\\.|[^\'\\\n])*\'|"(?:\\.|\\\n|[^"\\\n])*"', lambda m: m[0].replace(b"\\\n", b"") if m[0][:1] == b'"' else m[0], src, flags=re.S)
+    if src == was: return 0
+    path.write_bytes(src)
     return 1
 
 

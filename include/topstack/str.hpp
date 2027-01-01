@@ -843,5 +843,9 @@ template <> struct Hash<Str> { std::uint64_t operator()(const Str& s) const { re
 } // namespace topstack
 
 template <> struct std::hash<topstack::Str> {
-    std::size_t operator()(const topstack::Str& s) const noexcept { return s.hash(); }
+    // the same as a std::string with these characters has, so a std::unordered_map goes over its elements in the same order with either
+    std::size_t operator()(const topstack::Str& s) const noexcept {
+        if (s.pieces() == 1) return std::hash<std::string_view>{}(s.view());
+        topstack::Str t = s.copy(); const std::size_t h = std::hash<std::string_view>{}(t.view()); t.free(); return h;
+    }
 };

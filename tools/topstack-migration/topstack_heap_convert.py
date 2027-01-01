@@ -36,6 +36,7 @@ from pathlib import Path
 from clang import cindex as cl
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tree_cache
+import public_names
 
 K = cl.CursorKind
 # C++20 nodes libclang 18 reports and its Python bindings have no names for: without one, looking at
@@ -98,6 +99,7 @@ def parse(path: Path, flags):
         try: tu = cl.Index.create().parse(str(path), args=[*pre, *args], options=0 if pre else cl.TranslationUnit.PARSE_PRECOMPILED_PREAMBLE)
         except cl.TranslationUnitLoadError: tu = cl.Index.create().parse(str(path), args=args)
         errs = [d for d in tu.diagnostics if d.severity >= cl.Diagnostic.Error]
+        if public_names.KEEP and not errs: errs = public_names.lost(tu, path)                     # V105: what other files name has to stay
         while len(_PARSED) >= 2: tree_cache.forget(_PARSED.pop(next(iter(_PARSED)))[0])
         gc.collect()          # a dropped tree is held by cycles, and can be 100 MB
         _PARSED[key] = tu, errs
@@ -145,6 +147,7 @@ class Swap:
         deletes = []
         kept = set()               # variables and fields that hold memory from a new left as written
         kept_unknown = []          # lines of such news whose result goes somewhere else
+        self.owners = public_names.Owners(self.tu, self.path) if not self.errors else None        # V105
         for c, p in walk(self.tu.cursor):
             if p is not None: parents[c.hash] = p
             if c.kind not in (K.CXX_NEW_EXPR, K.CXX_DELETE_EXPR) or not in_main(c, self.path): continue
@@ -165,6 +168,8 @@ class Swap:
                     self.skipped.append((line, "a delete written by a macro")); continue
                 if re.match(r"(::\s*)?delete\s*\[", text):
                     self.skipped.append((line, "delete[]: HeapPool has no arrays")); continue
+                x = next(iter(c.get_children()), None); why = self.stays(x.type.get_canonical().get_pointee()) if x is not None else None
+                if why: self.skipped.append((line, why)); continue
                 deletes.append((s, e, c)); continue
             self.targets.append((s, e, c.kind, c))
             self.null_args(c)
@@ -262,8 +267,9 @@ class Swap:
         if re.match(r"auto\b", rest): return "new auto(...)"
         if self.type_and_init(c, text) is None: return "new T[n]: HeapPool has no arrays"
         p = parents.get(c.hash)
-        while p is not None and p.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR, K.CSTYLE_CAST_EXPR):
+        while p is not None and p.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR, K.CSTYLE_CAST_EXPR, K.CONDITIONAL_OPERATOR):       # V105: `c ? new T : nullptr` too
             p = parents.get(p.hash)
+        if why := self.stays(c.type.get_canonical().get_pointee()): return why
         if p is not None:
             if p.kind == K.CALL_EXPR and self.smart(p):
                 return "handed to a smart pointer or a class with its own destructor, which would call plain delete on it"
@@ -274,6 +280,52 @@ class Swap:
             if p.kind == K.VAR_DECL and p.type.get_canonical().kind != cl.TypeKind.POINTER:
                 return "initializes something that is not a raw pointer"
         return None
+
+    def stays(self, t):
+        """V105: why objects of type t stay with plain new and delete. In a file without main the Scope that an object belongs to may be one of another file's, so there only an
+        object that its own function deletes at its end comes from HeapPool."""
+        if self.owners is None: return None
+        if why := self.owners.why(t): return why
+        if not public_names.LIBRARY[0]: return None
+        return None if self.all_local(t) else "the object may live longer than one function, and no Scope of this file is open then"
+
+    def all_local(self, t):
+        """Every new of t's family of classes goes into a local pointer that its own block deletes, and every delete is of such a pointer."""
+        family = lambda t: {k for k, d in public_names._bases(t.get_canonical().get_declaration()).items()}
+        if getattr(self, "_sites", None) is None:
+            self._sites = []; up = {}
+            for c, p in walk(self.tu.cursor):
+                if p is not None: up[c.hash] = p
+                if c.kind == K.CXX_NEW_EXPR:
+                    p = up.get(c.hash)
+                    while p is not None and p.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR, K.CSTYLE_CAST_EXPR): p = up.get(p.hash)
+                    self._sites.append((family(c.type.get_canonical().get_pointee()), p.hash if p is not None and p.kind == K.VAR_DECL else None, True))
+                elif c.kind == K.CXX_DELETE_EXPR and (x := next(iter(c.get_children()), None)) is not None: self._sites.append((family(x.type.get_canonical().get_pointee()), self.operand(x), False))
+        mine, grown = family(t), True
+        while grown:
+            n = len(mine); mine = mine.union(*(f for f, _, _ in self._sites if f & mine)); grown = len(mine) > n
+        here = [s for s in self._sites if s[0] & mine]; news = {v for _, v, new in here if new}
+        return None not in news and news <= self.own_deletes() and {v for _, v, new in here if not new} <= news
+
+    def own_deletes(self):
+        """The local pointers that the block they are declared in deletes, and that only go to functions or fields of their object until then."""
+        if getattr(self, "_own", None) is None:
+            self._own = set(); up = {}; refs = {}
+            for c, p in walk(self.tu.cursor):
+                if p is not None: up[c.hash] = p
+                if c.kind == K.DECL_REF_EXPR and c.referenced is not None and c.referenced.kind == K.VAR_DECL: refs.setdefault(c.referenced.hash, []).append(c)
+            for h, rs in refs.items():
+                v = rs[0].referenced; st = up.get(v.hash); b = up.get(st.hash) if st is not None else None; gone = False; ok = b is not None and b.kind == K.COMPOUND_STMT and v.type.get_canonical().kind == cl.TypeKind.POINTER
+                for r in rs if ok else ():
+                    q = up.get(r.hash); c = r
+                    while q is not None and q.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR): c, q = q, up.get(q.hash)
+                    if q is None: ok = False; break
+                    if q.kind == K.CXX_DELETE_EXPR: gone = gone or up.get(q.hash) is not None and up[q.hash].hash == b.hash; continue
+                    if q.kind == K.MEMBER_REF_EXPR or q.kind == K.CALL_EXPR or q.kind == K.UNARY_OPERATOR and not self.src[q.extent.start.offset:].startswith(b"&"): continue
+                    if q.kind in (K.IF_STMT, K.BINARY_OPERATOR) and not re.search(rb"(?<![=!<>])=(?!=)", self.src[q.extent.start.offset:q.extent.end.offset] if q.kind == K.BINARY_OPERATOR else b""): continue
+                    ok = False; break
+                if ok and gone: self._own.add(h)
+        return self._own
 
     def type_and_init(self, c, text):
         """(type text, '(' / '{' / '', start and end offsets of the initializer's inside)."""
@@ -1182,6 +1234,7 @@ def main():
         out.write_bytes(src.read_bytes())
         flags = [*flags, f"-iquote{src.resolve().parent}"]; src = out
 
+    public_names.learn(src, flags, inc)                       # V105: what other files of a project know of this one
     if a.auto_certify:                         # V73: OpenMP and old C first, both on the output file
         import old_c
         import parallel_loops
@@ -1236,7 +1289,7 @@ def main():
             t2 = re.sub(r"(=\s*|\breturn\s+)\(\s*(new\s+[\w:]+(?:\(\))?|\([\w: ]+\*+\s*\)\s*[mc]alloc\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))\s*\)(\s*;)", r"\1\2\3", t)
             if t2 != t and src == out: out.write_text(t2)
         if src == out and not a.in_place and old_c.errors(src, flags): src = Path(a.file)
-    if a.auto_certify and re.search(rb"\b(?:unique_ptr|shared_ptr)\s*<", src.read_bytes()):         # V78
+    if a.auto_certify and public_names.ALONE[0] and re.search(rb"\b(?:unique_ptr|shared_ptr)\s*<", src.read_bytes()):         # V78 (V105: in a project they stay)
         import smart_nodes
         if src != out: out.write_bytes(src.read_bytes())
         if b"template" in out.read_bytes():                                                         # V102: nodes in a class template are written out first
@@ -1279,6 +1332,15 @@ def main():
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import certify_rewrites
         done = certify_rewrites.apply_all(out, flags)
+        # V105: what one rule leaves can be what an earlier one was waiting for (a struct made plain, and then a vector of them): once more, kept when less stays outside
+        # TopStack
+        def outside():
+            t = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|#include[^\n]*', "", out.read_text(errors="replace"), flags=re.S)
+            return len(re.findall(r"\bstd::(?:vector|list|forward_list|deque|queue|stack|priority_queue|(?:unordered_)?(?:multi)?(?:map|set)|array|optional)\s*<|\bstd::string\b|\bnew\s+[\w:(]", t))
+        if (n := outside()):
+            first = out.read_bytes(); more = certify_rewrites.apply_all(out, flags)
+            if outside() < n and certify_rewrites.compiles(out, flags): done += [("once more:", 1)] + more
+            else: out.write_bytes(first)
         if done: print("  rewrote toward the certified subset: " + ", ".join(f"{n} {k}" for n, k in done))
         if arrays:
             code = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', "", out.read_text(errors="replace"), flags=re.S)

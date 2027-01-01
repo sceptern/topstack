@@ -106,6 +106,7 @@ int main() {
         CHECK(a.pieces() > 1 && a.pieces() < 25);
         Str f = a.flat();
         CHECK(f == a && f.pieces() == 1 && f.hash() == a.hash());
+        CHECK(std::hash<Str>{}(f) == std::hash<std::string>{}([&] { std::string t; for (char ch : f) t += ch; return t; }()) && std::hash<Str>{}(a) == std::hash<Str>{}(f));      // V105: a std::unordered_map keeps its order
         Str one = "x";                                             // alone: a few pieces, from runs used before
         for (int i = 0; i < 1000000; ++i) one += 'y';
         CHECK(one.pieces() < 25 && one.size() == 1000001);

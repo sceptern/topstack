@@ -345,8 +345,16 @@ bank.cpp: NOT_CERTIFIED (3 of 4 functions proved)
     line 40, main_loop: `if (n < 1 || n > 1000000) return;` where n comes in
 ```
 
+(V105) Besides plain indexes, divisions and pointers it now finds the place for:
+
+- **an index inside an index**, `a[b[i] - 1]`: `b[i]` is tested first, and `b[i] - 1` goes into a variable that is tested. The same for a product, `g[i * cols + j]`;
+- **a test next to a `!`**, `while (!(n % p))`: it goes in front of the `!`. An `if` whose test isn't enough inside its condition gets it before the `if`;
+- **a double or float that becomes an integer**: the value in a variable `x`, and the conversion inside `if (x >= -2147483648.0 && x < 2147483648.0)` (the range of the type);
+- **a division inside ordinary C++**, `f(a / b)`: into a variable of its own, where it is checked;
+- a pointer that is read through `*`.
+
 It never changes your file. Often one test where a value comes in replaces several further on, and if a test can't fail in your program, say so with a
-better limit at the start. This takes at most a minute and a half more (`TOPSTACK_SUGGEST_SECONDS`). The code is `suggest.py`, which no verdict depends on.
+better limit at the start. This takes at most five minutes more (`TOPSTACK_SUGGEST_SECONDS`). The code is `suggest.py`, which no verdict depends on.
 
 ### Deleting a node you found (V94)
 

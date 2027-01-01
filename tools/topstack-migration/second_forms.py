@@ -22,7 +22,7 @@ def enumerators(out, flags, names):
     finally: old_c.brought[:] = had
 
 
-@form(r"expression CALL_EXPR|cannot be called inside an expression|a conditional of type <dependent", "calls got statements of their own")
+@form(r"expression CALL_EXPR|cannot be called inside an expression|a conditional of type <dependent|a form could not be rewritten", "calls got statements of their own")
 def calls(out, flags, names):
     import array_rewrites as ar
     ar.EVERY_FILE[0] = True
@@ -50,6 +50,42 @@ def library_names(out, flags, names, text=""):
 def constructor_nodes(out, flags, names):
     import objects
     return objects.constructor_nodes(out, flags)
+
+
+@form(r"calls itself with a different variable for its reference|call(?: of `\w+` to itself|s? .*to `\w+`) do(?:es)? not check|calls itself while `\w+` \(a Scope, Scratch, GrowBuf", "a recursive function got its buffers from outside, and keeps what it needs on a stack while it calls itself")
+def recursive_buffers(out, flags, names):
+    import recursion
+    return recursion.recursive_buffers(out, flags)
+
+
+@form(r"calls itself, so a pointer made here .* a local object", "a struct that a recursive function keeps while it calls itself became a variable for each field")
+def split_locals(out, flags, names):
+    import recursion
+    return recursion.split_locals(out, flags)
+
+
+@form(r"a recursive function takes values, pointers, references and GrowBuf references only, and `\w+` is an object", "the struct that a recursive function shares with its callers lives on the heap and goes by pointer")
+def object_pointers(out, flags, names, text=""):
+    import recursion
+    return recursion.object_pointers(out, flags, set(re.findall(r"GrowBuf references only, and `(\w+)` is an object", text)))
+
+
+@form(r"is not confined: names certified \w+", "a constant that ordinary code names is written as its number there")
+def named_constants(out, flags, names, text=""):
+    """`std::uniform_int_distribution<int> dice{1, most};` with a `constexpr int most = 6;` of the file: 6."""
+    import array_rewrites as ar
+    from last_forms import NUMBERS
+    want = set(re.findall(r"names certified (\w+)", text)); u = ar.Unit(out, flags); edits = []
+    for v in u.tu.cursor.get_children() if not u.errs else ():
+        t = v.type.get_canonical()
+        if v.kind != ar.K.VAR_DECL or not ar._mine(v, out) or v.spelling not in want or not t.is_const_qualified() or t.kind not in NUMBERS: continue
+        m = re.search(r"[={(]\s*(-?\d+(?:\.\d+)?)\s*[)}]?\s*$", u.text(v)); T = t.spelling.replace("const ", "")
+        if not m or ("." in m[1]) != (T in ("double", "float")): continue
+        for x, _ in ar._walk(u.tu.cursor):
+            if x.kind == ar.K.DECL_REF_EXPR and x.referenced is not None and x.referenced.hash == v.hash and u.text(x) == v.spelling: edits.append((x.extent.start.offset, x.extent.end.offset, m[1] if T in ("int", "double") else f"static_cast<{T}>({m[1]})"))
+    if not edits: return 0
+    ar._apply(out, u.src, edits)
+    return 0 if ar.refused(out, u.src, flags, "named_constants") else len(edits)
 
 
 @form(r"CXXDestructorDecl|destructor|: ~", "a destructor with nothing left to do went")
@@ -103,7 +139,7 @@ def attempt(out, flags, problems, tried, verify):
         if f in tried or not re.search(pat, text): continue
         tried.add(f); was = out.read_bytes()
         names = set(re.findall(r"`?\b(\w+)`? is not a variable of the TopStack code", text))
-        try: k = f(out, flags, names, text) if f in (library_names, named_calls, size_casts) else f(out, flags, names)
+        try: k = f(out, flags, names, text) if f in (library_names, named_calls, size_casts, object_pointers, named_constants) else f(out, flags, names)
         except (IndexError, AttributeError, ValueError, StopIteration): k = 0
         if k and out.read_bytes() != was and not parse(out, flags)[1]:
             import certify_rewrites

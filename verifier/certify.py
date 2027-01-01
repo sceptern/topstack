@@ -247,7 +247,7 @@ def file_level_ok(path: Path, tu, flags) -> list[str]:
 
 def header_rules(path, nodes, include):
     """Check ordinary header code and decline TopStack bodies outside the certified source."""
-    problems = directive_rules(path, header=True)
+    problems = directive_rules(path, header=True); written = Path(path).read_text(errors="replace")
     # V46: a plain function declaration (no body, no default arguments) may name TopStack
     # types: it is code nowhere, and a call of it is certified only against the summary of the
     # file that certifies its definition (certify's --summaries)
@@ -265,7 +265,8 @@ def header_rules(path, nodes, include):
             break
         if node.kind == K.NAMESPACE and node.spelling in ("topstack", "std"):
             problems.append(f"{path}:{line}: declarations in namespace {node.spelling}")
-        if reserved(node.spelling) or node.spelling == "_Pragma":
+        # V105: a name the compiler made up (a range for's `__begin1`, a comparison's `__unspec`) isn't written in the header; the header can't paste one together, it has no macros of its own
+        if reserved(node.spelling) and node.spelling in written or node.spelling == "_Pragma":
             problems.append(f"{path}:{line}: reserved name {node.spelling!r}")
         if node.kind in (K.USING_DIRECTIVE, K.USING_DECLARATION) and node.semantic_parent is not None \
                 and node.semantic_parent.kind in (K.TRANSLATION_UNIT, K.NAMESPACE):
@@ -2903,7 +2904,10 @@ def global_sexp(g, written: bool) -> str:
     if t not in SCAL: raise NotCertifiable(f"global {g.spelling} of a scalar type")
     init = [x for x in kids(g) if x.kind not in (K.TYPE_REF, K.NAMESPACE_REF)]
     if len(init) != 1: raise NotCertifiable(f"global {g.spelling} has one initializer")
-    return f"(global {spell} {'mut' if written else 'const'} {SCAL[t]} {g.spelling} {Parser({}, 'void').expr(init[0])})"
+    e = Parser({}, 'void').expr(init[0])
+    # V105: the checker puts the value in place of a constant only when it is a literal integer, bool or char. Any other one (`const double pi = 3.14;`) is
+    # said to be changeable, which promises less: nothing is known about its value.
+    return f"(global {spell} {'mut' if written or not re.match(r'[(](?:num|numt|true|false|chr)[ )]', e) else 'const'} {SCAL[t]} {g.spelling} {e})"
 
 def global_written(gname: str, owners) -> bool:
     """Does certified code write a global, take its address, or bind a reference to it?
@@ -3409,13 +3413,20 @@ def open_accesses(src: Path, path: Path, tu, direct_only=True, how="fails") -> l
         return []                          # pointers or recursion it does not follow: Goose's message is the one to read
     text = path.read_bytes()
     def src_of(c): return " ".join(text[c.extent.start.offset:c.extent.end.offset].decode(errors="replace").split())
-    subs, divs, owner, counts = {}, {}, {}, {}
+    subs, divs, owner, counts, counted = {}, {}, {}, {}, {}
+    begins = {}                                     # V105: the prover says the line a statement begins on; a part of it may stand further down
+    SIGNED = (cl.TypeKind.INT, cl.TypeKind.LONG, cl.TypeKind.LONGLONG, cl.TypeKind.SHORT)
     for c in tu.cursor.walk_preorder():
         if c.location.file is None or c.location.file.name != str(path): continue
         if c.kind in (K.FUNCTION_DECL, K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR, K.FUNCTION_TEMPLATE) and c.is_definition():
             for i in range(c.extent.start.line, c.extent.end.line + 1): owner[i] = c.spelling
         ks = kids(c)
+        for s in ks if c.kind == K.COMPOUND_STMT else ks[:-1] if c.kind in (K.IF_STMT, K.WHILE_STMT) else ():
+            head = c.extent.start.line if c.kind != K.COMPOUND_STMT else s.extent.start.line
+            if s.kind.is_expression() or s.kind in (K.DECL_STMT, K.RETURN_STMT):
+                for i in range(head + 1, s.extent.end.line + 1): begins[i] = head
         if c.kind == K.CALL_EXPR and c.spelling == "operator[]" and len(ks) >= 2:
+            if c.extent.start.line in begins: subs.setdefault(begins[c.extent.start.line], []).append((src_of(ks[0]), src_of(ks[-1])))
             subs.setdefault(c.location.line, []).append((src_of(ks[0]), src_of(ks[-1])))
             subs.setdefault(c.extent.start.line, []).append((src_of(ks[0]), src_of(ks[-1])))
         elif c.kind == K.ARRAY_SUBSCRIPT_EXPR and len(ks) == 2:
@@ -3423,15 +3434,22 @@ def open_accesses(src: Path, path: Path, tu, direct_only=True, how="fails") -> l
                       if x.kind == cl.TypeKind.CONSTANTARRAY), None)
             n = t.element_count if t is not None else 0
             subs.setdefault(c.extent.start.line, []).append((src_of(ks[0]), src_of(ks[1])))
+            if c.extent.start.line in begins: subs.setdefault(begins[c.extent.start.line], []).append((src_of(ks[0]), src_of(ks[1])))
             if n > 0: counts[src_of(ks[0])] = n
         elif c.kind in (K.BINARY_OPERATOR, K.COMPOUND_ASSIGNMENT_OPERATOR) and len(ks) == 2:
             gap = text[ks[0].extent.end.offset:ks[1].extent.start.offset].decode(errors="replace").strip()
-            if gap.strip("() ") in ("/", "%", "/=", "%="): divs.setdefault(c.extent.start.line, []).append(src_of(ks[1]))
+            if gap.strip("() ") in ("/", "%", "/=", "%="):
+                divs.setdefault(c.extent.start.line, []).append(src_of(ks[1])); d = strip(ks[1])
+                if c.extent.start.line in begins: divs.setdefault(begins[c.extent.start.line], []).append(src_of(ks[1]))
+                while d.kind == K.PAREN_EXPR: d = strip(kids(d)[0])
+                if d.kind == K.CXX_STATIC_CAST_EXPR and (v := strip(kids(d)[-1])).kind == K.DECL_REF_EXPR and v.type.get_canonical().kind in SIGNED and v.type.get_size() <= d.type.get_size():
+                    counted[src_of(ks[1])] = v.spelling      # V105: of a loop's own variable it knows more than of a copy in another type
     # the prover names a buffer as the root calls it; the function being read may call it otherwise
     def settle(x):
         """An expression that reads an element (or picks one of two values) is another value each
-        time it is read, as far as the prover knows: it has to be put in a variable first."""
-        if not re.search(r"[\[?/%]|[A-Za-z_]\w*\s*\((?!\))", re.sub(r"static_cast<[^<>]*>\(|\.size\(\)", "", x)): return x, ""
+        time it is read, as far as the prover knows: it has to be put in a variable first. V105: so is a product of two variables."""
+        lit = r"(?:\d+|\(\s*\d+\s*\))"
+        if "*" not in re.sub(rf"(?<![\w)]){lit}\s*\*|\*\s*{lit}", "", x) and not re.search(r"[\[?/%]|[A-Za-z_]\w*\s*\((?!\))", re.sub(r"static_cast<[^<>]*>\(|\.size\(\)", "", x)): return x, ""
         return "k", f"put it in a variable first, `int k = {x};`, and use k: "
     out = []
     for line in sorted({l for l, _ in found}):
@@ -3441,7 +3459,7 @@ def open_accesses(src: Path, path: Path, tu, direct_only=True, how="fails") -> l
             if 2 in kinds:
                 d = list(dict.fromkeys(x for x in divs.get(line, []) if not re.fullmatch(r"[0-9]+", x)))
                 for x in d or ["the divisor"]:
-                    v, how = settle(x)
+                    v, how = (counted[x], "") if x in counted else settle(x)
                     out.append({"line": line, "function": owner.get(line, path.name), "kind": "division", "expr": x,
                                 "test": f"{v} > 0" if d else "",
                                 "detail": f"cannot show that `{x}` is not 0 or -1 here" + (f"; {how or 'test it first: '}`if ({v} > 0)`" if d else "")})
@@ -4327,7 +4345,7 @@ def report_text(source, r) -> str:
     if rows: out += ["  not proved:"] + rows
     if (ts := r.get("tests")):                                        # V98, suggest.py
         k = len(ts); out.append(f"  with {'this test' if k == 1 else f'these {k} tests'} it certifies (tried on a copy; your file is as it was, and what to do when a test fails is up to you):")
-        out += [f"    line {x['line']}, {x['function']}: " + (f"`if ({x['test']}) return;` where {x['value']} comes in" if x["kind"] == "input" else
+        out += [f"    line {x['line']}{', ' * bool(x['function'])}{x['function']}: " + (f"`if ({x['test']}) return;` where {x['value']} comes in" if x["kind"] == "input" else f"`x = {x['value']}`, then the conversion inside `if ({x['test']})`" if x["kind"] == "cast" else f"`{x['test']}` in a variable of its own, before the statement" if x["kind"] == "own" else
                 (f"`k = {re.sub(r'^[^[]*[[](.*)[]]$', chr(92) + '1', x['value'])}`, then " if "variable" in x["place"] else "") + f"`{x['test']}`" + (" in the condition" if "condition" in x["place"] else " before it")) for x in ts]
     if (oc := r.get("ordinary")) and oc["lines"] and res == "CERTIFIED":
         out.append(f"  not part of the proof: ordinary C++ at line{'s' if len(oc['lines']) > 1 else ''} " + ", ".join(map(str, oc["lines"][:20])) + (", ..." if len(oc["lines"]) > 20 else "") + ", which can still go wrong")

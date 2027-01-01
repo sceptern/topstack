@@ -392,11 +392,45 @@ def static_methods(path, flags):
                 at = u.src.rfind(b"\n", 0, c.extent.start.offset) + 1
                 hit = [(at, at, tb.decode() + "\n"), (a, e + (u.src[e:e + 1] == b";"), "")] + [x for x in eds if not a <= x[0] < e]; who = (c.spelling, f.spelling); break
             if hit: break
-        if not hit: return n
+        if not hit: return n + _static_groups(path, flags)
         _apply(path, u.src, sorted(set(hit)))
         if refused(path, u.src, flags, "static_methods"): skip.add(who); continue
         n += 1
     return n
+
+
+def _static_groups(path, flags):
+    """V105: static functions of a class that call each other (F calls M, M calls F) move out together, declared first."""
+    n = 0; skip = set()
+    while True:
+        u = Unit(path, flags); hit = None
+        if u.errs: return n
+        for c, p in _walk(u.tu.cursor):
+            if c.kind not in CLASSES or not c.is_definition() or not _mine(c, path) or p is None or p.kind in CLASSES or c.spelling in skip or any(k.kind == K.CXX_BASE_SPECIFIER for k in _kids(c)): continue
+            ms = [k for k in _kids(c) if k.kind == K.CXX_METHOD]
+            G = {f.canonical.hash: f for f in ms if f.is_static_method() and f.is_definition() and f.lexical_parent.hash == c.hash and _body(f) is not None and not f.spelling.startswith("operator")
+                 and sum(m.spelling == f.spelling for m in ms) == 1 and re.match(r"(?:(?:inline|constexpr)\s+)*static\b", u.text(f)) and not re.search(rf"\b{c.spelling}\b", u.text(f))
+                 and not re.search(rb"\b" + f"{c.spelling}_{f.spelling}".encode() + rb"\b", u.src)}
+            def outside(f): return any(x.kind in (K.DECL_REF_EXPR, K.MEMBER_REF_EXPR, K.TYPE_REF) and x.referenced is not None and x.referenced.semantic_parent is not None and
+                                       x.referenced.semantic_parent.canonical.hash == c.canonical.hash and x.referenced.canonical.hash not in G for x, _ in _walk(f))
+            while (bad := [h for h, f in G.items() if outside(f)]):
+                for h in bad: del G[h]
+            if len(G) < 2: continue
+            uses = [x for x, _ in _walk(u.tu.cursor) if x.kind in (K.DECL_REF_EXPR, K.MEMBER_REF_EXPR) and _mine(x, path) and x.referenced is not None and x.referenced.canonical.hash in G]
+            if any(x.kind == K.MEMBER_REF_EXPR and _kids(x) and not re.fullmatch(r"\w+|this", u.text(_kids(x)[0]).strip()) for x in uses): continue
+            eds = [(x.extent.start.offset, x.extent.end.offset, f"{c.spelling}_{x.referenced.spelling}") for x in uses]; spans = []; heads = bodies = ""
+            for f in G.values():
+                a, e, o = f.extent.start.offset, f.extent.end.offset, f.location.offset; b = _body(f).extent.start.offset - a
+                inner = [(s - a, z - a, w) for s, z, w in eds if a <= s < e and s - a >= b] + [(o - a, o - a + len(f.spelling), f"{c.spelling}_{f.spelling}")]; tb = u.src[a:e]
+                head = (tb[:o - a] + f"{c.spelling}_{f.spelling}".encode() + tb[o - a + len(f.spelling):b]).decode().strip()
+                for s, z, w in sorted(set(inner), reverse=True): tb = tb[:s] + w.encode() + tb[z:]
+                heads += head + ";\n"; bodies += tb.decode() + "\n"; spans.append((a, e))
+            at = u.src.rfind(b"\n", 0, c.extent.start.offset) + 1
+            hit = [(at, at, heads + bodies)] + [(a, e + (u.src[e:e + 1] == b";"), "") for a, e in spans] + [x for x in eds if not any(a <= x[0] < e for a, e in spans)]; who, k = c.spelling, len(G); break
+        if not hit: return n
+        _apply(path, u.src, sorted(set(hit)))
+        if refused(path, u.src, flags, "static_methods"): skip.add(who); continue
+        n += k
 
 
 def chained_places(path, flags):

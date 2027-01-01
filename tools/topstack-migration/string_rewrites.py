@@ -254,7 +254,7 @@ class Strs:
         """A value of type std::string stored or passed on: share it, or copy it."""
         x = _peel(e)
         if x.extent.start.offset in self.across or self.library_text(e): return
-        if self.fresh(x): return
+        if self.fresh(x) or x.type.get_canonical().kind in (cl.TypeKind.POINTER, cl.TypeKind.CONSTANTARRAY): return         # (V105: a `const char*` makes a new text)
         if dest_mut or self.is_mut(x):
             end = e.extent.end.offset
             t = self.u.text(x)
@@ -620,7 +620,7 @@ def strs(path, flags):
             if fl_ and fl_.frozen: flow.split.append("strs")
             return len(ed)
         path.write_bytes(src); why.append("the converted text did not compile")
-        if ar.DEBUG: print(f"    [strs] does not compile: {bad[0][1]}", file=sys.stderr)
+        if ar.DEBUG: print(f"    [strs] does not compile: {bad[0][1]}: {src[max(bad[0][0], 0):].split(chr(10).encode())[0][:80]}", file=sys.stderr)
         if not any([hold(o) for o, _ in bad]): return 0                                  # (all of them: a list, not a generator)
     return 0
 

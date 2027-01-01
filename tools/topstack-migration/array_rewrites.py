@@ -25,6 +25,7 @@ from pathlib import Path
 from clang import cindex as cl
 
 import certify_rewrites as cr
+import public_names
 from certify_rewrites import (K, ROOT, _apply, _body, _indent_at, _kids, _mine, _parse, _scalar, _semi_end, _strip,
                               _in_lambda, _txt, _walk)
 
@@ -97,10 +98,14 @@ class Unit:
             p = self.parent.get(nid(x))
             if p is None or p.kind == K.LAMBDA_EXPR: return None
             if p.kind == K.COMPOUND_STMT: return x
-            if p.kind in LOOPS: return None
+            if p.kind in LOOPS or self.folded(p): return None
             if p.kind == K.IF_STMT and x.hash != _kids(p)[0].hash: return None
             if p.kind in (K.CASE_STMT, K.DEFAULT_STMT): return None
             x = p
+
+    def folded(self, p):
+        """V105: `(f(x, ++n), ...)`: what stands in it is worked out once for each argument of a pack."""
+        return p.kind.is_expression() and b"..." in self.src[p.extent.start.offset:p.extent.end.offset] and "..." in re.sub(r'"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*.*?\*/', "", self.text(p), flags=re.S)
 
     def maybe(self, c, top):
         """c is evaluated only sometimes within top (right of && or ||, a branch of ?:)."""
@@ -295,7 +300,7 @@ def inline_members(path, flags):
     for f in u.fns:
         if f.kind == K.FUNCTION_DECL or f.lexical_parent is None or f.semantic_parent.hash == f.lexical_parent.hash: continue
         d = next((k for k in _kids(f.semantic_parent) if k.canonical.hash == f.canonical.hash), None)
-        if d is None or d.kind == K.CONSTRUCTOR and f.kind != K.CONSTRUCTOR: continue
+        if d is None or d.kind == K.CONSTRUCTOR and f.kind != K.CONSTRUCTOR or not _mine(d, path): continue            # V105: (a class of a header stays as it is)
         t = u.text(f); m = re.search(rf"(?:\w+\s*::\s*)+(?=~?{re.escape(f.spelling.lstrip('~'))}\s*\()", t[:t.index("(") + 1] + "(")
         if not m: continue
         head = t[:m.start()] + t[m.end():]
@@ -347,7 +352,13 @@ _LIMITS = {"INT_MAX": "2147483647", "INT_MIN": "(-2147483647 - 1)", "UINT_MAX": 
            "LONG_MAX": "9223372036854775807L", "LLONG_MAX": "9223372036854775807LL", "INT32_MAX": "2147483647", "INT64_MAX": "9223372036854775807L",
            "LONG_MIN": "(-9223372036854775807L - 1)", "LLONG_MIN": "(-9223372036854775807LL - 1)", "INT32_MIN": "(-2147483647 - 1)",
            "M_PI": "3.14159265358979323846", "M_E": "2.7182818284590452354", "SHRT_MAX": "32767", "UCHAR_MAX": "255"}
-_LIMIT_CALLS = {("double", "min"): "2.2250738585072014e-308", ("int", "max"): "2147483647", ("int", "min"): "(-2147483647 - 1)", ("double", "infinity"): None}
+_LIMIT_CALLS = {"int": ("(-2147483647 - 1)", "2147483647"), "unsigned int": ("0u", "4294967295u"), "long": ("(-9223372036854775807L - 1)", "9223372036854775807L"), "unsigned long": ("0ul", "18446744073709551615ul"),
+                "long long": ("(-9223372036854775807LL - 1)", "9223372036854775807LL"), "unsigned long long": ("0ull", "18446744073709551615ull"),
+                "short": ("static_cast<short>(-32768)", "static_cast<short>(32767)"), "unsigned short": ("static_cast<unsigned short>(0)", "static_cast<unsigned short>(65535)"),
+                "signed char": ("static_cast<signed char>(-128)", "static_cast<signed char>(127)"), "unsigned char": ("static_cast<unsigned char>(0)", "static_cast<unsigned char>(255)"),
+                "char": ("static_cast<char>(-128)", "static_cast<char>(127)")}                       # V105: (min or lowest, max) by type, also behind a name of its own
+_LIMIT_REALS = {"double": {"min": "2.2250738585072014e-308", "max": "1.7976931348623157e+308", "lowest": "(-1.7976931348623157e+308)", "epsilon": "2.220446049250313e-16"},
+                "float": {"min": "1.17549435e-38f", "max": "3.40282347e+38f", "lowest": "(-3.40282347e+38f)", "epsilon": "1.1920929e-07f"}}
 
 
 def limit_macros(path, flags):
@@ -360,18 +371,94 @@ def limit_macros(path, flags):
         if k.location.file is None or k.location.file.name != str(path) or k.kind != cl.TokenKind.IDENTIFIER: continue
         if k.spelling in _LIMITS and (i == 0 or toks[i - 1].spelling not in ("define", "undef", "ifdef", "ifndef", ".", "->", "::")):
             edits.append((k.extent.start.offset, k.extent.end.offset, _LIMITS[k.spelling]))
-        if k.spelling == "numeric_limits":
-            s = "".join(x.spelling for x in toks[i:i + 8]); m = re.match(r"numeric_limits<(\w+)>::(\w+)\(\)", s)
-            v = _LIMIT_CALLS.get((m.group(1), m.group(2))) if m else None
-            if v:
-                j = i - 2 if i >= 2 and toks[i - 1].spelling == "::" else i
-                edits.append((toks[j].extent.start.offset, toks[i + 7].extent.end.offset, v))
+    for c, _ in _walk(u.tu.cursor):
+        r = c.referenced if c.kind == K.CALL_EXPR and _mine(c, path) and c.spelling in ("min", "max", "lowest", "epsilon") else None
+        if r is None or r.kind != K.CXX_METHOD or not re.match(r"(?:::)?(?:std\s*::\s*)?numeric_limits\s*<[\w:\s]+>\s*::\s*\w+\s*\(\s*\)$", u.text(c)): continue
+        T = r.result_type.get_canonical().spelling; v = _LIMIT_REALS.get(T, {}).get(c.spelling) or (_LIMIT_CALLS[T][c.spelling == "max"] if T in _LIMIT_CALLS and c.spelling != "epsilon" else None)
+        if v and not any(x[0] == c.extent.start.offset for x in edits): edits.append((c.extent.start.offset, c.extent.end.offset, v))
     if not edits: return 0
     _apply(path, u.src, edits)
     return 0 if refused(path, u.src, flags, "limit_macros") else len(edits)
 
 
 # ---------------------------------------------------------------- static_locals
+def paren_texts(path, flags):
+    """V105: `Str name( t.substr(0, 2) );` is `Str name = t.substr(0, 2);`: the checked code has one way to start a text."""
+    u = Unit(path, flags); edits = []
+    if u.errs: return 0
+    for v, p in _walk(u.tu.cursor):
+        if v.kind != K.VAR_DECL or not _mine(v, path) or p is None or p.kind != K.DECL_STMT or len(_kids(p)) != 1 or v.type.get_canonical().spelling != "topstack::Str": continue
+        a, b = v.location.offset + len(v.spelling.encode()), v.extent.end.offset; m = re.fullmatch(rb"(\s*)\((.*)\)", u.src[a:b], re.S)
+        i = [k for k in _kids(v) if k.kind.is_expression()]
+        if m is None or len(i) != 1 or i[0].kind == K.CALL_EXPR and i[0].spelling == "Str" and len(list(i[0].get_arguments())) != 1 or not m[2].strip(): continue
+        if _strip(i[0]).type.get_canonical().spelling.replace("const ", "") not in ("topstack::Str", "char *") and not re.fullmatch(rb"\s*\"(?:\\\\.|[^\"\\\\])*\"\s*", m[2]): continue
+        edits.append((a, b, " = " + m[2].decode().strip()))
+    if not edits: return 0
+    _apply(path, u.src, edits)
+    return 0 if refused(path, u.src, flags, "paren_texts") else len(edits)
+
+
+def whole_args(path, flags):
+    """V105: `make(std::round(x), 1)` where make takes an integer: `make(static_cast<long>(std::round(x)), 1)`, what C++ does there and the form that can be tested."""
+    u = Unit(path, flags); edits = []
+    if u.errs: return 0
+    for c, p in _walk(u.tu.cursor):
+        if c.kind not in (K.CALL_EXPR, K.RETURN_STMT) or not _mine(c, path): continue
+        if c.kind == K.CALL_EXPR and (c.referenced is None or not _mine(c.referenced, path)): continue
+        for a in (list(c.get_arguments()) if c.kind == K.CALL_EXPR else _kids(c)):
+            t = a.type.get_canonical()
+            if a.kind != K.UNEXPOSED_EXPR or not _kids(a) or t.kind not in (TK.INT, TK.UINT, TK.LONG, TK.ULONG, TK.LONGLONG, TK.ULONGLONG): continue
+            f = _kids(a)[0].type.get_canonical().kind; W = {TK.INT: (31, 1), TK.UINT: (32, 0), TK.LONG: (63, 1), TK.ULONG: (64, 0), TK.LONGLONG: (63, 1), TK.ULONGLONG: (64, 0)}
+            narrow = f in W and (W[f][0] > W[t.kind][0] or W[f][1] > W[t.kind][1]) and _strip(a).kind != K.INTEGER_LITERAL and not re.fullmatch(r"[-~+(]*\d+[uUlL]*\)*", u.text(a).strip())
+            if f not in (TK.FLOAT, TK.DOUBLE) and not narrow or b"#" in u.src[a.extent.start.offset:a.extent.end.offset]: continue
+            edits += [(a.extent.start.offset, a.extent.start.offset, f"static_cast<{t.spelling.replace('const ', '')}>("), (a.extent.end.offset, a.extent.end.offset, ")")]
+    if not edits: return 0
+    _apply(path, u.src, edits)
+    return 0 if refused(path, u.src, flags, "whole_args") else len(edits) // 2
+
+
+def octal_letters(path, flags):
+    """V105: `"\\u001B[0m"` is `"\\033[0m"`: letters named by their number, as the bytes they are in UTF-8: the spelling the checked code is compared in."""
+    u = Unit(path, flags); edits = []
+    if u.errs or not re.search(rb"\\[uU][0-9a-fA-F]{4}", u.src): return 0
+    for c, _ in _walk(u.tu.cursor):
+        if c.kind not in (K.STRING_LITERAL, K.CHARACTER_LITERAL) or not _mine(c, path) or not u.text(c).startswith(('"', "'")): continue
+        t = u.text(c); new = re.sub(r"(?<!\\)((?:\\\\)*)\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8}))", lambda m: m[1] + "".join("\\%03o" % b for b in chr(int(m[2] or m[3], 16)).encode()), t)
+        if new != t: edits.append((c.extent.start.offset, c.extent.end.offset, new))
+    if not edits: return 0
+    _apply(path, u.src, edits)
+    return 0 if refused(path, u.src, flags, "octal_letters") else len(edits)
+
+
+def bool_numbers(path, flags):
+    """V105: `v[i] = false;` of a vector of numbers: `v[i] = 0;`, what C++ stores there."""
+    u = Unit(path, flags); edits = []
+    if u.errs: return 0
+    for c, p in _walk(u.tu.cursor):
+        if c.kind == K.CXX_BOOL_LITERAL_EXPR and _mine(c, path) and p is not None and p.kind == K.UNEXPOSED_EXPR and u.text(c) in ("true", "false") and \
+           p.type.get_canonical().kind in (TK.INT, TK.UINT, TK.LONG, TK.ULONG, TK.LONGLONG, TK.ULONGLONG):
+            edits.append((c.extent.start.offset, c.extent.end.offset, "1" if u.text(c) == "true" else "0"))
+    if not edits: return 0
+    _apply(path, u.src, edits)
+    return 0 if refused(path, u.src, flags, "bool_numbers") else len(edits)
+
+
+def static_constants(path, flags):
+    """V105: `static const int limit = 24;` in a function is `const int limit = 24;`: a number that never changes is the same each time. The checked code has no static locals."""
+    u = Unit(path, flags); edits = []
+    if u.errs: return 0
+    for v, p in _walk(u.tu.cursor):
+        if v.kind != K.VAR_DECL or not _mine(v, path) or p is None or p.kind != K.DECL_STMT or len(_kids(p)) != 1 or not _scalar(v.type): continue
+        m = re.match(r"(?=(?:const\s+|constexpr\s+)?static\b)((?:static\s+|const\s+|constexpr\s+)+)(?=[\w:])", u.text(p)); f = u.fn(v)
+        init = [k for k in _kids(v) if k.kind != K.TYPE_REF]
+        if m is None or not re.search("const", m[1]) or len(init) != 1 or f is None or f.result_type.get_canonical().kind in (TK.POINTER, TK.LVALUEREFERENCE): continue
+        if any(x.kind in (K.DECL_REF_EXPR, K.CALL_EXPR) for x, _ in _walk(init[0])) or re.search(rf"&\s*{re.escape(v.spelling)}\b", u.text(f)): continue
+        edits.append((p.extent.start.offset, p.extent.start.offset + len(m[0].encode()), "const "))
+    if not edits: return 0
+    _apply(path, u.src, edits)
+    return 0 if refused(path, u.src, flags, "static_constants") else len(edits)
+
+
 def static_locals(path, flags):
     """`static long last = 42;` in a function (a number with a constant start) becomes a file-scope
     static of its own name: it is made once and only that function names it, either way."""
@@ -1980,6 +2067,12 @@ def static_globals(path, flags):
 _LIB = re.compile(r"(sqrt|pow|floor|ceil|round|trunc|lround|log|log2|log10|exp|fabs|abs|gcd|lcm|toupper|tolower|isdigit|isalpha|isalnum|isupper|islower|isspace|rand|cbrt|hypot|labs|llabs|popcount)f?$")
 
 
+def _drawn(c):
+    """V105: `dice(generator)`, a number drawn from one of the library's distributions."""
+    a = _strip(list(c.get_arguments())[0]) if c.kind == K.CALL_EXPR and c.spelling == "operator()" and list(c.get_arguments()) else None
+    return a is not None and re.match(r"std::\w+_distribution<", a.type.get_canonical().spelling) is not None
+
+
 def _is_lib(u, c):
     return c.kind == K.CALL_EXPR and _LIB.match(c.spelling or "") is not None and (c.referenced is None or not _mine(c.referenced, u.path))
 
@@ -2011,13 +2104,13 @@ def library_ints(path, flags):
         if u.errs or not _uses_array(u): return done
         src, edit = u.src, None
         for c, _ in _walk(u.tu.cursor):
-            if not _mine(c, path) or not _is_lib(u, c): continue
+            if not _mine(c, path) or not _is_lib(u, c) and not _drawn(c): continue
             e, x = None, c
             st = u.stmt(c)
             if st is None or u.maybe(c, st): continue
             while x is not None and nid(x) != nid(st):
                 k = _plain(x.type) if _scalar(x.type) else None
-                if k == "int" and x.kind != K.VAR_DECL: e = x; break
+                if (k == "int" or k == "short" and _drawn(c)) and x.kind != K.VAR_DECL: e = x; break
                 p = u.parent.get(nid(x))
                 if p is None: break
                 if p.kind == K.VAR_DECL and _plain(p.type) == "int" or p.kind == K.BINARY_OPERATOR and u.op(p) == "=" and _plain(_kids(p)[0].type) == "int": e = x; break
@@ -2541,6 +2634,8 @@ def _vectors_to_bufs(path, flags, only, groups):
         st = s.type.get_canonical().spelling.replace("const ", "")
         if s.kind == K.INTEGER_LITERAL and T in ("double", "float"): return t + (".0" if T == "double" else ".0f") if re.fullmatch(r"\d+", t) else f"static_cast<{T}>({t})"
         if st == T or s.kind in (K.INTEGER_LITERAL, K.CXX_BOOL_LITERAL_EXPR) and T in ("int", "bool") and st in ("int", "bool") and (T == "int" or st == "bool"): return t
+        if T == "bool" and re.fullmatch(r"\d+", t): return "true" if int(t) else "false"       # V105
+        if T == "bool" and s.type.get_canonical().kind in (TK.INT, TK.UINT, TK.LONG, TK.ULONG, TK.LONGLONG, TK.ULONGLONG): return f"({t}) != 0"
         return f"static_cast<{T}>({t})"
     def pushes(k, nm, vals, ret, ind):
         return f"\n{ind}".join(f"if (!{nm}.push({value(el[k], v)})) {ret}" for v in vals)
@@ -2587,7 +2682,7 @@ def _vectors_to_bufs(path, flags, only, groups):
         for d in ds:
             if d.kind == K.PARM_DECL:
                 f = d.semantic_parent
-                if d.type.kind != TK.LVALUEREFERENCE or f is None or f.canonical.hash not in u.defs or f.spelling == "main": g.drop(k); continue
+                if d.type.kind != TK.LVALUEREFERENCE or f is None or f.canonical.hash not in u.defs or f.spelling == "main" or public_names.keeps(f): g.drop(k); continue
                 g.edit(k, d.extent.start.offset, d.extent.end.offset, f"topstack::GrowBuf<{T}>& {d.spelling}"); g.mark(k); continue
             if d.type.kind == TK.LVALUEREFERENCE: g.drop(k); continue
             if d.kind == K.FIELD_DECL:
@@ -2743,12 +2838,14 @@ def _vectors_to_bufs(path, flags, only, groups):
             if m == "assign" and len(a) == 2 and _scalar(_strip(a[0]).type):
                 h, y = pin("int", u.text(a[0]) if _strip(a[0]).type.get_canonical().spelling == "int" else f"static_cast<int>({u.text(a[0])})") if re.search(r"\(|\[", u.text(a[0])) else u.text(a[0]), pin(T, value(T, a[1]))
                 g.edit(k, s0, s1, pins + ("" if first_fill(k) else f"{nm}.clear();\n{ind}") + fill(k, nm, h, y, ret, ind)); continue
+            if m == "resize" and len(a) == 2 and not u.text(a[1]).strip(): a = a[:1]                 # V105: std::vector<bool>'s second argument, left out
             if m == "resize" and ret and (T not in structs or len(a) == 1):
                 if first_fill(k) and len(a) == 1: g.edit(k, s0, s1, fill(k, nm, u.text(a[0]), _fill(T), ret, ind)); continue
                 n, t = fresh(src, "n"), fresh(src, "k")
                 x = pin(T, value(T, a[1])) if len(a) == 2 else _fill(T)
-                g.edit(k, s0, s1, f"{pins}int {n} = static_cast<int>({u.text(a[0])});\n{ind}if ({n} >= 0 && {n} < {nm}.size()) {{ {nm}.truncate({n}); }}\n{ind}"
-                                  f"int {t} = static_cast<int>({nm}.size());\n{ind}while ({t} < {n}) {{\n{ind}    if (!{nm}.push({x})) {ret}\n{ind}    {t} = {t} + 1;\n{ind}}}"); continue
+                wide = _strip(a[0]).type.get_canonical().get_size() > 4; I = "long long" if wide else "int"; cut = f"static_cast<int>({n})" if wide else n      # V105: `r.resize(a.size() + b.size())`: in an int the sum would be another number to the verifier
+                g.edit(k, s0, s1, f"{pins}{I} {n} = static_cast<{I}>({u.text(a[0])});\n{ind}if ({n} >= 0 && {n} < {nm}.size()) {{ {nm}.truncate({cut}); }}\n{ind}"
+                                  f"{I} {t} = static_cast<{I}>({nm}.size());\n{ind}while ({t} < {n}) {{\n{ind}    if (!{nm}.push({x})) {ret}\n{ind}    {t} = {t} + 1;\n{ind}}}"); continue
             g.drop(k); continue
         if p.kind == K.CALL_EXPR:
             h = _callee(u, p)
@@ -2950,7 +3047,7 @@ def hoist_calls(path, flags, only=None):
             st = u.stmt(c)
             if st is None or u.maybe(c, st): continue
             if any(y.kind == K.CALL_EXPR and nid(y) != nid(c) and y.referenced is not None and y.referenced.canonical.hash in heavy for y, _ in _walk(c)): continue
-            if "<<" in u.text(st) and _needs_bool(u, u.defs[c.referenced.canonical.hash]): continue
+            if "<<" in u.text(_kids(st)[0] if st.kind == K.IF_STMT else st) and _needs_bool(u, u.defs[c.referenced.canonical.hash]): continue            # (V105: of an if, its test)
             t, ty, s0 = fresh(src, "v"), c.type.get_canonical().spelling, st.extent.start.offset
             edit = [(s0, s0, f"{ty} {t} = {u.text(c)};\n{_indent_at(src, s0)}"), (c.extent.start.offset, c.extent.end.offset, t)]; break
         if edit is None: return done
@@ -3227,4 +3324,19 @@ def install(passes):
     k = max(i for i, p in enumerate(passes) if p[0] == "pairs"); passes.insert(k + 1, ("paren_lists", cof.paren_lists)); passes.insert(at("pairs"), ("pair_compares", po.pair_compares))
     for n in ("iterators", "vectors_to_bufs"): passes[at(n):at(n)] = [("output_params", po.output_params), ("stepped_finds", po.stepped_finds), ("erase_steps", po.erase_steps), ("stretches", sc.stretches)] + ([("iterators", ev.iterators)] if n == "vectors_to_bufs" else [])
     passes.insert(at("vector_values"), ("plus_signs", sc.plus_signs)); passes.insert(at("ordered"), ("returned_sets", sc.returned_sets))
+    import last_forms as lf, value_arrays as va                                                    # V105
+    passes.insert(at("write_instances") + 1, ("value_arrays", va.value_arrays)); passes.insert(at("write_instances"), ("value_arrays", va.value_arrays))
+    passes += [("static_constants", static_constants), ("paren_texts", paren_texts), ("bool_numbers", bool_numbers), ("octal_letters", octal_letters)]
+    passes.insert(at("static"), ("whole_args", whole_args))
+    passes.insert(at("early_braces"), ("returned_choices", lf.returned_choices))
+    passes.insert(at("inline_members") + 1, ("static_methods", cu.static_methods))
+    import plain_decls
+    passes[0:0] = [("auto_makes", plain_decls.auto_makes), ("element_pointers", plain_decls.element_pointers)]
+    import bit_calls
+    passes.append(("bit_calls", bit_calls.bit_calls))
+    passes += [(f.__name__, f) for f in lf.RULES]
+    import text_arrays as ta
+    passes.insert(at("named_ranges"), ("digit_ranges", po.digit_ranges))
+    passes.insert(at("write_instances") + 1, ("letter_assigns", po.letter_assigns)); i = at("struct_tables"); passes[i:i] = [("array_counts", ta.array_counts), ("letter_tables", ta.letter_tables), ("table_results", ta.table_results)]
+    passes += [("whole_args", whole_args), ("library_ints", library_ints), ("math_steps", cof.math_steps)]                                     # again: what a constructor became
     return passes

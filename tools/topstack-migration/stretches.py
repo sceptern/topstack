@@ -21,7 +21,7 @@ from array_rewrites import Unit, _whole, fresh, refused, no_effects, nid
 from algos import _lambda, _ret
 
 TK = cl.TypeKind
-NAMES = ("reverse_copy", "upper_bound", "lower_bound", "find_if", "find_if_not", "find", "adjacent_find", "max_element", "min_element", "inner_product", "accumulate", "reduce", "equal", "is_sorted", "count", "count_if", "any_of", "all_of", "none_of", "copy", "copy_if", "copy_n",
+NAMES = ("unique", "reverse_copy", "upper_bound", "lower_bound", "find_if", "find_if_not", "find", "adjacent_find", "max_element", "min_element", "inner_product", "accumulate", "reduce", "equal", "is_sorted", "count", "count_if", "any_of", "all_of", "none_of", "copy", "copy_if", "copy_n",
          "transform", "partial_sum", "adjacent_difference", "replace", "replace_if", "generate", "generate_n", "fill_n", "rotate", "swap_ranges", "iter_swap", "reverse", "fill", "iota", "for_each", "distance")
 WORD = re.compile(rb"\b(?:" + "|".join(NAMES).encode() + rb")\s*(?:<[^;(){}]*>)?\s*\(")
 PLACE = r"(?:this->)?\w+(?:\.\w+|\[\w+\])*"
@@ -213,8 +213,19 @@ def _one(u, c):
         i, j = N("at"), N("near"); f = ("", f"{s.at(i)} == {s.at(j)}") if len(a) == 2 else _calls(u, a[2], [s.at(i), s.at(j)], E=E)
         if f is None: return None
         n = s.num(s.b); return place(f"int {i} = {s.num(s.a)};{nl}while ({i} < {n}) {{ int {j} = {i} + 1; if ({j} >= {n}) {{ {i} = {n}; break; }} {f[0]}if ({f[1]}) {{ break; }} {i}++; }}{nl}", i)
+    if w == "unique":                                                                # V105: the elements that stay move to the front; what stands behind them is anything
+        if s.way == "r" or len(a) > 3 or plain and len(a) == 2 and E != "std::string" and u.up(c) is not None and u.up(c).spelling == "erase": return None
+        m, i = N("kept"), N("i"); f = ("", f"{s.at(m)} == {s.at(i)}") if len(a) == 2 else _calls(u, a[2], [s.at(m), s.at(i)], E=E)
+        if f is None: return None
+        A, B = s.num(s.a), s.num(s.b)
+        p = u.up(c)
+        while p is not None and p.kind == K.CALL_EXPR and p.referenced is not None and p.referenced.kind == K.CONSTRUCTOR: p = u.up(p)                # (to a const_iterator)
+        z = list(p.get_arguments()) if p is not None and p.kind == K.CALL_EXPR and p.spelling == "erase" else []
+        body = f"int {m} = {A};{nl}if ({m} < {B}) {{{nl}    for (int {i} = {A} + 1; {i} < {B}; {i}++) {{ {f[0]}if (!({f[1]})) {{ {m}++; {s.at(m)} = {s.at(i)}; }} }}{nl}    {m}++;{nl}}}{nl}"
+        if len(z) == 2 and u.is_stmt(p) and _sq(u.text(z[1])) == _sq(s.v) + ".end()" and B == s.num("$n") and _sq(u.text(_kids(p)[0])) == _sq(s.v) + ".erase": return [(*_whole(u, p), f"{body}while (static_cast<int>({s.v}.size()) > {m}) {{ {s.v}.pop_back(); }}")]
+        return place(f"int {m} = {A};{nl}if ({m} < {B}) {{{nl}    for (int {i} = {A} + 1; {i} < {B}; {i}++) {{ {f[0]}if (!({f[1]})) {{ {m}++; {s.at(m)} = {s.at(i)}; }} }}{nl}    {m}++;{nl}}}{nl}", m)
     if w in ("max_element", "min_element"):
-        if plain and len(a) == 2 or len(a) > 3 or s.way == "r": return None
+        if plain and len(a) == 2 and (u.up(c) is None or u.text(u.up(c)).strip().startswith("*")) or len(a) > 3 or s.way == "r": return None        # (`*std::max_element(..)` is vectors_to_bufs')
         i, m = N("i"), N("best"); x, y = (s.at(m), s.at(i)) if w == "max_element" else (s.at(i), s.at(m))
         f = ("", f"{x} < {y}") if len(a) == 2 else _calls(u, a[2], [x, y], E=E)
         if f is None: return None

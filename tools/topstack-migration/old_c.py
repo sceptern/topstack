@@ -12,6 +12,7 @@ never what the program computes, and the result is used only if it then parses w
   * a void* that C converts by itself gets the cast; a variable declared twice is declared once
   * sqrt(x) and abs(x) of a float compute what they do in C: in double, and in int
 """
+import public_names
 import re
 import subprocess
 import tempfile
@@ -302,6 +303,7 @@ def nodes(p, flags):
             if c is None or c.spelling not in ("malloc", "calloc", "realloc"): continue
             r = rec(x.type); a = [raw[y.extent.start.offset:y.extent.end.offset].decode(errors="replace") for y in c.get_arguments()]
             if r is None: continue
+            if public_names.LIBRARY[0] or public_names._from_project((r.get_definition() or r).location.file, p): continue                # V105: another file may free it
             u = r.get_usr(); n = " * ".join(a) if c.spelling != "realloc" else "?"
             m = re.fullmatch(r"(?:\(?\s*1\s*\)?\s*\*\s*)?\(?\s*sizeof\s*\(?\s*(?:struct\s+)?(\*?\s*\w+)\s*\)?\s*\)?(?:\s*\*\s*1)?", n)
             names = {r.spelling.split("::")[-1]} | set(re.findall(r"\w+", x.type.get_canonical().get_pointee().spelling)) - {"struct"} | {t.spelling for t in tu.cursor.get_children() if t.kind == K.TYPEDEF_DECL and t.underlying_typedef_type.get_canonical() == r.type.get_canonical()}

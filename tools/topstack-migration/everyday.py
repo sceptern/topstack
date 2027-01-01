@@ -134,8 +134,11 @@ def _iterators(u, path, flags, params):
                 s = e.spelling[-2:]; return f"{s}{out(a[0])}" if t.startswith(s) else f"{out(a[0])}{s}"
             if e.kind == K.CALL_EXPR and e.spelling in ("next", "prev") and a and u.text(e).lstrip().startswith("std::"):
                 return f"{out(a[0])} {'+' if e.spelling == 'next' else '-'} {num(a[1]) if len(a) == 2 and u.text(a[1]) else '1'}"
-            if e.kind == K.CALL_EXPR and e.spelling in _FINDS and where(e) and (c := library(e)): return f"static_cast<int>({c} - {where(e)}.begin())"
+            if e.kind == K.CALL_EXPR and e.spelling in _FINDS and where(e) and (c := library(e) or whole(e)): return f"static_cast<int>({c} - {where(e)}.begin())"
             raise Refuse(t)
+        def whole(x):
+            """V105: `std::min_element(v.begin(), v.end())`, which names none of our iterators."""
+            return u.text(x).strip() if x.referenced is not None and not _mine(x.referenced, path) and all(_ends(u, _core(z)) for z in x.get_arguments() if u.text(z) and _is_it(z.type)) and not any(z.kind == K.LAMBDA_EXPR for z, _ in _walk(x)) else None
         def library(x):
             """V104: a call of the library that is given our iterators: `std::max_element(a, b)` is `std::max_element(v.begin() + a, v.begin() + b)`; stretches.py goes on from there."""
             a = list(x.get_arguments()); g = x.referenced
@@ -483,6 +486,62 @@ def shown_numbers(path, flags):
     return 0 if refused(path, src, flags, "shown_numbers") else 1
 
 
+# V105: a whole number as a stream shows it after std::hex or std::oct
+BASED = """static std::string topstack_{w}(unsigned long long n, bool up) {{
+    char d[22] = {{}};
+    int k = 22;
+    while (k > 0 && (n > 0 || k == 22)) {{
+        int r = static_cast<int>(n % {b});
+        char c = static_cast<char>('0' + r);
+        if (r > 9) {{ if (up) {{ c = static_cast<char>('A' + r - 10); }} else {{ c = static_cast<char>('a' + r - 10); }} }}
+        k = k - 1;
+        d[k] = c;
+        n = n / {b};
+    }}
+    std::string t;
+    while (k < 22) {{ char c = d[k]; t += c; k = k + 1; }}
+    return t;
+}}
+"""
+FILLED = """static std::string topstack_filled(const std::string& s, int w, char f) {
+    std::string t;
+    int k = static_cast<int>(s.size());
+    while (k < w) { t += f; k = k + 1; }
+    t += s;
+    return t;
+}
+"""
+_STATE = re.compile(r"(?:std\s*::\s*)?(?:(hex|oct|dec)|(uppercase|nouppercase)|setfill\s*\(\s*('(?:\\.|[^'\\])+')\s*\))")
+
+
+def _set(t):
+    """(what it sets, to what) of a manipulator that stays in force."""
+    m = _STATE.fullmatch(t.strip()); return None if not m else ("base", m[1]) if m[1] else ("up", "true" if m[2] == "uppercase" else "false") if m[2] else ("fill", m[3])
+
+
+def _states(u, f, v):
+    """For each `s << a << b` on the stream v, in order: what std::hex, std::uppercase and std::setfill are when it starts, None where that depends on the way there."""
+    chains, home = [], None
+    for x, _ in _walk(_body(f)):
+        if x.kind != K.DECL_REF_EXPR or x.referenced is None or x.referenced.hash != v.hash: continue
+        top = u.up(x); last = None
+        while top is not None and top.kind == K.CALL_EXPR and top.spelling == "operator<<": last, top = top, u.up(top)
+        if last is None: continue
+        ops, y = [], last
+        while _strip(y).kind == K.CALL_EXPR and _strip(y).spelling == "operator<<": a = list(_strip(y).get_arguments()); ops.insert(0, u.text(a[1])); y = a[0]
+        chains.append((x.extent.start.offset, top is not None and top.extent.start.offset == (home := home or u.parent[nid(u.parent[nid(v)])]).extent.start.offset, [s for s in map(_set, ops) if s]))
+    out = {}
+    for i, (at, _, _) in enumerate(chains):
+        out[at] = {}
+        for what, first in (("base", "dec"), ("up", "false"), ("fill", "' '")):
+            sure = first; since = -1
+            for j in range(i):
+                if chains[j][1] and (got := [b for a, b in chains[j][2] if a == what]): sure, since = got[-1], j
+            others = {b for j, (_, top, sets) in enumerate(chains) for a, b in sets if a == what and j != since and (j > since and j != i or j == i and not chains[i][1]) and (not chains[i][1] or j < i)}
+            out[at][what] = sure if others <= {sure} else None
+    return out
+
+
 def string_streams(path, flags):
     """A local std::ostringstream that only ever has text, characters and whole numbers put in it, and is read
     with str(), is a std::string added to."""
@@ -495,7 +554,7 @@ def string_streams(path, flags):
             if v.kind != K.VAR_DECL or v.type.get_canonical().spelling not in ("std::basic_ostringstream<char>", "std::basic_stringstream<char>") or p.kind != K.DECL_STMT or len(_kids(p)) != 1: continue
             if src[v.location.offset + len(v.spelling):v.extent.end.offset].strip() not in (b"", b'("")'): continue
             ed = [(*_whole(u, p), f"std::string {v.spelling};")]; ok = True; done = set(); padded = False; real = False
-            D, F = f"{v.spelling}_digits", f"{v.spelling}_fixed"
+            D, F = f"{v.spelling}_digits", f"{v.spelling}_fixed"; states = _states(u, f, v); helpers = set()
             for x, _ in _walk(_body(f)):
                 if x.kind != K.DECL_REF_EXPR or x.referenced is None or x.referenced.hash != v.hash or x.extent.start.offset in done: continue
                 q = u.up(x)
@@ -513,8 +572,14 @@ def string_streams(path, flags):
                 while _strip(y).kind == K.CALL_EXPR and _strip(y).spelling == "operator<<":
                     a = list(_strip(y).get_arguments()); ops.insert(0, a[1]); y = a[0]
                 if u.text(y).strip() != v.spelling: ok = False; break
-                out, wide = [], None
+                out, wide = [], None; now = states.get(x.extent.start.offset, {"base": "dec", "up": "false", "fill": "' '"})
+                def whole(k, t):
+                    """A whole number as the stream shows it, None when that is not sure."""
+                    if now["base"] == "dec": return f"std::to_string({t})"
+                    if now["base"] is None or now["up"] is None: return None
+                    helpers.add(now["base"]); U = {TK.INT: "unsigned int", TK.SHORT: "unsigned short"}.get(k.kind); return f"topstack_{now['base']}(static_cast<unsigned long long>({f'static_cast<{U}>({t})' if U else t}), {now['up']})"
                 for o in ops:
+                    if (s_ := _set(u.text(o))): now[s_[0]] = s_[1]; continue
                     z = _strip(o); w = re.fullmatch(r"(?:std\s*::\s*)?(setw|setfill)\s*\((.*)\)", u.text(o).strip(), re.S)       # V95
                     if w and w[1] == "setw": wide = w[2]; continue
                     if w: ok = False; break
@@ -523,12 +588,15 @@ def string_streams(path, flags):
                     while z.kind == K.UNEXPOSED_EXPR and len(_kids(z)) == 1: z = _strip(_kids(z)[0])
                     k = z.type.get_canonical(); s = re.sub(r"^const ", "", k.spelling); t = u.text(o)
                     if wide is not None:
-                        x_ = t if s == "std::basic_string<char>" else f"std::string({t})" if z.kind == K.STRING_LITERAL else f"std::to_string({t})" if k.kind in INT else f"topstack_shown({t}, {D}, {F})" if k.kind in (TK.DOUBLE, TK.FLOAT) else None
+                        x_ = t if s == "std::basic_string<char>" else f"std::string({t})" if z.kind == K.STRING_LITERAL else whole(k, t) if k.kind in INT else f"topstack_shown({t}, {D}, {F})" if k.kind in (TK.DOUBLE, TK.FLOAT) else None
                         real = real or k.kind in (TK.DOUBLE, TK.FLOAT)
-                        if x_ is None: ok = False; break
+                        if x_ is None or now["fill"] is None: ok = False; break
+                        if now["fill"] != "' '": helpers.add("fill"); out.append(f"{v.spelling} += topstack_filled({x_}, {wide}, {now['fill']});"); wide = None; continue
                         out.append(f"{v.spelling} += topstack_padded({x_}, {wide});"); wide = None; padded = True; continue
                     if s in ("char", "std::basic_string<char>") or z.kind == K.STRING_LITERAL or k.kind == TK.POINTER and "char" in s: out.append(f"{v.spelling} += {t};")
-                    elif k.kind in INT: out.append(f"{v.spelling} += std::to_string({t});")
+                    elif k.kind in INT:
+                        if (w_ := whole(k, t)) is None: ok = False; break
+                        out.append(f"{v.spelling} += {w_};")
                     elif k.kind in (TK.DOUBLE, TK.FLOAT): real = True; out.append(f"{v.spelling} += topstack_shown({t}, {D}, {F});")
                     elif k.kind == TK.BOOL: out.append(f"{v.spelling} += std::to_string(static_cast<int>({t}));")
                     elif t.strip() in ("std::endl", "endl"): out.append(f"{v.spelling} += '\\n';")
@@ -542,6 +610,10 @@ def string_streams(path, flags):
                     from common_forms import _before_functions
                     o = _before_functions(u.tu, path); edits.append((o, o, SHOWN))
                 edits += ed; n += 1
+                for h in sorted(helpers):
+                    from common_forms import _before_functions
+                    text = FILLED if h == "fill" else BASED.format(w=h, b=16 if h == "hex" else 8)
+                    if text[:30].encode() not in src: o = _before_functions(u.tu, path); edits.append((o, o, text))
                 if padded and b"topstack_padded(" not in src:
                     from common_forms import _before_functions
                     o = _before_functions(u.tu, path); edits.append((o, o, PADDED))

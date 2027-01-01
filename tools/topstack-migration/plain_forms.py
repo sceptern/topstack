@@ -659,6 +659,9 @@ def else_calls(tu, src, path):
         return [(a, a, f"{{\n{ind}    "), (b, b, f"\n{ind}}}")]
 
 
+_NUMS = (TK.INT, TK.UINT, TK.LONG, TK.ULONG, TK.LONGLONG, TK.ULONGLONG, TK.DOUBLE, TK.FLOAT, TK.SHORT, TK.USHORT, TK.CHAR_S, TK.SCHAR, TK.UCHAR, TK.BOOL)
+
+
 @_again
 def emplaces(tu, src, path):
     """`v.emplace_back(a, b)` where the elements are pairs or structs: `v.push_back(T{a, b})`; `q.emplace(a, b)`: `q.push(T{a, b})`."""
@@ -672,7 +675,11 @@ def emplaces(tu, src, path):
         if e.kind != TK.RECORD: want = _txt(src, a[0]) if len(a) == 1 else None
         elif re.match(r"std::pair<(?:[\w ]+|std::basic_string<char>), (?:[\w ]+|std::basic_string<char>)>$", e.spelling) and len(a) == 2: want = f"{e.spelling.replace('std::basic_string<char>', 'std::string')}{{{_txt(src, a[0])}, {_txt(src, a[1])}}}"
         elif _mine(e.get_declaration(), path) and len(a) > 1:
-            d = e.get_declaration().get_definition(); ctor = any(k.kind == K.CONSTRUCTOR for k in _kids(d)); want = d.spelling + ("(" if ctor else "{") + ", ".join(_txt(src, x) for x in a) + (")" if ctor else "}")
+            d = e.get_declaration().get_definition(); ctor = any(k.kind == K.CONSTRUCTOR for k in _kids(d)); fs = [k for k in _kids(d) if k.kind == K.FIELD_DECL]
+            def whole(x, f):                                                                # V105: a brace takes no number that may not fit
+                T = f.type.get_canonical(); i = _strip(x)
+                return _txt(src, x) if ctor or len(fs) != len(a) or T.kind not in _NUMS or i.kind in (K.INTEGER_LITERAL, K.FLOATING_LITERAL, K.CHARACTER_LITERAL) or i.type.get_canonical().kind in (T.kind, TK.RECORD) else f"static_cast<{T.spelling.replace('const ', '')}>({_txt(src, x)})"
+            want = d.spelling + ("(" if ctor else "{") + ", ".join(whole(x, fs[j] if j < len(fs) else x) for j, x in enumerate(a)) + (")" if ctor else "}")
         else: want = None
         if want is None: continue
         o = c.extent.end.offset - 1; s = m.extent.end.offset - len(c.spelling)

@@ -96,6 +96,8 @@ def plain_objects(path, flags):
             if e is not None and e.get_canonical().kind == TK.RECORD: held.add(e.get_canonical().get_declaration().hash)
         for x, _ in _walk(u.tu.cursor):                    # V85: or that a function gives out
             if x.kind in (K.FUNCTION_DECL, K.CXX_METHOD) and _mine(x, path) and x.result_type.get_canonical().kind == TK.RECORD: held.add(x.result_type.get_canonical().get_declaration().hash)
+        for x, _ in _walk(u.tu.cursor):                    # V105: or that one is assigned to another: the checked code has that for plain structs only
+            if x.kind == K.CALL_EXPR and x.spelling == "operator=" and _mine(x, path) and _kids(x) and (t := _kids(x)[0].type.get_canonical()).kind == TK.RECORD and not any(k.kind == K.CXX_METHOD and k.spelling == "operator=" for k in _kids(t.get_declaration())): held.add(t.get_declaration().hash)
         for c, _ in _walk(u.tu.cursor):                    # V85: or whose methods call each other in a circle over a text: a parser
             if c.kind in CLASS and c.is_definition() and _mine(c, path) and any(k.kind == K.FIELD_DECL and re.sub(r"^const ", "", k.type.get_canonical().spelling).startswith("std::basic_string<char>") for k in _kids(c)):
                 ms = {k.canonical.hash: k for k in _kids(c) if k.kind == K.CXX_METHOD and k.is_definition()}

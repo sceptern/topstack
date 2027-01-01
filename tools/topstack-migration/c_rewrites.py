@@ -527,6 +527,7 @@ def plain_blocks(path, flags):
             if any(v.kind != K.VAR_DECL or count.get(v.spelling, 0) != 1 or v.type.get_canonical().kind not in (*NUM, TK.POINTER, TK.BOOL, TK.CHAR_S) for v in vs): continue
             # (reading into one of them, `fread(&x, ...)`, needs the block: ordinary code keeps its variables in one)
             hs = {v.hash for v in vs}
+            if re.search(r">>\s*topstack_in\d", _txt(src, x)): continue                 # V105: a second round of the rules: the block around `std::cin >> topstack_in1;` is ours
             if any(y.kind == K.UNARY_OPERATOR and _txt(src, y).startswith("&") and _strip(_kids(y)[0]).kind == K.DECL_REF_EXPR
                    and _strip(_kids(y)[0]).referenced is not None and _strip(_kids(y)[0]).referenced.hash in hs for y, _ in _walk(x)): continue
             a, e = x.extent.start.offset, x.extent.end.offset
@@ -873,8 +874,9 @@ def out_params(path, flags):
     """`void f(long* n) { *n = 3; }` called as `f(&k)` becomes `void f(long& n) { n = 3; }` called as `f(k)`."""
     tu, errs = _parse(path, flags)
     if errs: return 0
-    src = path.read_bytes(); every = [c for c in tu.cursor.get_children() if c.kind == K.FUNCTION_DECL and _mine(c, path)]
-    fns = {f.canonical.hash: f for f in _fns(tu, path) if f.kind == K.FUNCTION_DECL and f.spelling != "main"}
+    import public_names
+    src = path.read_bytes(); every = [c for c, _ in _walk(tu.cursor) if c.kind == K.FUNCTION_DECL and _mine(c, path)]            # V105: in a namespace too
+    fns = {f.canonical.hash: f for f in _fns(tu, path) if f.kind == K.FUNCTION_DECL and f.spelling != "main" and not public_names.keeps(f)}
     protos = {}
     for c in every: protos.setdefault(c.canonical.hash, []).append(c)
     up = {x.hash: p for x, p in _walk(tu.cursor)}

@@ -18,6 +18,7 @@ Checks:
     certificates  translation certificates: emit, replay, and tampered ones rejected
     islands       ordinary statements inside certified functions stay confined
     functions     --functions: which functions of a refused file are reported as proved (V96)
+    suggestions   the tests it names for a refused file are enough, and the program still prints the same (V105)
     cmake         a CMake project built through the launcher, run under ASan and UBSan
 
 The TopStack headers are this checkout's include/ (certified/topstack_pins.json pins
@@ -72,6 +73,7 @@ def main():
     run("auto-restrict", [PY, str(RUN / "run_auto_restrict.py"), "--include", inc, "--goose", goose, "--jobs", j])
     run("certificates", [PY, str(RUN / "run_certificates.py"), "--include", inc, "--goose", goose, "--cxx", a.cxx])
     run("functions", [PY, str(RUN / "run_functions.py"), "--include", inc, "--goose", goose, "--cxx", a.cxx, "--jobs", j])
+    run("suggestions", [PY, str(RUN / "run_suggestions.py"), "--include", inc, "--goose", goose, "--cxx", a.cxx, "--jobs", j])
     run("islands", [PY, str(RUN / "run_islands.py"), "--include", inc, "--goose", goose, "--cxx", a.cxx])
     run("crossfile", [PY, str(RUN / "run_crossfile.py"), "--include", inc, "--goose", goose, "--cxx", a.cxx])
     run("cmake", ["sh", "-c", f'''set -e

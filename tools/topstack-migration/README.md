@@ -335,6 +335,23 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
 - (V104) **A Scope for texts** (`text_scopes.py`): `topstack-scopes` does not know `topstack::Str`, so every text a program made stayed until `main` ended, in earlier versions too (one program took over 5 GB).
   A function or a loop now gets a Scope when no text it makes can still have a name afterwards. Tested by random programs (`experiments/migration/textfuzz.py`).
 - (V104) Conversion is 1.4 to 1.7 times faster (`tree_cache.py`). `topstack-scopes` took 2^n steps for `a + b + c + ..` of n texts.
+- (V105) **Files of a project** (`public_names.py`): a function, method, class or variable that a header of the project declares keeps its name and types, in whatever file it is defined. What the tool adds
+  (structs, functions) belongs to the file alone. Objects keep plain `new` and `delete` where a class from a header, code of another file or a `std` smart pointer that stays has the other half. In a file without
+  `main`, only objects that the same block deletes come from HeapPool.
+- (V105) **Recursive functions with buffers of their own** (`recursion.py`), when the verifier refuses them: the function gets its buffers from outside, one of each for all its calls, and keeps on a stack what it
+  still needs while it calls itself. That copies these elements twice for a call. Structs kept over a call become variables; a struct that a recursive function shares goes by pointer.
+- (V105) **The form the verifier reads** (`last_forms.py`, which lists them), written at the very end: `const int&` and `const int` parameters by value, parameters with a field's name, the constructor in front of the
+  methods, `T x = c ? a : b;` of structs, `&q` parameters as references, steps and default values at calls.
+- (V105) `text_arrays.py`: tables and fields of `const char*`. `value_arrays.py`: `std::array` that is returned, copied or given by value. Strings with `std::hex`, `std::oct` and a fill letter, `std::stoi` with a base,
+  `std::unique` with a test, `auto it = std::min_element(..)`, `std::numeric_limits` of every type, numbers drawn from a distribution.
+- (V105) Faster: `for (char c : std::to_string(n))` makes no text (one program: 2.0 s before, 0.6 s now, 0.6 s originally), and sorting a text counts its letters.
+- (V105) **Fixed, wrong output, in earlier versions too:** a constant table that a function gives a place of (`const Rate& rate(int n) { return rates[i]; }`) was put into that function and ended with it.
+- (V105) Fixed, wrong output, in earlier versions too: `((f(x, ++n)), ...)` lost its `++n` to a statement in front of it. And a `std::unordered_map` with texts as keys was gone over in another order, because a
+  `topstack::Str` had another hash than the same `std::string` (`str.hpp`).
+- (V105) **The rules run once more** when containers are left: what one rule makes plain can be what an earlier one was waiting for. The second run is kept only when less is left.
+- (V105) `static_constants`: `static const int limit = 24;` in a function. `static_methods` also for functions that call each other. `bit_calls.py`: `std::rotl`, `rotr`, `popcount`, `has_single_bit`. `plain_decls.py`: `auto s =
+  std::string{};`, and a `Node* n = &v[i];` that is only looked through. `whole_args`: `make(std::round(x), n / 2)` with its conversions written out. A `main` that ends with `return system("pause");`. A `resize` to a sum of lengths is counted in 64 bits.
+  A function that another file defines (`int other();`) was declared `static`.
 
 Not converted: arrays of `std::complex`; iterators kept in variables across changes, functions that give an iterator back, `splice`; `try` and `catch`; some templates;
 destructors that do something in a class with virtual functions; `std::map` with a comparison of its own; `<regex>`, `<chrono>` dates.

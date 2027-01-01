@@ -102,9 +102,14 @@ H = {
 }
 """, "topstack_sorted": """static std::string topstack_sorted(const std::string& s) {
     std::string t;
-    for (int v = -128; v < 128; v++) {
-        int i = 0;
-        while (i >= 0 && i < static_cast<int>(s.size())) { char c = s[i]; if (static_cast<int>(c) == v) { t += c; } i = i + 1; }
+    int count[256] = {};
+    int i = 0;
+    while (i >= 0 && i < static_cast<int>(s.size())) { char c = s[i]; int k = static_cast<int>(c) + 128; count[k] = count[k] + 1; i = i + 1; }
+    int v = 0;
+    while (v < 256) {
+        int n = count[v]; char c = static_cast<char>(v - 128);
+        while (n > 0) { t += c; n = n - 1; }
+        v = v + 1;
     }
     return t;
 }
