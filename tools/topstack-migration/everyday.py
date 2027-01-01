@@ -80,6 +80,10 @@ _RANGED = {
 """}
 
 
+_FINDS = ("max_element", "min_element", "find", "find_if", "find_if_not", "lower_bound", "upper_bound", "adjacent_find")
+_ALGOS = ("sort", "stable_sort", "reverse", "fill", "iota", "accumulate", "count", "count_if", "any_of", "all_of", "none_of", "is_sorted", "copy", "swap_ranges", "rotate", "iter_swap", "for_each", "transform", "partial_sum", "inner_product", "equal", "replace", "generate")
+
+
 def iterators(path, flags):
     done = 0
     for _ in range(12):
@@ -130,7 +134,24 @@ def _iterators(u, path, flags, params):
                 s = e.spelling[-2:]; return f"{s}{out(a[0])}" if t.startswith(s) else f"{out(a[0])}{s}"
             if e.kind == K.CALL_EXPR and e.spelling in ("next", "prev") and a and u.text(e).lstrip().startswith("std::"):
                 return f"{out(a[0])} {'+' if e.spelling == 'next' else '-'} {num(a[1]) if len(a) == 2 and u.text(a[1]) else '1'}"
+            if e.kind == K.CALL_EXPR and e.spelling in _FINDS and where(e) and (c := library(e)): return f"static_cast<int>({c} - {where(e)}.begin())"
             raise Refuse(t)
+        def library(x):
+            """V104: a call of the library that is given our iterators: `std::max_element(a, b)` is `std::max_element(v.begin() + a, v.begin() + b)`; stretches.py goes on from there."""
+            a = list(x.get_arguments()); g = x.referenced
+            if g is None or _mine(g, path) or x.kind != K.CALL_EXPR or x.spelling.startswith("operator") or not a or not u.text(a[0]) or u.text(a[0]) not in u.text(x): return None
+            if not any(z.kind == K.DECL_REF_EXPR and z.referenced is not None and z.referenced.hash in its for z, _ in _walk(x)): return None
+            parts = []
+            for z in a:
+                t = u.text(z)
+                if not t: continue
+                if _is_it(z.type):
+                    r = _ends(u, _core(z)); w = where(z)
+                    if w is None: raise Refuse(u.text(x).strip())
+                    parts.append(t if r else f"{w}.begin() + ({out(z)})")
+                else: parts.append(num(z) if re.fullmatch(r"[\w.]+", t) else t if not any(q.kind == K.DECL_REF_EXPR and q.referenced is not None and q.referenced.hash in its for q, _ in _walk(z)) else num(z))
+            head = u.src[x.extent.start.offset:a[0].extent.start.offset].decode()
+            return head + ", ".join(parts) + ")" if re.fullmatch(r"(?:std::)?\w+(?:<[\w:]+>)?\s*\(\s*", head) else None
         def num(e):
             t = u.text(e).strip(); s = _strip(e)
             if any(x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.hash in its for x, _ in _walk(e)):
@@ -177,7 +198,12 @@ def _iterators(u, path, flags, params):
             for v in {w for w in home.values()}:
                 n = re.escape(v)
                 b0 = _body(f).extent.start.offset; own = {x.location.offset - b0 for x, _ in _walk(f) if x.kind == K.VAR_DECL}      # V95: `const vector<int> l = f();` is where it starts
-                if any(m.start() not in own for m in re.finditer(rf"(?<![\w.]){n}\s*(?:\.\s*(?:erase|insert|swap|assign)\b|=[^=])", src[b0:_body(f).extent.end.offset].decode("latin-1"))): raise Refuse("the vector changes place")
+                # V104: only between the first and the last use of an iterator into it. (An erase, insert or assignment leaves the iterators before its place good, and the
+                # others are not used by a correct program; after a swap they would follow the elements into the other vector.)
+                used = [x.extent.start.offset for x, _ in _walk(f) if x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.hash in its and home[x.referenced.hash] == v] + [x.location.offset for x in its.values() if home[x.hash] == v]
+                body = src[b0:_body(f).extent.end.offset].decode("latin-1")
+                if any(min(used) < b0 + m.start() <= max(used) for m in re.finditer(rf"(?<![\w.]){n}\s*\.\s*swap\b|\bswap\s*\([^;]*\b{n}\b", body)): raise Refuse("the vector changes place")
+                if any(m.start() not in own and min(used) < b0 + m.start() <= max(used) for m in re.finditer(rf"(?<![\w.]){n}\s*(?:\.\s*(?:erase|insert|assign)\b|=[^=])", body)): raise Refuse("the vector changes place")
             seen = set()
             def cut(e, t): edits.append((e.extent.start.offset, e.extent.end.offset, t)); seen.update(nid(x) for x, _ in _walk(e))
             def visit(x, p):
@@ -204,6 +230,7 @@ def _iterators(u, path, flags, params):
                     a = list(x.get_arguments()); s = x.spelling
                     r = ranged(x)
                     if r: cut(x, r); return
+                    if s in _ALGOS and (r := library(x)): cut(x, r); return
                     if s == "operator*" and len(a) == 1 and _is_it(a[0].type): cut(x, deref(a[0])); return
                     if s == "operator[]" and len(a) == 2 and _is_it(a[0].type): cut(x, f"{where(a[0])}[{out(a[0])} + {num(a[1])}]"); return
                     if s in CMP and len(a) == 2 and all(_is_it(z.type) for z in a):
@@ -440,6 +467,22 @@ static std::string topstack_padded(const std::string& s, int n) {
 """
 
 
+SHOWN = "std::string topstack_shown(double x, int digits, bool fixed);\n\n"
+
+
+def shown_numbers(path, flags):
+    """V104: what string_streams and strs left of `topstack_shown`: nothing when each call became an append_double, else its body."""
+    src = path.read_bytes(); m = re.search(rb"(?:static )?(?:std::string|topstack::Str) topstack_shown\(double x, int digits, bool fixed\);\n*", src)
+    if not m: return 0
+    calls = src.count(b"topstack_shown(") > 1
+    if calls and b"topstack::Str" in m[0]: new = b"static topstack::Str topstack_shown(double x, int digits, bool fixed) {\n    topstack::Str s;\n    s.append_double(x, digits, fixed);\n    return s;\n}\n\n"
+    else: new = b"static std::string topstack_shown(double x, int digits, bool fixed) {\n    char b[400];\n    int n = std::snprintf(b, sizeof b, fixed ? \"%.*f\" : \"%.*g\", digits, x);\n    return std::string(b, n);\n}\n\n" if calls else b""
+    src2 = src[:m.start()] + new + src[m.end():]
+    if calls and b"#include <cstdio>" not in src2: src2 = b"#include <cstdio>\n" + src2
+    path.write_bytes(src2)
+    return 0 if refused(path, src, flags, "shown_numbers") else 1
+
+
 def string_streams(path, flags):
     """A local std::ostringstream that only ever has text, characters and whole numbers put in it, and is read
     with str(), is a std::string added to."""
@@ -451,7 +494,8 @@ def string_streams(path, flags):
         for v, p in _walk(_body(f)):
             if v.kind != K.VAR_DECL or v.type.get_canonical().spelling not in ("std::basic_ostringstream<char>", "std::basic_stringstream<char>") or p.kind != K.DECL_STMT or len(_kids(p)) != 1: continue
             if src[v.location.offset + len(v.spelling):v.extent.end.offset].strip() not in (b"", b'("")'): continue
-            ed = [(*_whole(u, p), f"std::string {v.spelling};")]; ok = True; done = set(); padded = False
+            ed = [(*_whole(u, p), f"std::string {v.spelling};")]; ok = True; done = set(); padded = False; real = False
+            D, F = f"{v.spelling}_digits", f"{v.spelling}_fixed"
             for x, _ in _walk(_body(f)):
                 if x.kind != K.DECL_REF_EXPR or x.referenced is None or x.referenced.hash != v.hash or x.extent.start.offset in done: continue
                 q = u.up(x)
@@ -474,19 +518,29 @@ def string_streams(path, flags):
                     z = _strip(o); w = re.fullmatch(r"(?:std\s*::\s*)?(setw|setfill)\s*\((.*)\)", u.text(o).strip(), re.S)       # V95
                     if w and w[1] == "setw": wide = w[2]; continue
                     if w: ok = False; break
+                    q_ = re.fullmatch(r"(?:std\s*::\s*)?(?:(fixed|defaultfloat)|setprecision\s*\(\s*(\w+)\s*\))", u.text(o).strip())                      # V104: numbers with a point
+                    if q_ and (q_[1] or no_effects(o) or re.fullmatch(r"\w+", q_[2])): real = True; out.append(f"{F} = {'true' if q_[1] == 'fixed' else 'false'};" if q_[1] else f"{D} = {q_[2]};"); continue
                     while z.kind == K.UNEXPOSED_EXPR and len(_kids(z)) == 1: z = _strip(_kids(z)[0])
                     k = z.type.get_canonical(); s = re.sub(r"^const ", "", k.spelling); t = u.text(o)
                     if wide is not None:
-                        x_ = t if s == "std::basic_string<char>" else f"std::string({t})" if z.kind == K.STRING_LITERAL else f"std::to_string({t})" if k.kind in INT else None
+                        x_ = t if s == "std::basic_string<char>" else f"std::string({t})" if z.kind == K.STRING_LITERAL else f"std::to_string({t})" if k.kind in INT else f"topstack_shown({t}, {D}, {F})" if k.kind in (TK.DOUBLE, TK.FLOAT) else None
+                        real = real or k.kind in (TK.DOUBLE, TK.FLOAT)
                         if x_ is None: ok = False; break
                         out.append(f"{v.spelling} += topstack_padded({x_}, {wide});"); wide = None; padded = True; continue
                     if s in ("char", "std::basic_string<char>") or z.kind == K.STRING_LITERAL or k.kind == TK.POINTER and "char" in s: out.append(f"{v.spelling} += {t};")
                     elif k.kind in INT: out.append(f"{v.spelling} += std::to_string({t});")
+                    elif k.kind in (TK.DOUBLE, TK.FLOAT): real = True; out.append(f"{v.spelling} += topstack_shown({t}, {D}, {F});")
+                    elif k.kind == TK.BOOL: out.append(f"{v.spelling} += std::to_string(static_cast<int>({t}));")
                     elif t.strip() in ("std::endl", "endl"): out.append(f"{v.spelling} += '\\n';")
                     else: ok = False; break
                 if not ok: break
                 done.add(x.extent.start.offset); lo, hi = _whole(u, top); ed.append((lo, hi, f"\n{_indent_at(src, lo)}".join(out)))
+            if ok and real and (re.search(rf"\b(?:{D}|{F})\b", src.decode(errors="replace"))): ok = False
             if ok:
+                if real: ed[0] = (ed[0][0], ed[0][1], ed[0][2] + f" int {D} = 6; bool {F} = false;")
+                if real and b"topstack_shown(" not in src:
+                    from common_forms import _before_functions
+                    o = _before_functions(u.tu, path); edits.append((o, o, SHOWN))
                 edits += ed; n += 1
                 if padded and b"topstack_padded(" not in src:
                     from common_forms import _before_functions
@@ -557,7 +611,32 @@ def index_calls(path, flags):
     return done
 
 
-_AS_VECTOR = {"push_back", "emplace_back", "size", "empty", "clear", "front", "back", "begin", "end", "cbegin", "cend", "pop_back", "sort", "reverse", "assign", "resize"}
+_AS_VECTOR = {"push_front", "erase", "push_back", "emplace_back", "size", "empty", "clear", "front", "back", "begin", "end", "cbegin", "cend", "pop_back", "sort", "reverse", "assign", "resize"}
+
+
+def _at_place(u, m):
+    """The change m of a list keeps no iterator over it: `l.push_front(x);`, `it = l.erase(it);`, `l.erase(l.begin());`, `l.erase(it); break;`"""
+    c = u.up(m); f = u.fn(m)
+    if c is None or c.kind != K.CALL_EXPR or f is None: return False
+    kept = {x.hash: x for x, _ in _walk(f) if x.kind == K.VAR_DECL and re.search(r"_List_(?:const_)?iterator|_Deque_iterator", x.type.get_canonical().spelling) and not x.spelling.startswith("__")}
+    v = u.text(_kids(m)[0]).strip(); given = {}                                       # what each of them is set to: one that never saw this list does not matter
+    for x, _ in _walk(f):
+        if x.kind == K.VAR_DECL and x.hash in kept: given.setdefault(x.hash, []).append(u.text(x))
+        if x.kind == K.CALL_EXPR and x.spelling == "operator=":
+            l = _core(list(x.get_arguments())[0])
+            if l.kind == K.DECL_REF_EXPR and l.referenced is not None and l.referenced.hash in kept: given.setdefault(l.referenced.hash, []).append(u.text(x))
+    at = m.extent.start.offset; alive = lambda x: x.location.offset < at and any(y.kind == K.DECL_REF_EXPR and y.referenced is not None and y.referenced.hash == x.hash and y.extent.start.offset > at for y, _ in _walk(f))
+    if m.spelling == "push_front" or re.sub(r"\s", "", u.text(u.up(m))).endswith(".begin())"): kept = {h: x for h, x in kept.items() if alive(x)}
+    kept = {h: x for h, x in kept.items() if any(re.search(rf"(?<![\w.]){re.escape(v)}\b", t) for t in given[h])}
+    if m.spelling == "push_front": return u.is_stmt(c) and not kept
+    a = [x for x in c.get_arguments() if u.text(x)]
+    if len(a) != 1: return False
+    t, p = re.sub(r"\s", "", u.text(a[0])), u.up(c)
+    if u.is_stmt(c):
+        if re.fullmatch(r"[\w.]+\.begin\(\)", t): return not kept
+        ks = _kids(u.up(c)); i = next((i for i, x in enumerate(ks) if x.extent.start.offset <= c.extent.start.offset < x.extent.end.offset), None)
+        return re.fullmatch(r"\w+", t) is not None and len(kept) == 1 and i is not None and i + 1 < len(ks) and ks[i + 1].kind in (K.BREAK_STMT, K.RETURN_STMT)
+    return re.fullmatch(r"\w+", t) is not None and p is not None and p.kind == K.CALL_EXPR and p.spelling == "operator=" and u.is_stmt(p) and u.text(list(p.get_arguments())[0]).strip() == t and len(kept) == 1
 
 
 def lists_as_vectors(path, flags):
@@ -584,6 +663,7 @@ def lists_as_vectors(path, flags):
         if c.kind == K.MEMBER_REF_EXPR and _kids(c) and kind(_kids(c)[0].type):
             q = kind(_kids(c)[0].type)
             if c.spelling not in _AS_VECTOR: bad.add(q)
+            if c.spelling in ("push_front", "erase") and not _at_place(u, c): bad.add(q)      # V104: at the front, or `it = l.erase(it);`
             if c.spelling in ("sort", "reverse") and (u.up(c) is None or u.up(c).kind != K.CALL_EXPR or [a for a in u.up(c).get_arguments() if u.text(a)] or not u.is_stmt(u.up(c))): bad.add(q)
         if c.kind in (K.TEMPLATE_REF, K.TYPEDEF_DECL, K.TYPE_ALIAS_DECL) and c.kind != K.TEMPLATE_REF and kind(c.underlying_typedef_type): bad.add(kind(c.underlying_typedef_type))
         if c.kind == K.UNARY_OPERATOR and u.text(c).startswith("&") and _kids(c) and any(kind(x.type) for x, _ in _walk(c)): bad |= {"list", "deque"}
@@ -597,6 +677,9 @@ def lists_as_vectors(path, flags):
         if c.kind == K.CALL_EXPR and _mine(c, path) and c.spelling in ("sort", "reverse") and _kids(c) and _strip(_kids(c)[0]).kind == K.MEMBER_REF_EXPR and kind(_kids(_strip(_kids(c)[0]))[0].type) in go:
             v = u.text(_kids(_strip(_kids(c)[0]))[0]); f = "stable_sort" if c.spelling == "sort" else "reverse"
             edits.append((c.extent.start.offset, c.extent.end.offset, f"std::{f}({v}.begin(), {v}.end())"))
+    for c, _ in _walk(u.tu.cursor):
+        if c.kind == K.CALL_EXPR and _mine(c, path) and c.spelling == "push_front" and _kids(c) and _strip(_kids(c)[0]).kind == K.MEMBER_REF_EXPR and kind(_kids(_strip(_kids(c)[0]))[0].type) in go:
+            o = _kids(_strip(_kids(c)[0]))[0]; q = o.extent.end.offset; k = src.index(b"(", q); edits.append((q, k + 1, f".insert({u.text(o)}.begin(), "))
     edits += [(0, 0, f"#include <{h}>\n") for h in ("vector", "algorithm") if f"#include <{h}>".encode() not in src]
     _apply(path, src, edits)
     return 0 if refused(path, src, flags, "lists_as_vectors") else len(go)

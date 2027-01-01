@@ -437,11 +437,18 @@ class Strs:
                         self.put(x.extent.start.offset, x.extent.end.offset, '"' + {"'\"'": '\\"', "'\\''": "'"}.get(t, t[1:-1]) + '"')
                     else: self.no(c, "a char variable joined to a string with +")
             return
+        if c.spelling == "topstack_shown" and args and len(args) == 3:                                                # V104: a stream's number (everyday.string_streams)
+            t = self.name("num"); self.before(c, f"{STR} {t}; {t}.append_double({', '.join(self.u.text(a) for a in args)});"); self.put(c.extent.start.offset, c.extent.end.offset, t)
+            return
         if c.spelling == "to_string" and c.referenced is not None and not _mine(c.referenced, self.u.path):      # (V100: not one of the program's own)
             args = args or list(c.get_arguments())
-            if args and args[0].type.get_canonical().kind in (cl.TypeKind.DOUBLE, cl.TypeKind.FLOAT, cl.TypeKind.ULONGLONG, cl.TypeKind.ULONG):
-                t = self.name("std"); st, v = self.from_std(t)
-                self.before(c, f"std::string {t} = std::to_string({self.u.text(args[0])});\n{st}"); self.put(c.extent.start.offset, c.extent.end.offset, v)
+            if args and args[0].type.get_canonical().kind in (cl.TypeKind.DOUBLE, cl.TypeKind.FLOAT):                # V104
+                t = self.name("num"); self.before(c, f"{STR} {t}; {t}.append_double({self.u.text(args[0])});"); self.put(c.extent.start.offset, c.extent.end.offset, t)
+                return
+            if args and args[0].type.get_canonical().kind in (cl.TypeKind.ULONGLONG, cl.TypeKind.ULONG):             # (one too large for append_int: in two parts)
+                t, v = self.name("num"), self.name("whole")
+                self.before(c, f"unsigned long long {v} = {self.u.text(args[0])};\n{STR} {t};\nif ({v} >= 10ULL) {{ {t}.append_int(static_cast<long long>({v} / 10ULL)); }}\n{t}.append_int(static_cast<long long>({v} % 10ULL));")
+                self.put(c.extent.start.offset, c.extent.end.offset, t)
                 return
             if not args or args[0].type.get_canonical().kind in (cl.TypeKind.DOUBLE, cl.TypeKind.FLOAT, cl.TypeKind.LONGDOUBLE, cl.TypeKind.ULONGLONG, cl.TypeKind.ULONG):
                 self.no(c, "to_string of this type")
@@ -516,7 +523,8 @@ class Strs:
         for o in ops:
             s = _strip(o)
             a, b = o.extent.start.offset, o.extent.end.offset
-            if nid(o) in narrow: self.put(a, b, self.std_copy(c, o)); open_ = True
+            if nid(o) in narrow:                                                             # V104: with the width, the side and the fill that std::cout has then
+                self.put(x.extent.start.offset if first else prev, a, "topstack_wide(" if first else "; topstack_wide("); self.put(b, b, ")"); open_ = False
             elif _strict(s.type):
                 v = _peel(o)
                 simple = v.kind == K.DECL_REF_EXPR
@@ -601,6 +609,9 @@ def strs(path, flags):
         if b"topstack/str.hpp" not in src: ed.append((0, 0, "#include <topstack/str.hpp>\n"))
         if b"topstack/stack.hpp" not in src: ed.append((0, 0, "#include <topstack/stack.hpp>\n"))
         if b"<cstdio>" not in src and any("stdout" in e[2] for e in ed): ed.append((0, 0, "#include <cstdio>\n"))
+        if any("topstack_wide(" in t for _, _, t in ed) and b"topstack_wide(topstack::Str s) {" not in src:
+            from common_forms import _before_functions
+            o = _before_functions(s.u.tu, path); ed.append((o, o, WIDE))
         try: _apply(path, src, ed)
         except Exception as e:
             path.write_bytes(src); why.append(f"overlapping changes ({e})"); return 0
@@ -612,6 +623,26 @@ def strs(path, flags):
         if ar.DEBUG: print(f"    [strs] does not compile: {bad[0][1]}", file=sys.stderr)
         if not any([hold(o) for o, _ in bad]): return 0                                  # (all of them: a list, not a generator)
     return 0
+
+
+WIDE = """// a text as std::cout prints it after std::setw: filled up on the side and with the letter that std::cout has set
+static void topstack_wide(topstack::Str s) {
+    int w = 0;
+    w = static_cast<int>(std::cout.width(0));
+    int left = 0;
+    left = (std::cout.flags() & std::ios::adjustfield) == std::ios::left ? 1 : 0;
+    int c = 0;
+    c = std::cout.fill();
+    char f = static_cast<char>(c);
+    topstack::Str t;
+    int k = static_cast<int>(s.size());
+    if (left == 0) { while (k < w) { t += f; k = k + 1; } }
+    t += s;
+    if (left == 1) { while (k < w) { t += f; k = k + 1; } }
+    t.write(stdout);
+}
+
+"""
 
 
 def _errors(path, flags, ed) -> list:

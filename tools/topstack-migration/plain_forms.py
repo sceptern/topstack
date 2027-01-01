@@ -1147,7 +1147,7 @@ def default_args(tu, src, path):
         ps = []
         for d in ds:
             for i, p in enumerate(d.get_arguments()):
-                v = [x for x in _kids(p) if x.kind not in (K.TYPE_REF, K.NAMESPACE_REF, K.TEMPLATE_REF)]
+                v = [x for x in _kids(p) if x.kind not in (K.TYPE_REF, K.NAMESPACE_REF, K.TEMPLATE_REF) and p.extent.start.offset <= x.extent.start.offset < p.extent.end.offset]      # (V104: a definition shows its declaration's value too)
                 if v: ps.append((i, p, v[-1]))
         if not ps or not any("basic_string" in p.type.get_canonical().spelling for _, p, _ in ps) and not re.search(r"basic_string<|std::vector<", ds[0].result_type.get_canonical().spelling) and len(ds) == 1 or any(d.is_virtual_method() for d in ds if d.kind == K.CXX_METHOD): continue
         text = {i: re.sub(r"^\s*=\s*", "", src[p.location.offset + len(p.spelling):p.extent.end.offset].decode()) for i, p, v in ps}

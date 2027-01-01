@@ -14,6 +14,7 @@ TRUSTED. The claim: where the original faults, so does the copy; so if the copy 
     std::max(x, y)                            ((x) < (y) ? (y) : (x))
     std::printf("%d", a[i]);                  int t = a[i]; std::printf("%d", t);                the same for std::cout
     b.push(t);                                b.push(T{t.x, t.y});                                a plain struct (V100)
+    s.append_double(x, 6);                    double t = x; s.append_int(0);                      (V104: to the checker both only make s longer, by a length it doesn't know)
     enum class Color { red, blue };           int, and its value
     two variables named t in one function     t and t_1
 
@@ -342,6 +343,16 @@ class Copy:
         me = len(self.edits); X = lambda: self.render(lo(x), hi(x), me)
         self.edit(lo(x), hi(x), lambda: f"{d.spelling}{{{', '.join(f'{X()}.{f.spelling}' for f in fs)}}}")
 
+    def grown(self, c):
+        """V104: `s.append_double(x, digits, fixed);` as a statement. What the text holds, and how much longer it is, is in no proof: for the checker it is the `append_int` it knows
+        (`st_grow` in Surface.v). All its arguments are evaluated in front of it, once each, as before: what is not safe in one of them is still there to be found."""
+        a = list(c.get_arguments()); m = core(kids(c)[0])
+        if not a or canon(a[0].type).kind not in (TK.DOUBLE, TK.FLOAT) or not self.inside(c) or not self.pure(a[0]) or m.kind != K.MEMBER_REF_EXPR or not kids(m): raise Leave
+        given = [(T, x) for T, x in zip(("double", "int", "bool"), a) if lo(c) <= lo(x) and self.text(lo(x), hi(x)).strip()]
+        if len(a) > 3 or any(not self.pure(x) for _, x in given): raise Leave
+        s = kids(m)[0]; me = len(self.edits); given = [(T, self.fresh("text"), x) for T, x in given]
+        self.edit(lo(c), hi(c), lambda: "".join(f"{T} {t} = {self.render(lo(x), hi(x), me)}; " for T, t, x in given) + f"{self.render(lo(s), hi(s), me)}.append_int(0)")
+
     def inside(self, c): return not self.macro(lo(c), hi(c))
 
     def prints(self, c):
@@ -492,6 +503,7 @@ class Copy:
                         for v in kids(c):
                             if self.const and v.kind == K.VAR_DECL and v.storage_class != cl.StorageClass.STATIC and self.drops(canon(v.type)): self.unconst(lo(v), v.location.offset)
                     elif c.kind == K.CALL_EXPR and c.spelling == "swap" and here and self.std(c) and len(list(c.get_arguments())) == 2: self.swap(c)
+                    elif c.kind == K.CALL_EXPR and c.spelling == "append_double" and here and self.ours(c.referenced): self.grown(c)
                     elif c.kind == K.CALL_EXPR and c.spelling in ("max", "min") and self.std(c): self.largest(c, c.spelling)
                     elif c.kind == K.CALL_EXPR and c.spelling == "push" and self.ours(c.referenced): self.push(c)
                     elif here and c.kind.is_expression() or p.kind in (K.IF_STMT, *LOOPS) and c.kind.is_expression():

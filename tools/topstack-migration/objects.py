@@ -154,6 +154,8 @@ def _object(u, c, path):
                 elif q is not None and t.startswith("{") and t.endswith("}"): ed += [(s, s + 1, make[q.referenced.canonical.hash] + "("), (e - 1, e, ")")]
             if x.kind == K.CXX_THIS_EXPR and src[s:e] == b"this": 
                 q = u.up(x)
+                if q is not None and q.kind == K.UNARY_OPERATOR and re.fullmatch(rb"\*\s*this", src[q.extent.start.offset:q.extent.end.offset]) and (root.kind != K.CXX_METHOD or root.result_type.kind != TK.LVALUEREFERENCE):
+                    ed.append((q.extent.start.offset, q.extent.end.offset, "self")); continue                # V104: `dot(*this)`
                 if q is None or q.kind != K.MEMBER_REF_EXPR: return None
                 continue
             if x.kind == K.MEMBER_REF_EXPR and x.referenced is not None and x.referenced.semantic_parent is not None and x.referenced.semantic_parent.hash == c.hash:
@@ -238,6 +240,9 @@ def _object(u, c, path):
             r = next((k for k in _kids(x) if k.kind == K.MEMBER_REF_EXPR), None); vt = r and _kids(r) and _kids(r)[0].type.get_canonical()
             if vt and re.sub(r"^const ", "", vt.spelling).startswith("std::vector<") and vt.get_template_argument_type(0).get_canonical().get_declaration().hash == c.hash:
                 k = next((q for q in cs if len(list(q.get_arguments())) == len(list(x.get_arguments()))), None)
+                z = list(x.get_arguments())
+                if len(z) == 1 and re.sub(r"^const ", "", z[0].type.get_canonical().spelling) == c.type.get_canonical().spelling:                  # V104: a copy of one
+                    edits.append((r.extent.end.offset - len("emplace_back"), r.extent.end.offset, "push_back")); continue
                 if k is None: return None
                 par = src.index(b"(", r.extent.end.offset); edits += [(r.extent.end.offset - len("emplace_back"), par + 1, f"push_back({make[k.canonical.hash]}("), (e, e, ")")]
         if x.kind == K.CALL_EXPR and x.spelling == "resize" or none and x.kind == K.VAR_DECL and re.search(rf"vector<{S}>|{S}\s*\[", x.type.get_canonical().spelling) and re.match(r"\s*\(|\s*\[", src[x.location.offset + len(x.spelling):e].decode(errors="replace")) and none:

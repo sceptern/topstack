@@ -762,7 +762,7 @@ private:
             // worked out twice each time, a chain of n `<<` would take 2^n steps.
             struct Remember {
                 std::map<const Expr*, Keys>& in; std::vector<const Expr*> mine;
-                void add(const Expr* a, const Keys& k) { if (a && isa<CallExpr>(a->IgnoreParenImpCasts()) && in.emplace(a, k).second) mine.push_back(a); }
+                void add(const Expr* a, const Keys& k) { if (a && isa<CallExpr>(a->IgnoreUnlessSpelledInSource()) && in.emplace(a, k).second) mine.push_back(a); }   // (also under a temporary: a sum of std::strings)
                 ~Remember() { for (const Expr* a : mine) in.erase(a); }
             } remember{known_args, {}};
             for (unsigned i = 0; i < args.size(); i++) remember.add(C->getArg(i), args[i]);

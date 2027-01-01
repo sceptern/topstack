@@ -650,7 +650,7 @@ def bits_text(path, flags):
     if u.errs or b"bitset" not in u.src: return 0
     for c, _ in _walk(u.tu.cursor):
         if not _mine(c, path) or c.type.get_canonical().kind != TK.RECORD: continue
-        m = re.fullmatch(r"(?:std\s*::\s*)?bitset\s*<\s*(\w+)\s*>\s*[({]\s*(.+?)\s*[)}]", u.text(c).strip(), re.S)
+        m = re.fullmatch(r"(?:std\s*::\s*)?bitset\s*<\s*([^;(){}]+?)\s*>\s*[({]\s*(.+?)\s*[)}]", u.text(c).strip(), re.S)
         if not m or not re.match(r"std::bitset<\d+>", c.type.get_canonical().spelling) or c.kind == K.VAR_DECL or any(a <= c.extent.start.offset < b for a, b, _ in edits): continue
         a = next((k for k, _ in _walk(c) if k.kind.is_expression() and u.text(k).strip() == m[2]), None)
         if a is None or a.type.get_canonical().kind not in (TK.INT, TK.UINT, TK.LONG, TK.ULONG, TK.LONGLONG, TK.ULONGLONG, TK.UCHAR, TK.CHAR_S, TK.USHORT, TK.SHORT): continue

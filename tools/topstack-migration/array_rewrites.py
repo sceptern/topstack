@@ -57,9 +57,9 @@ def nid(c):
 
 class Unit:
     """One parse of the file: its text, its functions with a body, and each node's parent."""
-    def __init__(self, path, flags):
+    def __init__(self, path, flags, tu=None):
         self.path = path
-        self.tu, self.errs = _parse(path, flags)
+        self.tu, self.errs = _parse(path, flags) if tu is None else (tu, [])
         self.src = path.read_bytes()
         self.fns, self.parent, self.fn_of = [], {}, {}
         if self.errs: return
@@ -347,7 +347,7 @@ _LIMITS = {"INT_MAX": "2147483647", "INT_MIN": "(-2147483647 - 1)", "UINT_MAX": 
            "LONG_MAX": "9223372036854775807L", "LLONG_MAX": "9223372036854775807LL", "INT32_MAX": "2147483647", "INT64_MAX": "9223372036854775807L",
            "LONG_MIN": "(-9223372036854775807L - 1)", "LLONG_MIN": "(-9223372036854775807LL - 1)", "INT32_MIN": "(-2147483647 - 1)",
            "M_PI": "3.14159265358979323846", "M_E": "2.7182818284590452354", "SHRT_MAX": "32767", "UCHAR_MAX": "255"}
-_LIMIT_CALLS = {("int", "max"): "2147483647", ("int", "min"): "(-2147483647 - 1)", ("double", "infinity"): None}
+_LIMIT_CALLS = {("double", "min"): "2.2250738585072014e-308", ("int", "max"): "2147483647", ("int", "min"): "(-2147483647 - 1)", ("double", "infinity"): None}
 
 
 def limit_macros(path, flags):
@@ -410,6 +410,7 @@ def const_refs(path, flags):
             if a.type.kind != TK.LVALUEREFERENCE or not a.type.get_pointee().is_const_qualified() or not _scalar(a.type.get_pointee()): continue
             if any(k.kind not in (K.TYPE_REF, K.NAMESPACE_REF) for k in _kids(a)): continue
             others = [b for j, b in enumerate(f.get_arguments()) if j != i and b.type.kind == TK.LVALUEREFERENCE and not b.type.get_pointee().is_const_qualified()]
+            if seen_changing(u, f, i): continue
             if others or f.kind == K.CXX_METHOD and not f.is_const_method():
                 # V75: fine when every call hands it a value, or a local that no reference beside it is to
                 def apart(c):
@@ -431,6 +432,13 @@ def const_refs(path, flags):
     if not edits: return 0
     _apply(path, u.src, sorted(set(edits)))
     return 0 if refused(path, u.src, flags, "const_refs") else len(edits)
+
+
+def seen_changing(u, f, i):
+    """V104: some call hands the function f, as its i-th argument, a global (or a field, or an element of one) that f changes while it runs."""
+    import aliases
+    memo = {}
+    return any(c.kind == K.CALL_EXPR and c.referenced is not None and c.referenced.canonical.hash == f.canonical.hash and _mine(c, u.path) and aliases.meanwhile(u, c, i, f, memo) for c, _ in _walk(u.tu.cursor))
 
 
 # ---------------------------------------------------------------- inner_effects
@@ -1078,7 +1086,7 @@ def arrays_to_vectors(path, flags):
     return n
 
 
-def _zero(T): return {"bool": "false", "double": "0.0", "float": "0.0f"}.get(T, "0")
+def _zero(T): return {"bool": "false", "double": "0.0", "float": "0.0f"}.get(T, "0" if re.fullmatch(r"(?:(?:un)?signed |long |short )*(?:int|long|char|short|unsigned|signed)|\w+_t|std::\w+_t", T) else f"static_cast<{T}>(0)")
 
 
 def _whole(u, n):
@@ -1294,6 +1302,9 @@ def write_instances(path, flags):
                     d = ty.get_declaration()
                     if d is None or d.kind not in (K.STRUCT_DECL, K.CLASS_DECL) or d.spelling != name or d.location.offset != c.location.offset: continue
                     a = tuple(ty.get_template_argument_type(i).get_canonical().spelling for i in range(ty.get_num_template_arguments()))
+                    if not all(a) and (m := re.fullmatch(r"(?:.*::)?" + name + r"\s*<(.*)>", ty.spelling, re.S)):                           # V104: `template <int N>`: a number is no type
+                        from lambdas import _split
+                        z = _split(m[1]); a = tuple(x or y for x, y in zip(a, z)) if len(z) == len(a) else a
                     if a and all(a) and a not in insts and not set(ps) & set(re.findall(r"\w+", " ".join(a))) and "type-parameter" not in " ".join(a): insts.append(a)
                 # V78: another template that uses this one goes first: what it will use it with is not written yet
                 if any(o.hash != c.hash and re.search(rf"\b{name}\s*<", u.text(o)) for o in u.templates): continue
@@ -1904,6 +1915,11 @@ def split_fields(path, flags):
             if f.kind == K.FIELD_DECL and _mine(f, path): rows.setdefault(f.extent.start.offset, []).append(f)
         for a, fs in rows.items():
             b = fs[-1].extent.end.offset; t = re.match(r"(?:std::)?(?:vector|string|deque|list|map|unordered_map|set|unordered_set|stack|queue|priority_queue|multiset|multimap)\b", u.src[a:b].decode(errors="replace"))
+            lists = any(f.type.get_canonical().kind == TK.CONSTANTARRAY for f in fs) and len(fs) > 1 and d.kind != K.CLASS_TEMPLATE         # V104: `int w, h, dx[8], dy[8];`
+            if lists:
+                head = u.src[a:fs[0].location.offset].decode(errors="replace").rstrip(); names = [u.src[f.location.offset:f.extent.end.offset].decode(errors="replace").strip() for f in fs]
+                if re.fullmatch(r"[\w: ]+", head) and u.src[b:b + 1] == b";" and all(re.fullmatch(r"\w+(?:\s*\[[^\[\]]*\])*", n) for n in names): edits.append((a, b, "; ".join(f"{head} {n}" for n in names)))
+                continue
             if len(fs) < 2 or not t or d.kind != K.CLASS_TEMPLATE and fs[0].type.get_canonical().kind != TK.RECORD or any(f.type.spelling != fs[0].type.spelling for f in fs): continue
             head = u.src[a:fs[0].location.offset].decode(errors="replace").rstrip()
             names = [u.src[f.location.offset:f.extent.end.offset].decode(errors="replace").strip() for f in fs]
@@ -1931,7 +1947,9 @@ def ref_ranges(path, flags):
         # nothing in the body may name the buffer itself (it could grow), or keep a reference to the element
         root = r
         while root.kind == K.MEMBER_REF_EXPR and _kids(root): root = _strip(_kids(root)[0])
-        if root.kind != K.DECL_REF_EXPR or any(x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.hash == root.referenced.hash for x, _ in _walk(body)): continue
+        own = root.kind == K.MEMBER_REF_EXPR and not _kids(root) and root.referenced is not None and re.fullmatch(r"\w+", m[2])          # V104: a field of the object itself: the body calls none of its methods
+        if own and any(x.kind == K.CXX_THIS_EXPR or x.kind == K.MEMBER_REF_EXPR and not _kids(x) and x.referenced is not None and (x.referenced.kind == K.CXX_METHOD or x.referenced.hash == root.referenced.hash) for x, _ in _walk(body)): continue
+        if not own and (root.kind != K.DECL_REF_EXPR or any(x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.hash == root.referenced.hash for x, _ in _walk(body))): continue
         if any(x.kind in (K.LAMBDA_EXPR, K.CXX_FOR_RANGE_STMT) for x, _ in _walk(body)): continue
         k = fresh(u.src, "at"); a = c.extent.start.offset
         edits.append((a, a + len(m[0].encode()), f"for (int {k} = 0; {k} < static_cast<int>({m[2]}.size()); {k}++) "))
@@ -2289,7 +2307,7 @@ def _is_ts_str(t): return re.sub(r"^const ", "", t.get_canonical().spelling) == 
 
 def _el(t):
     """What a GrowBuf's element or its field may be: a number, or (V69) a topstack::Str."""
-    return _scalar(t) or _is_ts_str(t)
+    return _scalar(t) or _is_ts_str(t) or t.get_canonical().kind == TK.ENUM and re.fullmatch(r"(?:\(anonymous namespace\)::)?\w+", t.get_canonical().spelling) is not None      # V104: `enum class Color`
 
 
 def _vec_of(t):
@@ -2607,7 +2625,7 @@ def _vectors_to_bufs(path, flags, only, groups):
                                         ("sort", "reverse", "fill", "iota", "accumulate", "max_element", "min_element", "is_sorted", "find", "stable_sort")):
             call = u.parent.get(nid(call))
             if call is None or call.kind in (K.COMPOUND_STMT, K.DECL_STMT): return False
-        a = list(call.get_arguments()); T = el[k]; E_ = T.replace(" ", "_")
+        a = list(call.get_arguments()); T = el[k]; E_ = re.sub(r"\W+", "_", T)
         r = _range(u, a[0], a[1]) if len(a) >= 2 else None
         if r is None or call.spelling != "sort" and call.referenced is not None and _mine(call.referenced, path): return False
         nm, n = r
@@ -2773,9 +2791,9 @@ def _vectors_to_bufs(path, flags, only, groups):
     pre = []
     for k, ts in helpers.items():
         if g.find(k) in ch: pre += [t for t in dict.fromkeys(ts) if t not in pre]
-    pre = [t for t in pre if re.search(r"topstack_\w+(?=\()", t) and re.search(r"static [\w ]+? (topstack_\w+)\(", t).group(1).encode() + b"(topstack::" not in src]
+    pre = [t for t in pre if re.search(r"topstack_\w+(?=\()", t) and (w := re.search(r"static [\w: ]+? (topstack_\w+)\(", t)) and w.group(1).encode() + b"(topstack::" not in src]
     at = min([f.extent.start.offset for f in u.fns] + [c.extent.start.offset for c in _kids(u.tu.cursor) if _mine(c, path) and c.kind in (K.CLASS_DECL, K.STRUCT_DECL, K.NAMESPACE)] or [0])
-    for q in [q for q in pre if "GrowBuf<" in q and re.search(r"GrowBuf<([\w ]+)>", q).group(1) in structs]:
+    for q in [q for q in pre if (w := re.search(r"GrowBuf<([\w ]+)>", q)) and w.group(1) in structs]:
         S = re.search(r"GrowBuf<([\w ]+)>", q).group(1)
         d = next(c for c, _ in _walk(u.tu.cursor) if c.kind in (K.STRUCT_DECL, K.CLASS_DECL) and c.is_definition() and c.spelling == S and _mine(c, path))
         e = _semi_end(src, d.extent.end.offset); edits.append((e, e, "\n\n" + q)); pre.remove(q)
@@ -2919,7 +2937,9 @@ def hoist_calls(path, flags, only=None):
         heavy = only(u) if only else _heavy(u)
         for f in u.fns if not only else ():
             if any(re.search(r"GrowBuf|topstack::Str\b", a.type.get_canonical().spelling) for a in f.get_arguments()) \
-                    or f.result_type.get_canonical().spelling == "topstack::Str": heavy.add(f.canonical.hash)
+                    or f.result_type.get_canonical().spelling == "topstack::Str" \
+                    or re.search(r"GrowBuf|topstack::Str\b", u.text(f)) and any(v.kind == K.VAR_DECL and re.search(r"GrowBuf|topstack::Str\b", v.type.get_canonical().spelling) for v, _ in _walk(f)):     # V104: or one inside
+                heavy.add(f.canonical.hash)
         for c in _heavy_calls(u, heavy):
             if not _scalar(c.type) and c.type.get_canonical().spelling != "topstack::Str" or c.type.kind == TK.LVALUEREFERENCE: continue
             if c.referenced.result_type.get_canonical().kind == TK.LVALUEREFERENCE and getattr(u.parent.get(nid(c)), "kind", None) != K.UNEXPOSED_EXPR: continue     # V85: written to
@@ -3184,4 +3204,27 @@ def install(passes):
     passes.insert(at("write_instances") + 1, ("container_bases", vo.container_bases)); passes.insert(at("operator_names") + 1, ("operator_methods", vo.operator_methods)); passes.insert(at("operator_methods") + 1, ("this_returns", vo.this_returns)); passes.insert(at("anon_objects"), ("idle_classes", vo.idle_classes))
     i = at("vectors_to_bufs"); passes[i:i] = [("given_defaults", vo.given_defaults), ("object_params", vo.object_params), ("object_calls", vo.object_calls), ("one_constructor", dict(passes)["one_constructor"]), ("object_copies", vo.object_copies), ("object_results", vo.object_results), ("object_copies", vo.object_copies), ("objects_twice", vo.objects_twice), ("one_constructor", dict(passes)["one_constructor"])]
     passes.insert(at("write_instances") + 1, ("vector_members", acc.vector_members)); passes.insert(at("vectors_to_bufs"), ("element_copies", cu.element_copies)); passes.insert(at("vectors_to_bufs") + 1, ("passed_twice", cu.passed_twice))
+    import lambdas as lm
+    i = at("named_lambdas") + 1; passes[i:i] = [("lifted_lambdas", lm.lifted_lambdas), ("named_lambdas", dict(passes)["named_lambdas"])]
+    # ---- V104
+    import lambdas as lm, pool_forms as po, stretches as sc, file_reads as fr
+    i = at("named_lambdas"); passes[i:i + 1] = [("local_structs", po.local_structs), ("array_tables", po.array_tables), ("read_only", po.read_only), ("plain_numbers", po.plain_numbers), ("tuple_compares", po.tuple_compares), ("listed_rows", po.listed_rows), ("vector_swaps", po.vector_swaps), ("named_tables", po.named_tables), ("named_lambdas", cu.named_lambdas),
+                                               ("lifted_lambdas", lm.lifted_lambdas), ("long_lambdas", po.long_lambdas), ("unused_templates", po.unused_templates), ("named_lambdas", cu.named_lambdas)]
+    passes.insert(at("one_per_line") + 1, ("read_all", po.read_all))
+    passes.insert(at("write_instances") + 1, ("ref_ranges", ref_ranges)); passes.insert(at("write_instances") + 1, ("local_aliases", po.local_aliases)); passes.insert(at("write_instances") + 1, ("call_operators", po.call_operators)); passes.insert(at("write_instances") + 1, ("named_ranges", po.named_ranges))
+    passes.insert(at("ordered") if any(q[0] == "ordered" for q in passes) else at("casts"), ("key_casts", po.key_casts)); passes.insert(at("write_instances"), ("array_ranges", po.array_ranges)); passes.insert(at("casts"), ("char_choices", po.char_choices)); passes.insert(at("casts"), ("struct_assigns", po.struct_assigns)); passes.insert(at("casts"), ("unnamed_params", po.unnamed_params))
+    passes.insert(at("ordered"), ("global_params", po.global_params)); passes.insert(at("ordered"), ("global_fills", po.global_fills)); passes.insert(at("write_instances") + 1, ("whole_params", po.whole_params)); passes.insert(at("write_instances") + 1, ("one_letters", po.one_letters)); passes.insert(at("write_instances") + 1, ("pair_gets", po.pair_gets)); passes.insert(at("write_instances") + 1, ("list_params", po.list_params)); passes.insert(at("write_instances") + 1, ("append_returns", po.append_returns)); passes.insert(at("write_instances") + 1, ("place_params", po.place_params)); passes.insert(at("write_instances") + 1, ("type_names", po.type_names))
+    import aliases
+    passes[0:0] = [("alias_copies", aliases.alias_copies)]
+    passes.insert(at("write_instances") + 1, ("accessors", accessors.accessors))                  # again: a class template's are plain now
+    passes.insert(at("plain_objects"), ("ctor_defaults", po.ctor_defaults))
+    import text_readers as tr
+    i = at("strs"); passes[i:i] = [("text_readers", tr.text_readers), ("file_reads", fr.file_reads), ("text_tables", po.text_tables), ("text_searches", po.text_searches), ("named_literals", po.named_literals)]
+    passes += [("text_elements", po.text_elements), ("element_asks", po.element_asks), ("shown_numbers", ev.shown_numbers)]
+    import row_tables as rt
+    i = at("row_vectors") + 1; passes[i:i] = [("row_tables", rt.row_tables), ("text_tables", po.text_tables), ("strs", string_rewrites.strs)];        # (strs again: what a table of texts held back)
+    passes.insert(at("struct_uses"), ("element_sets", po.element_sets))
+    k = max(i for i, p in enumerate(passes) if p[0] == "pairs"); passes.insert(k + 1, ("paren_lists", cof.paren_lists)); passes.insert(at("pairs"), ("pair_compares", po.pair_compares))
+    for n in ("iterators", "vectors_to_bufs"): passes[at(n):at(n)] = [("output_params", po.output_params), ("stepped_finds", po.stepped_finds), ("erase_steps", po.erase_steps), ("stretches", sc.stretches)] + ([("iterators", ev.iterators)] if n == "vectors_to_bufs" else [])
+    passes.insert(at("vector_values"), ("plus_signs", sc.plus_signs)); passes.insert(at("ordered"), ("returned_sets", sc.returned_sets))
     return passes

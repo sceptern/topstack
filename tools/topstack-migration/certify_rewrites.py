@@ -23,6 +23,7 @@ Every pass keeps the program's meaning; the converter builds and runs the result
 """
 from __future__ import annotations
 import ctypes
+import functools
 import re
 import subprocess
 from pathlib import Path
@@ -69,9 +70,13 @@ def _in_lambda(x) -> bool:
     return any(a <= x.location.offset < b for a, b in _LAMBDAS[key][1])
 
 
+@functools.lru_cache(None)
+def _resolved(name): return str(Path(name).resolve())
+
+
 def _mine(c, path):
     f = c.extent.start.file
-    return f is not None and Path(f.name).resolve() == path.resolve()
+    return f is not None and _resolved(f.name) == _resolved(str(path))
 
 
 def _kids(c): return list(c.get_children())
@@ -1767,6 +1772,7 @@ def _apply_passes(path, flags, good):
         before = path.read_bytes()
         try: k = fn(path, flags)
         except Exception as e:       # V78: one rule that fails leaves the text to the others
+            if array_rewrites.DEBUG: import traceback; traceback.print_exc()
             path.write_bytes(before); done.append((name + " failed (" + type(e).__name__ + "):", 1)); continue
         if k and ok and not good():
             if array_rewrites.DEBUG: array_rewrites.refused(path, before, flags, name)
@@ -3617,16 +3623,19 @@ def inline_methods(path, flags):
                     pre = f"{name}{call.extent.start.line}_"
                     args = list(call.get_arguments())
                     if len(args) != len(ps): continue
+                    # V104: a reference to a variable is that variable
+                    same = {q.hash: _txt(src, a) for q, a in zip(ps, args) if q.type.kind == cl.TypeKind.LVALUEREFERENCE and _strip(a).kind == K.DECL_REF_EXPR and re.fullmatch(r"\w+", _txt(src, a))
+                            and _strip(a).type.get_canonical().spelling.replace("const ", "") == q.type.get_pointee().get_canonical().spelling.replace("const ", "")}
                     ed = []
                     for x, _ in _walk(body):
                         if x.kind == K.VAR_DECL and x.hash in local:
                             ed.append((x.location.offset, x.location.offset + len(x.spelling), pre + x.spelling))
                         elif x.kind == K.DECL_REF_EXPR and x.referenced is not None and x.referenced.hash in local:
-                            ed.append((x.extent.start.offset, x.extent.end.offset, pre + x.spelling))
+                            ed.append((x.extent.start.offset, x.extent.end.offset, same.get(x.referenced.hash, pre + x.spelling)))
                     b0, b1 = body.extent.start.offset + 1, body.extent.end.offset - 1
                     # a name inside a macro's arguments (`assert(x)`) has the macro's extent: only
                     # copy a body whose every renamed name is where its text says it is
-                    if any(src[s0:e0].decode(errors="replace") != t[len(pre):] for s0, e0, t in ed): continue
+                    if any(src[s0:e0].decode(errors="replace") != t[len(pre):] and t not in same.values() for s0, e0, t in ed): continue
                     if len(set((s0, e0) for s0, e0, _ in ed)) != len(ed): continue
                     piece = bytearray(src[b0:b1])
                     for s0, e0, t in sorted(ed, reverse=True):
@@ -3634,7 +3643,7 @@ def inline_methods(path, flags):
                     ind = _indent_at(src, call.extent.start.offset)
                     raw = [l for l in piece.decode().splitlines() if l.strip()]
                     base = min(len(l) - len(l.lstrip()) for l in raw) if raw else 0
-                    decl = "".join(f"{q.type.spelling} {pre}{q.spelling} = {_txt(src, a)};\n{ind}" for q, a in zip(ps, args))
+                    decl = "".join(f"{q.type.spelling} {pre}{q.spelling} = {_txt(src, a)};\n{ind}" for q, a in zip(ps, args) if q.hash not in same)
                     text = decl + ("\n" + ind).join(l[base:] for l in raw)
                     _apply(path, src, [(call.extent.start.offset, _semi_end(src, call.extent.end.offset), text)])
                     return 1 + inline_methods(path, flags)

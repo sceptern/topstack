@@ -201,6 +201,9 @@ def plain_methods(path, flags):
         end = _body(f).extent.start.offset if _body(f) is not None else f.extent.end.offset
         t = src[f.location.offset:end]; ms = list(re.finditer(rb"\bconst\b", t))
         i = t.rfind(b")"); ms = [m for m in ms if m.start() > i]
+        twin = next((g for g in _kids(f.semantic_parent) if g.kind == K.CXX_METHOD and g.spelling == f.spelling and g.hash != f.hash and not g.is_const_method() and [q.type.spelling for q in g.get_arguments()] == [q.type.spelling for q in f.get_arguments()]), None)
+        if twin is not None and _body(f) is not None and _body(twin) is not None and re.sub(r"\s+", "", u.text(_body(f))) == re.sub(r"\s+", "", u.text(_body(twin))) and f.lexical_parent.hash == f.semantic_parent.hash:
+            edits.append((f.extent.start.offset, f.extent.end.offset, "")); names.add(f.semantic_parent.spelling); continue        # V104: `const T& at(int i) const` beside the same `T& at(int i)`
         if ms: edits.append((f.location.offset + ms[-1].start(), f.location.offset + ms[-1].end(), "")); names.add(f.semantic_parent.spelling)
     if not edits: return 0
     for d, _ in _walk(u.tu.cursor):

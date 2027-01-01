@@ -469,6 +469,12 @@ public:
         char b[24];
         return append(std::string_view(b, size_t(std::to_chars(b, b + sizeof b, v).ptr - b)));
     }
+    // What printf prints for "%.*f" (std::to_string of a double: 6 digits), or for "%.*g" if not fixed (std::cout: 6 digits). At most 60 digits.
+    Str& append_double(double v, int digits = 6, bool fixed = true) {
+        char b[400];                               // the longest: a sign, 309 digits, the point and 60 more
+        const int n = std::snprintf(b, sizeof b, fixed ? "%.*f" : "%.*g", digits < 0 ? 0 : digits > 60 ? 60 : digits, v);
+        return append(std::string_view(b, n > 0 ? size_t(n) : 0));
+    }
     TOPSTACK_HEAP_INLINE Str& operator+=(char c) { push_back(c); return *this; }
     TOPSTACK_HEAP_INLINE Str& operator+=(std::string_view s) { return append(s); }
     TOPSTACK_HEAP_INLINE Str& operator+=(const char* s) { return append(std::string_view(s)); }

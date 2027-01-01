@@ -235,6 +235,7 @@ def _convert(u, path, kd):
                                 else: out.append(f"topstack_add_{N}({c.spelling}, {x});")
                             use(N, "add"); s0, s1 = p.extent.start.offset, _semi_end(src, p.extent.end.offset)
                             edits.append((c.location.offset + len(c.spelling), c.extent.end.offset, "")); edits.append((s1, s1, "".join(f"\n{ind}{x}" for x in out)))
+                            if src[s0:s0 + 6] == b"const ": edits.append((s0, s0 + 6, ""))                    # V104: it is filled after it is made
                         elif not ismap and (m2 := re.fullmatch(r"\(\s*(\w+)\.begin\(\)\s*,\s*(\w+)\.end\(\)\s*\)", init)) and m2[1] == m2[2] and p is not None and p.kind == K.DECL_STMT and len(_kids(p)) == 1:
                             x = fresh(src, "x"); use(N, "add"); s1 = _semi_end(src, p.extent.end.offset); ind = _indent_at(src, p.extent.start.offset)
                             edits.append((c.location.offset + len(c.spelling), c.extent.end.offset, "")); edits.append((s1, s1, f"\n{ind}for ({T[0][1]} {x} : {m2[1]}) {{ topstack_add_{N}({c.spelling}, {x}); }}"))

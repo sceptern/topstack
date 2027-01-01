@@ -197,7 +197,8 @@ def _one(u, c, p):
         return None
     if c.spelling == "to_string" and len(args) == 1 and obj is None:
         k = args[0].type.get_canonical().kind
-        return ([(a, b, f"topstack_digits({W(args[0])})")], ["topstack_digits"]) if k in (TK.ULONG, TK.ULONGLONG, TK.UINT) else None
+        if k == TK.UINT: return [(args[0].extent.start.offset, args[0].extent.end.offset, f"static_cast<long long>({W(args[0])})")], []           # (append_int)
+        return ([(a, b, f"topstack_digits({W(args[0])})")], ["topstack_digits"]) if k in (TK.ULONG, TK.ULONGLONG) else None
     st = u.is_stmt(c) or q is not None and (q.kind in (K.FOR_STMT, K.WHILE_STMT, K.CXX_FOR_RANGE_STMT) and _kids(q)[-1].extent.start.offset == a or q.kind == K.IF_STMT and _kids(q)[0].extent.start.offset != a)
     if c.spelling in ("getline", "operator>>") and args and re.fullmatch(r"(?:std\s*::\s*)?cin", W(args[0])) and len(args) == 2 and _is_str(args[1].type):
         if re.search(rb"sync_with_stdio|noskipws|\bcin\s*\.\s*(?:rdbuf|unsetf|exceptions|tie)\b", u.src): return None

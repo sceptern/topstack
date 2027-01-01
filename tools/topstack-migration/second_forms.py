@@ -79,6 +79,23 @@ def named_calls(out, flags, names, text=""):
     return n
 
 
+@form(r"C\+\+ does this at type unsigned (?:long )*(?:long|int) and converts", "comparisons with an unsigned number say the conversion")
+def size_casts(out, flags, names, text=""):
+    """`v.size() >= k` with an int k is `v.size() >= static_cast<std::size_t>(k)`: the number C++ compares, written out."""
+    import array_rewrites as ar
+    want = {(re.sub(r"\s+", "", m[1]), m[3]): m[2] for m in re.finditer(r"`([^`]*)`: C\+\+ does this at type (unsigned (?:long )*(?:long|int)) and converts `([^`]*)`", text)}
+    u = ar.Unit(out, flags); edits = []
+    if u.errs or not want: return 0
+    for c, _ in ar._walk(u.tu.cursor):
+        if c.kind != ar.K.BINARY_OPERATOR or not ar._mine(c, out): continue
+        t = re.sub(r"\s+", "", u.text(c))
+        for k in ar._kids(c):
+            T = want.get((t, u.text(k).strip()))
+            if T: a, b = k.extent.start.offset, k.extent.end.offset; edits += [(a, a, f"static_cast<{'std::size_t' if 'long' in T else 'unsigned'}>("), (b, b, ")")]
+    if edits: ar._apply(out, u.src, edits)
+    return len(edits) // 2
+
+
 def attempt(out, flags, problems, tried, verify):
     from topstack_heap_convert import parse
     text = "\n".join(p[3] for p in problems)
@@ -86,13 +103,13 @@ def attempt(out, flags, problems, tried, verify):
         if f in tried or not re.search(pat, text): continue
         tried.add(f); was = out.read_bytes()
         names = set(re.findall(r"`?\b(\w+)`? is not a variable of the TopStack code", text))
-        try: k = f(out, flags, names, text) if f in (library_names, named_calls) else f(out, flags, names)
+        try: k = f(out, flags, names, text) if f in (library_names, named_calls, size_casts) else f(out, flags, names)
         except (IndexError, AttributeError, ValueError, StopIteration): k = 0
         if k and out.read_bytes() != was and not parse(out, flags)[1]:
             import certify_rewrites
             certify_rewrites.apply_all(out, flags)                       # what the new text gives the other rules to do
             # the braces the second round of passes put around what the first one wrote
-            t = out.read_bytes(); out.write_bytes(re.sub(rb"(if \(![^{};]*\)) \{ std::abort\(\);(?: return;)? \}", rb"\1 std::abort();", t))
+            t = out.read_bytes(); out.write_bytes(re.sub(rb"(if \(![^;\n]*\)) \{\s*std::abort\(\);(?:\s*return;)?\s*\}", rb"\1 std::abort();", t))
             if parse(out, flags)[1]: out.write_bytes(t)
             now, ok = verify()
             if os.environ.get("TOPSTACK_SHOW_TRIES"): print(f"  tried `{f.__name__}`: {len(problems)} -> {len(now)}", *(p[3][:150] for p in now[:3]), sep="\n      "); print(out.read_text()) if os.environ["TOPSTACK_SHOW_TRIES"] == "2" else None

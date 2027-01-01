@@ -676,6 +676,9 @@
  "c283_moves_together.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
+ "c284_append_double.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c28_small_ints.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
@@ -3274,6 +3277,22 @@
  },
  "n561_scope_rewritten.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "problem": "redefinition of",
+  "result": "NOT_CERTIFIED"
+ },
+ "n562_append_double_value.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`k` is below `v.size()`",
+  "result": "NOT_CERTIFIED"
+ },
+ "n563_append_double_digits.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`k` is below `v.size()`",
+  "result": "NOT_CERTIFIED"
+ },
+ "n564_append_double_fixed.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`k` is not 0",
+  "result": "NOT_CERTIFIED"
+ },
+ "n565_append_double_view.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "detail": "`7` is below `s.size()`",
   "result": "NOT_CERTIFIED"
  },
  "n56_island_reference.cpp -fwrapv": {

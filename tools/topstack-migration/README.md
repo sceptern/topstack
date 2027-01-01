@@ -320,9 +320,24 @@ verifier certifies (certify_rewrites.py), then runs the verifier as usual:
   themselves are written out for each type.
 - (V102) **Fixed, wrong output:** `v.emplace_back(new T)` on a vector of smart pointers became a `heap_new`, which the smart pointer then freed with `delete`: the program crashed at its end.
   `algos.py` took `static_cast` for `static`.
+- (V104) **Rows of different lengths** (`row_tables.py`): any `std::vector<std::vector<T>>` that the matrix and row rules leave is one buffer and a table of spans. Rows grow, shrink, are sorted, swapped, copied and
+  handed to functions. A row that outgrows its room moves to the end, so a program whose rows grow in turn uses more memory than before.
+- (V104) **The standard algorithms over any stretch** (`stretches.py`): a part of a vector, backwards, an array or a text, with functions, lambdas and `std::plus<>`; what they give back may be used as a place. Functions that take
+  iterators, also `std::back_inserter`, take the vector and two indexes.
+- (V104) **Functions handed on** (`lambdas.py`): each call that gives a lambda or a function to one of the program's own functions gets a copy of it with that function written in; what a lambda catches is handed along. A
+  `std::function` that calls itself is a recursive function.
+- (V104) **Streams** (`file_reads.py`, `text_readers.py`): `std::getline` and `>>` from files, and string streams that are only read from. `std::fixed`, `std::setprecision` and numbers with a point in a text stream
+  (`topstack::Str::append_double`), `std::to_string(double)`.
+- (V104) **Texts and tables of the whole file** (`global_params`, `global_fills` in `pool_forms.py`): they belong to `main`, which hands them to the functions that use them. `pool_forms.py` lists some 40 smaller forms at its top.
+- (V104) **Fixed, wrong output, in earlier versions too** (`aliases.py`): `int total(std::vector<int> v) { all[0] = 5; .. }` called with `total(all)`, `f(v, v)` with one of the two by value, and `void f(const int& e)` called with
+  an element that `f` changes. The function saw (or missed) the change. Now the copy is written out, or the reference stays. Found by random programs (`experiments/migration/rulefuzz.py`). A default argument that was written
+  only in a declaration was lost.
+- (V104) **A Scope for texts** (`text_scopes.py`): `topstack-scopes` does not know `topstack::Str`, so every text a program made stayed until `main` ended, in earlier versions too (one program took over 5 GB).
+  A function or a loop now gets a Scope when no text it makes can still have a name afterwards. Tested by random programs (`experiments/migration/textfuzz.py`).
+- (V104) Conversion is 1.4 to 1.7 times faster (`tree_cache.py`). `topstack-scopes` took 2^n steps for `a + b + c + ..` of n texts.
 
-Not converted: arrays of `std::complex`; iterators kept in variables across changes, `splice`; pointer arithmetic on arrays (`a + k`
-handed on); `try` and `catch`; some templates; destructors that do something in a class with virtual functions; rows of different lengths that recursion fills; `std::map` with a comparison of its own.
+Not converted: arrays of `std::complex`; iterators kept in variables across changes, functions that give an iterator back, `splice`; `try` and `catch`; some templates;
+destructors that do something in a class with virtual functions; `std::map` with a comparison of its own; `<regex>`, `<chrono>` dates.
 
 Every rewrite keeps the program's behaviour, except that a failed `push` or an added null test
 stops where the original would run out of memory or crash. The tool still adds null tests for

@@ -481,6 +481,7 @@ def whole_floats(tu, src, path):
         if not _mine(x, path): continue
         if x.kind in (K.CSTYLE_CAST_EXPR, K.CXX_STATIC_CAST_EXPR, K.CXX_FUNCTIONAL_CAST_EXPR): e = next((y for y in _kids(x) if y.kind.is_expression()), None); at = x
         elif x.kind == K.VAR_DECL: e = next((y for y in _kids(x)[::-1] if y.kind.is_expression()), None); at = e
+        elif x.kind == K.UNEXPOSED_EXPR and len(_kids(x)) == 1: e = at = _kids(x)[0]                       # V104: handed to a function: `f(1e9 + 1)`
         else: continue
         if e is None or x.type.get_canonical().kind not in INTS or core(e).type.get_canonical().kind != TK.DOUBLE: continue
         n = value(_txt(src, core(e)))
@@ -787,11 +788,15 @@ def paren_lists(tu, src, path):
     """C++20's `Point(1, 2)` of a struct without constructors is `Point{1, 2}`; `std::vector<int> v({1, 2})` is `std::vector<int> v = {1, 2}`."""
     for c, p in _walk(tu.cursor):
         if not _mine(c, path): continue
+        if c.kind == K.CXX_FUNCTIONAL_CAST_EXPR:                                           # V104: with texts in it, clang puts a node in between
+            x = next((k for k in _kids(c) if k.kind.is_expression()), None)
+            while x is not None and x.kind == K.UNEXPOSED_EXPR and len(_kids(x)) == 1: x = _kids(x)[0]
+            if x is not None and x.kind == K.CXX_PAREN_LIST_INIT_EXPR: c, p = x, c
         if c.kind == K.CXX_PAREN_LIST_INIT_EXPR:
             t = _txt(src, c); m = re.fullmatch(r"([\w:]+)\s*\((.*)\)", t, re.S); T = c.type.get_canonical().spelling.replace("const ", "")
             fs = [f.type.get_canonical() for f in c.type.get_canonical().get_fields()]; ks = _kids(c)
             if len(fs) != len(ks): ks = [None] * len(fs)
-            def item(x, f): return f"static_cast<{f.spelling}>({x})" if f.kind in NUMBERS + (TK.FLOAT,) and not re.fullmatch(r"\s*(-?\d+|true|false|-?\d+\.\d+)\s*", x) else x
+            def item(x, f): return f"static_cast<{f.spelling}>({x})" if f.kind in NUMBERS + (TK.FLOAT,) and (not re.fullmatch(r"\s*(-?\d+|true|false|-?\d+\.\d+)\s*", x) or f.kind in (TK.UINT, TK.ULONG, TK.ULONGLONG, TK.UCHAR, TK.USHORT) and "-" in x or "." in x and f.kind not in (TK.DOUBLE, TK.FLOAT)) else x
             from certify_rewrites import _split_top
             if not m and p is not None and p.kind == K.CXX_FUNCTIONAL_CAST_EXPR and (m := re.fullmatch(r"([\w:]+)\s*\((.*)\)", _txt(src, p), re.S)): c = p
             if m:
@@ -974,7 +979,9 @@ def number_params(tu, src, path):
             if q.type.kind != TK.LVALUEREFERENCE or not q.type.get_pointee().is_const_qualified() or q.type.get_pointee().get_canonical().kind not in NUMBERS + (TK.FLOAT,): continue
             T = q.type.get_pointee().get_canonical().kind
             if any(o.hash != q.hash and o.type.kind in (TK.LVALUEREFERENCE, TK.POINTER) and not o.type.get_pointee().is_const_qualified() and o.type.get_pointee().get_canonical().kind == T for o in ps): continue
-            bad = False
+            import aliases, array_rewrites
+            u, memo = array_rewrites.Unit(path, None, tu), {}
+            bad = any(aliases.meanwhile(u, c, k, f, memo) for c in cs)                       # V104
             for c in cs:
                 a = list(c.get_arguments())
                 if len(a) <= k: bad = True; break

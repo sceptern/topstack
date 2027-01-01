@@ -158,13 +158,14 @@ def range_values(path, flags):
 
 
 def literal_defaults(path, flags):
-    """V78: `double data = 0;` as a field's first value (what a template's `T data = 0;` turns into) is written `0.0`; a bool's `0` is `false`."""
+    """V78: `double data = 0;` as a field's first value (what a template's `T data = 0;` turns into) is written `0.0`; a bool's `0` is `false`, a char's `'\\0'`."""
     tu, errs = _parse(path, flags)
     if errs: return 0
     src = path.read_bytes(); edits = []
     for c, _ in _walk(tu.cursor):
         if c.kind != K.FIELD_DECL or not _mine(c, path): continue
         k = c.type.get_canonical().kind.name; i = _kids(c)[-1] if _kids(c) else None
+        if k == "CHAR_S" and i is not None and _txt(src, i).strip() == "0": edits.append((i.extent.start.offset, i.extent.end.offset, r"'\0'")); continue
         if k not in ("DOUBLE", "FLOAT", "BOOL") or i is None or not re.fullmatch(r"-?\d+", _txt(src, i)): continue
         t = _txt(src, i); edits.append((i.extent.start.offset, i.extent.end.offset, ("false" if int(t) == 0 else "true") if k == "BOOL" else t + (".0" if k == "DOUBLE" else ".0f")))
     if edits: _apply(path, src, sorted(edits))

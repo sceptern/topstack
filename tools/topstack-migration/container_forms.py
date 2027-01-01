@@ -142,11 +142,13 @@ def _call(u, c):
         if p[1] == "$n": return [(*_whole(u, c), f"{x}.push_back({u.text(a[1])});")]
         t, i, k = fresh(u.src, "t"), fresh(u.src, "i"), fresh(u.src, "k")
         return [(*_whole(u, c), f"{T} {t} = {u.text(a[1])};{nl}int {k} = {_int(_size(x, p[1]))};{nl}{x}.push_back({t});{nl}"
-                                f"for (int {i} = static_cast<int>({x}.size()) - 1; {i} > {k}; {i}--) {{ {x}[{i}] = {x}[{i} - 1]; }}{nl}{x}[{k}] = {t};")]
+                                f"int {i} = static_cast<int>({x}.size()) - 1;{nl}while ({i} > {k}) {{ {x}[{i}] = {x}[{i} - 1]; {i}--; }}{nl}{x}[{k}] = {t};")]
     if w == "insert" and T and whole and len(a) == 3:
         p, s = _side(u, a[0]), _span(u, a[1], a[2])
         if p is None or p[1] != "$n" or _sq(p[0]) != _sq(x) or s is None or _sq(s[0]) == _sq(x): return None
         i = fresh(u.src, "i"); return [(*_whole(u, c), _loop(u, i, _size(s[0], s[1]), _size(s[0], s[2]), f"{x}.push_back({s[0]}[{i}]);"))]
+    if w == "assign" and T and whole and len(a) == 2 and (s := _span(u, a[0], a[1])) and _sq(s[0]) != _sq(x):                        # V104
+        i = fresh(u.src, "i"); return [(*_whole(u, c), f"{x}.clear();{nl}" + _loop(u, i, _size(s[0], s[1]), _size(s[0], s[2]), f"{x}.push_back({s[0]}[{i}]);"))]
     if w == "erase" and T and whole and len(a) == 1:
         p = _side(u, a[0])
         if p is None or _sq(p[0]) != _sq(x) or p[1] == "$n": return None
@@ -223,6 +225,8 @@ def _decl(u, d):
     if m and "." in m[1] or m and m[1].endswith("_") or m and re.fullmatch(r"\w+", m[1]) and any(k.kind == K.MEMBER_REF_EXPR for k, _ in _walk(d)):
         if m[1] == d.spelling: return None
         return [(d.extent.start.offset, d.extent.end.offset, f"std::vector<{T}> {d.spelling};{nl}{d.spelling} = {m[1]}")]
+    m = re.fullmatch(rf"(?:const\s+)?(?:auto|[\w:<>, ]+?)\s+{d.spelling}\s*[({{]\s*({PLACE})\s*[)}}]", t)                  # V104: `std::vector<T> x(y);` of another vector
+    if m and any(k.kind in (K.DECL_REF_EXPR, K.MEMBER_REF_EXPR) and _vec(k.type) == T and u.text(k).strip() == m[1] for k, _ in _walk(d)): return [(d.extent.start.offset, d.extent.end.offset, f"std::vector<{T}> {d.spelling};{nl}{d.spelling} = {m[1]}")]
     c = next((k for k, _ in _walk(d) if k.kind == K.CALL_EXPR and len(list(k.get_arguments())) >= 2 and k.spelling == "vector"), None)
     s = _span(u, *list(c.get_arguments())[:2]) if c is not None and "{" not in t else None
     if s is None and (m := re.search(rf"\b{d.spelling}\s*(?:=\s*)?\{{([^{{}},]*),([^{{}},]*)\}}$", t)):      # `= { v.begin(), v.begin() + 9 }`: two iterators are a range in braces too
@@ -329,7 +333,7 @@ def _made(u, c):
     return u.src[c.extent.start.offset:c.extent.end.offset].rstrip()[-1:] in (b")", b"}") and re.match(rb"(?:\w+::)*\w+\s*[({]", u.src[c.extent.start.offset:]) is not None
 
 
-QUIET = {"to_string", "abs", "fabs", "sqrt", "pow", "floor", "ceil", "round", "min", "max", "gcd", "size", "length", "empty", "sin", "cos", "tan", "exp", "log", "operator[]", "at"}
+QUIET = {"find_first_of", "find_first_not_of", "find_last_of", "find_last_not_of", "rfind", "find", "substr", "compare", "operator<=>", "operator<", "operator>", "operator<=", "operator>=", "operator==", "operator!=", "compare", "length", "to_string", "abs", "fabs", "sqrt", "pow", "floor", "ceil", "round", "min", "max", "gcd", "size", "length", "empty", "sin", "cos", "tan", "exp", "log", "operator[]", "at"}
 
 
 def _quiet(u, c, deep=0, seen=()):
@@ -497,7 +501,13 @@ def gcds(path, flags):
             g, m, ind = fresh(u.src, "g"), fresh(u.src, "m"), _indent_at(u.src, st.extent.start.offset)
             sign = "" if T.startswith("unsigned") else f" if ({m} < 0) {{ {m} = -{m}; }}"
             edits += [(st.extent.start.offset, st.extent.start.offset, f"{T} {g} = topstack_gcd{k}({x}, {y});\n{ind}{T} {m} = 0;\n{ind}if ({g} > 0) {{ {m} = ({x}) / {g} * ({y}); }}{sign}\n{ind}"), (c.extent.start.offset, c.extent.end.offset, m)]
-        else: edits.append((c.extent.start.offset, c.extent.end.offset, f"topstack_gcd{k}({x}, {y})"))
+        else:                                                                          # (piece by piece: `gcd(a, gcd(b, c))`)
+            s, e = c.extent.start.offset, c.extent.end.offset; at = s
+            for j, z in enumerate(a):
+                cast = z.type.get_canonical().spelling.replace("const ", "") != T
+                edits.append((at, z.extent.start.offset, (f"topstack_gcd{k}(" if j == 0 else ", ") + (f"static_cast<{T}>(" if cast else "")))
+                if cast: edits.append((z.extent.end.offset, z.extent.end.offset, ")"))
+                at = z.extent.end.offset
     if not edits: return 0
     at = _before_functions(u.tu, path)
     new = "".join(GCD.format(T=T, k=k, abs="" if T.startswith("unsigned") else "    if (a < 0) { a = -a; }\n    if (b < 0) { b = -b; }\n") for T, k in types.items() if f"topstack_gcd{k}(".encode() not in u.src)

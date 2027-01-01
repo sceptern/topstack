@@ -34,6 +34,8 @@ from __future__ import annotations
 import json, argparse, atexit, functools, gc, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 from clang import cindex as cl
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tree_cache
 
 K = cl.CursorKind
 # C++20 nodes libclang 18 reports and its Python bindings have no names for: without one, looking at
@@ -96,7 +98,7 @@ def parse(path: Path, flags):
         try: tu = cl.Index.create().parse(str(path), args=[*pre, *args], options=0 if pre else cl.TranslationUnit.PARSE_PRECOMPILED_PREAMBLE)
         except cl.TranslationUnitLoadError: tu = cl.Index.create().parse(str(path), args=args)
         errs = [d for d in tu.diagnostics if d.severity >= cl.Diagnostic.Error]
-        while len(_PARSED) >= 2: _PARSED.pop(next(iter(_PARSED)))
+        while len(_PARSED) >= 2: tree_cache.forget(_PARSED.pop(next(iter(_PARSED)))[0])
         gc.collect()          # a dropped tree is held by cycles, and can be 100 MB
         _PARSED[key] = tu, errs
     return _PARSED[key]
@@ -106,7 +108,7 @@ def children(c):
     """A cursor's children; at the top of the file, only those written in the file itself (the
     headers it includes hold tens of thousands of nodes no pass looks at)."""
     if c.kind != K.TRANSLATION_UNIT: return c.get_children()
-    return [x for x in c.get_children() if x.location.file is not None and x.location.file.name == c.spelling]
+    return tree_cache.own(c)
 
 
 def walk(c, parent=None):
@@ -122,7 +124,11 @@ def is_scope(t):
 
 def in_main(c, path):
     f = c.extent.start.file
-    return f is not None and Path(f.name).resolve() == path
+    return f is not None and resolved(f.name) == path
+
+
+@functools.lru_cache(None)
+def resolved(name): return Path(name).resolve()
 
 
 # ---------------------------------------------------------------- the swap
@@ -421,7 +427,8 @@ def hoist_print_args(path: Path, flags):
 
 
 def run_scopes(tool, path, flags):
-    p = subprocess.run([tool, "--fix", str(path), "--"] + flags, capture_output=True, text=True)
+    try: p = subprocess.run([tool, "--fix", str(path), "--"] + flags, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired: return []
     return [l for l in p.stdout.splitlines() if "warning:" in l]
 
 
@@ -1178,6 +1185,11 @@ def main():
     if a.auto_certify:                         # V73: OpenMP and old C first, both on the output file
         import old_c
         import parallel_loops
+        for _ in range(8):                      # V104: `constexpr double LN2 = std::log(2.0);`: g++ takes it, clang does not
+            names = {m[1] for e in old_c.errors(src, flags) if (m := re.search(r"constexpr variable '(\w+)' must be initialized by a constant expression", e))}
+            t = src.read_text(errors="surrogateescape"); t2 = re.sub(r"\bconstexpr\b(?=[^;(){}=]*\b(\w+)\s*[={(])", lambda m: "const" if m[1] in names else m[0], t)
+            if not names or t2 == t: break
+            out.write_text(t2, errors="surrogateescape"); src = out
         was = src.read_bytes(); t = was.decode(errors="replace")
         marked, omp = parallel_loops.mark(t) if a.verify else (t, 0)       # V85: these loops get a chance at the end
         one = old_c.one_thread(marked)
@@ -1279,6 +1291,9 @@ def main():
         if a.scopes:
             for w in run_scopes(a.scopes, out, flags):
                 print("  scope:", re.sub(r"^.*?:(\d+): warning: ", r"line \1: ", w))
+        if a.auto_certify:                                                    # V104: topstack-scopes does not know texts (this needs no other tool)
+            import text_scopes
+            if k := text_scopes.text_scopes(out, flags): print(f"  scope: {k} for texts that do not leave a function or a loop")
 
     scopes()
     uaf = find_uaf(out, flags)       # line numbers of the file as it now stands

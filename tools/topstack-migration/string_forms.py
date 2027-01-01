@@ -130,6 +130,7 @@ def _words(path, flags):
         m = re.fullmatch(r"(?:std\s*::\s*)?i?stringstream\s+(\w+)\s*[({]\s*(.+?)\s*[)}]", u.text(v).strip(), re.S)
         if not m: continue
         s = m[2]; name = v.spelling; ed, ok = [], True; f = u.fn(v); at = f"{name}_at"
+        if f is None: continue
         for x, _ in _walk(f):
             if x.kind != K.DECL_REF_EXPR or x.referenced is None or x.referenced.hash != v.hash: continue
             c = u.up(x)

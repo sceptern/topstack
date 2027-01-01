@@ -211,7 +211,7 @@ def _one(u, c, path):
         z = next((k for k, _ in _walk(a[2]) if k.kind == K.LAMBDA_EXPR), None)
         if z is not None: z = next((k for k in _kids(z) if k.kind == K.COMPOUND_STMT), None)
         elif not g: z = _body(u.defs[q.referenced.canonical.hash]) if q.referenced.canonical.hash in u.defs else None
-        if not g and (z is None or not _quiet(u, z, 1)): return None
+        if not g and (z is None or not _quiet(u, z, 3)): return None
     v, n = r; n = f"static_cast<int>({v}.size())" if n is None else f"static_cast<int>({n})"
     _N[0] += 1; k = str(_N[0]); fill = lambda z: z.format(T=T, a=x, b=y, body=" ".join(body.split())).replace("@", k)
     text = fill(SORT.split("static void topstack_insert_@")[0] + STABLE) if c.spelling == "stable_sort" else fill(SORT + QUICK)

@@ -1,5 +1,9 @@
 // Str against std::string: random operations on many strings at once, pointers that must stay
 // good while strings grow, Scopes, stale uses, threads.
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <array>
 #include <topstack/stack.hpp>
 #include <topstack/str.hpp>
 
@@ -140,6 +144,20 @@ int main() {
     CHECK(stops([] { Str s = Str::keep("a"); auto r = s.reader(); s.free(); (void)r[0]; }));
     CHECK(stops([] { Str a = "a", b = "b"; for (int i = 0; i < 99; ++i) { a += 'x'; b += 'y'; } (void)a.view(); }));
 
+    {   // append_double: what printf prints, for every kind of number and of digits
+        Scope s; std::mt19937_64 r(5); char b[2000];
+        for (int i = 0; i < 200000; ++i) {
+            const std::uint64_t bits = i % 5 ? r() : std::array<std::uint64_t, 6>{0, 1ull << 63, 0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000000, 0xffefffffffffffff}[std::size_t(i / 5 % 6)];
+            double v; std::memcpy(&v, &bits, sizeof v);
+            if (i % 7 == 0) v = double(int(r() % 100000)) / 100;
+            const int digits = int(r() % 80) - 9, kept = std::clamp(digits, 0, 60); const bool fixed = r() % 2;
+            Str t = "<"; t.append_double(v, digits, fixed); t += '>';
+            std::snprintf(b, sizeof b, fixed ? "<%.*f>" : "<%.*g>", kept, v); CHECK(t == b);
+            t.free();
+        }
+        Str t; t.append_double(-1.7976931348623157e308, 60); CHECK(t.size() == 371);
+        Str u = "x"; u.append_double(2.5); std::ostringstream o; o << 1.0 / 3; Str w; w.append_double(1.0 / 3, 6, false); CHECK(u == "x2.500000" && u == ("x" + std::to_string(2.5)).c_str() && w == o.str().c_str());
+    }
     {   // maps
         Scope s;
         std::unordered_map<Str, int> um; topstack::HashMap<Str, int> hm;
