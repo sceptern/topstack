@@ -6,6 +6,7 @@ The functions are written into the program as ordinary code over std::vector, an
 Items that compare equal have to come out in the order std::sort leaves them in, which depends on how it works: so this is libstdc++'s
 own algorithm, step for step (quicksort by the median of three down to 16 items, then one insertion sort), with the loops' ends tested. Only the
 heap sort it falls back on after 2 log2(n) bad splits differs, and only in that order. stable_sort is a merge sort."""
+from text_type import is_text
 import re
 import clang.cindex as cl
 from certify_rewrites import K, _walk, _kids, _strip, _apply, _mine, _body
@@ -168,8 +169,8 @@ def _one(u, c, path):
     o = next((x for x, _ in _walk(a[0]) if x.kind in (K.DECL_REF_EXPR, K.MEMBER_REF_EXPR) and _elem(x.type) is not None), None)
     if o is None: return None
     e = _elem(o.type); T = e.spelling; ec = e.get_canonical(); num = ec.kind not in (TK.RECORD, TK.POINTER)
-    if ec.kind == TK.POINTER or re.search(r"[<(]", T.replace("std::basic_string<char>", "")) and not T.startswith("std::basic_string"): return None
-    if T.startswith("std::basic_string") or ec.spelling.startswith("std::basic_string<char>"): T = "std::string"
+    if ec.kind == TK.POINTER or re.search(r"[<(]", T.replace("std::basic_string<char>", "")) and not is_text(T): return None
+    if is_text(T) or is_text(ec.spelling): T = "std::string"
     x, y, body = "a", "b", None; caught = []
     if len(a) == 2:
         if num: return None                                                  # vectors_to_bufs has the short form
@@ -242,10 +243,10 @@ def _caught(u, f, o):
         if t.kind == TK.LVALUEREFERENCE: t = t.get_pointee().get_canonical()
         s = re.sub(r"^const ", "", t.spelling)
         if t.kind not in (TK.RECORD, TK.POINTER, TK.CONSTANTARRAY, TK.UNEXPOSED, TK.INCOMPLETEARRAY, TK.VARIABLEARRAY): got[d.spelling] = s
-        elif s.startswith("std::basic_string<char>"): got[d.spelling] = "const std::string&"
+        elif is_text(s): got[d.spelling] = "const std::string&"
         elif s.startswith("std::vector<"):
             e = t.get_template_argument_type(0).get_canonical().spelling
-            if e.startswith("std::basic_string<char>"): e = "std::string"
+            if is_text(e): e = "std::string"
             elif re.search(r"[<(*]", e): return None
             got[d.spelling] = f"const std::vector<{e}>&"
         else: return None

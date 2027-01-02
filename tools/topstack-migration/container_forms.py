@@ -21,6 +21,7 @@ Chosen by counting them in 77 programs drawn for it (study100).
     cout << p << f(p);                                cout << p; cout << f(p);      where f can change something or print (`split_prints`)
 
 What does not compile afterwards is undone."""
+from text_type import is_text
 import re
 import clang.cindex as cl
 from certify_rewrites import K, _walk, _kids, _apply, _indent_at, _mine, _strip, _semi_end
@@ -39,13 +40,13 @@ def _vec(t):
     if not m or t.get_num_template_arguments() < 1 or m[1] == "bool": return None
     e = t.get_template_argument_type(0).spelling
     e = re.sub(r", std::(?:allocator|char_traits)<(?:[^<>]|<[^<>]*>)*>", "", e)
-    return "std::string" if e.startswith(("std::basic_string<char", "std::string")) else e
+    return "std::string" if is_text(e) or e == "std::string" else e
 
 
 def _str(t):
     t = t.get_canonical()
     if t.kind in (TK.LVALUEREFERENCE, TK.RVALUEREFERENCE): t = t.get_pointee().get_canonical()
-    return re.sub(r"\bconst\b\s*", "", t.spelling).startswith("std::basic_string<char")
+    return is_text(re.sub(r"\bconst\b\s*", "", t.spelling))
 
 
 def _sq(s): return re.sub(r"\s+", "", s)

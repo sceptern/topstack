@@ -25,13 +25,13 @@ ordinary C++: it is not checked for memory safety, only for staying out of the w
 the certified code.
 """
 from __future__ import annotations
-import argparse, ctypes, hashlib, json, os, re, subprocess, sys, tempfile
+import argparse, ctypes, hashlib, json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 from clang import cindex as cl
 for _k, _n in ((155, "CXX_PAREN_LIST_INIT_EXPR"), (156, "PACK_INDEXING_EXPR")):      # V96: kinds clang 18 has and its Python
     if len(cl.CursorKind._kinds) <= _k or cl.CursorKind._kinds[_k] is None:           # bindings may not name: refused with a line, not a crash
         setattr(cl.CursorKind, _n, cl.CursorKind(_k))
-from clangutil import K, kids as _kids, is_scope, system_includes, walk, topstack_node
+from clangutil import K, clang_own, gcc_own, kids as _kids, is_scope, system_includes, use_clang_own, walk, topstack_node
 
 
 class DepCursor:
@@ -177,7 +177,7 @@ def header_kind(path):
     return resolved, "system" if system_header(path) else "project"
 
 
-def check_headers(tu, include):
+def check_headers(tu, include, compare=None):
     """Check the complete set of compiler-discovered includes, independently of ORDINARY."""
     headers = dict(header_kind(inc.include.name) for inc in tu.get_includes())
     project = {path for path, kind in headers.items() if kind == "project"}
@@ -194,14 +194,19 @@ def check_headers(tu, include):
             path = locations[name]
             if path in project:
                 nodes[path].append(node)
+    compared = False                                 # V106: only asked when a header has more than its guard
+    if compare is not None and any(directive_rules(path, header=True) for path in project):
+        issue = compare(); compared = issue is None
+        if issue: problems.append(issue)
     for path in sorted(project):
-        problems.extend(header_rules(path, nodes[path], include))
+        problems.extend(header_rules(path, nodes[path], include, compared))
     return headers, problems
 
 
-def directive_rules(path, *, header):
-    raw = path.read_text()
+def directive_rules(path, *, header, compared=False):
+    raw = path.read_text(errors="replace")
     problems = []
+    if header and compared: raw = re.sub(r"\\[ \t]*\n", "", raw)                       # V106: a macro over several lines is one line to every compiler
     if ("\\\n" in raw or re.search(r"\\[ \t]+\n|\*/[^\S\n]*#|%:|<%|%>|<:|:>", raw)
             or "??" in raw or raw.startswith("\ufeff")):
         problems.append(f"{path.name}: line splices, trigraphs, digraphs or noncanonical directives")
@@ -221,17 +226,34 @@ def directive_rules(path, *, header):
             seen_define = True
         elif PRAGMA_ONCE.fullmatch(line):
             continue
+        elif header and compared and QUIET_PRAGMA.fullmatch(line): continue
+        elif header and compared and d in HEADER_DIRECTIVES and "%:" not in line:
+            continue
         else:
             where = " in a project header of a certified file" if header else " (conditional compilation could differ between compilers)"
             problems.append(f"{path.name} line {i}: #{d} is not allowed{where}")
     return problems
 
 
-def file_level_ok(path: Path, tu, flags) -> list[str]:
-    problems = directive_rules(path, header=False)
+# V106: `-DAPP_EXPORTS`, `-DLEVEL=2`, `-DNAME="text"`: a macro of the project given on the command line
+PROJECT_MACRO = re.compile(r"""-[DU](?P<name>[A-Za-z_]\w*)(?:=(?:[\w.+-]*|"[^"\\\n]*"))?""")
+
+
+def project_macro(f, path):
+    """Is f a -D or -U that can only matter in the project's headers? Its name is not reserved, not TopStack's, and the certified file doesn't write it."""
+    m = PROJECT_MACRO.fullmatch(f)
+    return m is not None and not reserved(m["name"]) and not m["name"].lower().startswith("topstack") and m["name"] != "NDEBUG" \
+        and not re.search(rf"\b{m['name']}\b", path.read_text(errors="replace"))
+
+
+def file_level_ok(path: Path, tu, flags, compare=None) -> list[str]:
+    """compare: what same_everywhere says of this file; asked when the command line defines macros of the project."""
+    problems = directive_rules(path, header=False); macros = []
     for f in flags:
-        if not ALLOWED_FLAGS.fullmatch(f):
-            problems.append(f"compile flag {f!r} is not allowed on the certified path")
+        if ALLOWED_FLAGS.fullmatch(f): continue
+        if compare is not None and project_macro(f, path): macros.append(f); continue
+        problems.append(f"compile flag {f!r} is not allowed on the certified path")
+    if macros and (e := compare()): problems.append(f"compile flag {macros[0]!r}: {e}")
     for t in tu.get_tokens(extent=tu.cursor.extent):
         if t.location.file and t.location.file.name == str(path) and t.kind == cl.TokenKind.IDENTIFIER and reserved(t.spelling):
             problems.append(f"line {t.location.line}: {t.spelling!r} is a reserved name"); break
@@ -245,9 +267,9 @@ def file_level_ok(path: Path, tu, flags) -> list[str]:
     return problems
 
 
-def header_rules(path, nodes, include):
+def header_rules(path, nodes, include, compared=False):
     """Check ordinary header code and decline TopStack bodies outside the certified source."""
-    problems = directive_rules(path, header=True); written = Path(path).read_text(errors="replace")
+    problems = directive_rules(path, header=True, compared=compared); written = Path(path).read_text(errors="replace") + (" " + _SEEN[Path(path).resolve()] if compared else "")
     # V46: a plain function declaration (no body, no default arguments) may name TopStack
     # types: it is code nowhere, and a call of it is certified only against the summary of the
     # file that certifies its definition (certify's --summaries)
@@ -265,13 +287,87 @@ def header_rules(path, nodes, include):
             break
         if node.kind == K.NAMESPACE and node.spelling in ("topstack", "std"):
             problems.append(f"{path}:{line}: declarations in namespace {node.spelling}")
-        # V105: a name the compiler made up (a range for's `__begin1`, a comparison's `__unspec`) isn't written in the header; the header can't paste one together, it has no macros of its own
+        # V105: a name the compiler made up (a range for's `__begin1`, a comparison's `__unspec`) isn't written in the header, nor put together by a macro: `written` has the header after preprocessing too
+        # V106: macros (an include guard `_JSON_H_`, a question for `__GNUC__`) were followed by same_everywhere; the names left here are those of the code
+        if compared and node.kind in (K.MACRO_DEFINITION, K.MACRO_INSTANTIATION) and node.spelling != "_Pragma": continue
         if reserved(node.spelling) and node.spelling in written or node.spelling == "_Pragma":
             problems.append(f"{path}:{line}: reserved name {node.spelling!r}")
         if node.kind in (K.USING_DIRECTIVE, K.USING_DECLARATION) and node.semantic_parent is not None \
                 and node.semantic_parent.kind in (K.TRANSLATION_UNIT, K.NAMESPACE):
             problems.append(f"{path}:{line}: namespace-scope using")
     return problems
+
+
+# V106 (TRUSTED): project headers with macros and conditional code. What such a header says depends on the compiler and on the macros around it, so its text is taken after
+# preprocessing, from the compiler that builds the program and from clang, which reads it for the proof: both have to see the same. And its macros may not reach into a header of
+# the system or of TopStack: those have to read as they do without the project.
+HEADER_DIRECTIVES = {"if", "ifdef", "ifndef", "elif", "else", "endif", "define", "undef", "error", "warning"}
+PP_TOKEN = re.compile(rb'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[A-Za-z_0-9.]+|[^\sA-Za-z_0-9]')
+ENTER = re.compile(rb'^# [0-9]+ "((?:[^"\\]|\\.)*)"((?: [1-4])*)$')
+QUIET_PRAGMA = re.compile(r"\s*#\s*pragma\s+(?:(?:GCC|clang)\s+diagnostic\b.*|warning\b.*|region\b.*|endregion\b.*)")      # only about messages
+_EXPANDED: dict = {}
+_SEEN: dict = {}                      # project header -> what is left of it after preprocessing, for the file looked at last
+# the reserved names that <cassert>, <cstddef>, <cerrno> and <cstdarg> put into a file that uses their macros
+STANDARD_NAMES = {b"__null", b"__assert_fail", b"__extension__", b"__PRETTY_FUNCTION__", b"__func__", b"__errno_location"}
+
+
+def same_number(t):
+    """0x7fffffff (g++'s INT_MAX) and 2147483647 (clang's) are one number of one type; where the two spellings would have different types, nothing is done."""
+    m = re.fullmatch(rb"(0[xX][0-9a-fA-F]+|[1-9][0-9]*)([lL]{0,2})", t)
+    if not m or int(m[1], 0) > (2 ** 63 - 1 if m[2] else 2 ** 31 - 1): return t
+    return b"%d" % int(m[1], 0) + m[2].upper()
+
+
+def expanded(compiler, path, args):
+    """(tokens of each project file and of the file itself, text of all others in order, their includes) after preprocessing; or an error."""
+    run = subprocess.run([*compiler, *args, "-E", "-dI", str(path)], capture_output=True, timeout=60)
+    if run.returncode: return None, None, None, f"{compiler[0]} can't preprocess it: " + run.stderr.decode(errors="replace")[:300]
+    own, other, asked, name, last = {}, [], [], None, None
+    for line in run.stdout.splitlines():
+        m = ENTER.fullmatch(line)
+        if m:
+            f = os.fsdecode(re.sub(rb'\\(["\\])', rb'\1', m[1]))
+            if f.startswith("<") or f.endswith("//"): name = None; continue
+            resolved, kind = (Path(path).resolve(), "main") if Path(f).resolve() == Path(path).resolve() else header_kind(f)
+            name = resolved if kind in ("main", "project") else None
+            if name is not None: own.setdefault(name, [])                                   # also a header that is only macros
+            if last is not None and b"1" in m[2].split():
+                if name is None: asked.append(last)
+                last = None
+        elif name is not None and re.match(rb"\s*#\s*(?:include|import|include_next)\b", line): last = line
+        elif name is not None and QUIET_PRAGMA.fullmatch(line.decode(errors="replace")): continue      # `#pragma clang diagnostic` inside `#ifdef __clang__`
+        elif name is not None: own.setdefault(name, []).extend(PP_TOKEN.findall(line))
+        elif not re.match(rb"\s*#\s*include", line): other.extend(PP_TOKEN.findall(line))
+    return own, other, asked, None
+
+
+def same_everywhere(path, cxx, flags, include, sysinc):
+    """What is wrong with the project's macros and conditional code, or None."""
+    key = (str(path), path.read_bytes(), cxx, tuple(flags))
+    _SEEN.clear()
+    if key in _EXPANDED: _SEEN.update(_EXPANDED[key][1]); return _EXPANDED[key][0]
+    def found():
+        clang = shutil.which("clang++-18") or shutil.which("clang++")
+        if clang is None: return "a project header with macros or conditional code is compared with what clang++ sees, and clang++ isn't here"
+        user = [f for f in flags if f.startswith(("-D", "-U", "-I", "-iquote", "-isystem", "-std="))]; here = ["-std=c++20", *user, "-I" + str(include), "-iquote", str(path.parent)]
+        native, rest, asked, e = expanded([cxx], path, here)
+        if e: return e
+        _SEEN.update({f: b" ".join(t).decode(errors="replace") for f, t in native.items()})
+        # `#define STOP __builtin_trap` in a header, and STOP() in the file: where the file writes a name that a project header defines, no reserved name may come out
+        words = set(re.findall(r"\w+", path.read_text(errors="replace")))
+        macros = {w for f in native if f != path.resolve() for w in re.findall(r"define\W+(\w+)", re.sub(r"/\*.*?\*/|\\[ \t]*\n", " ", f.read_text(errors="replace"), flags=re.S))}
+        hidden = next((t for t in native.get(path.resolve(), ()) if reserved(t.decode(errors="replace")) and t not in STANDARD_NAMES), None) if words & macros else None
+        if hidden is not None: return f"the reserved name {hidden.decode(errors='replace')!r} is in the file after preprocessing"
+        other, _, _, e = expanded([clang, "-nostdinc++", *sysinc], path, here)
+        if e: return e
+        for f in sorted(set(native) | set(other)):
+            if [*map(same_number, native.get(f) or [])] != [*map(same_number, other.get(f) or [])]: return f"{f.name}: {Path(cxx).name} and clang++ see different code here after preprocessing"
+        with tempfile.TemporaryDirectory() as d:
+            alone = Path(d) / "alone.cpp"; alone.write_bytes(b"\n".join(asked) + b"\n")
+            _, without, _, e = expanded([cxx], alone, [f for f in here if not re.match(r"-[DU]", f) or ALLOWED_FLAGS.fullmatch(f)])
+        if e: return e
+        return None if rest == without else "a macro of the project changes what a system or TopStack header says"
+    issue = found(); _EXPANDED[key] = issue, dict(_SEEN); return issue
 
 
 LINE_MARKER = re.compile(rb'^# [0-9]+ "((?:[^"\\]|\\.)*)"(?: [1-4])*$')
@@ -3576,7 +3672,7 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
             summary_out: Path | None = None, respell=True) -> dict:
     flags = normalize_flags(flags)
     sysinc = system_includes(cxx)
-    roots = [Path(d).absolute() for d in sysinc[1::2]]
+    roots = [Path(d).absolute() for d in dict.fromkeys([*sysinc[1::2], *system_includes(cxx, native=True)[1::2]])]
     # Debian's compiler-owned asm directory points into the separately packaged UAPI tree.
     asm_links = [header for d in roots for header in (d / "asm").glob("*.h") if header.is_symlink()]
     SYSTEM_DIRS[:] = list(dict.fromkeys(roots + [d.resolve() for d in roots + asm_links]))
@@ -3588,10 +3684,14 @@ def certify(path: Path, include: Path, goose: str, cxx="g++", flags=(), keep: Pa
     tu = cl.Index.create().parse(str(path), args=args, options=cl.TranslationUnit.PARSE_DETAILED_PROCESSING_RECORD)
     rep = {"file": str(path), "result": None, "roots": [], "glue": [], "problems": []}
     errors = [str(d) for d in tu.diagnostics if d.severity >= cl.Diagnostic.Error]
+    if errors and gcc_own(tu) and (own := clang_own(sysinc)) != sysinc:                     # V106: <emmintrin.h> of gcc is written in gcc's builtins
+        use_clang_own(); return certify(path, include, goose, cxx, flags, keep, native=native, emit_certificate=emit_certificate, replay=replay, summaries=summaries,
+                                        summary_out=summary_out, respell=respell)
     if errors:
         rep.update(result="NOT_CERTIFIED", problems=["C++ parse failure: " + "; ".join(errors[:3])]); return rep
-    headers, header_problems = check_headers(tu, include)
-    rep["problems"] += header_problems + file_level_ok(path, tu, flags)
+    compare = lambda: same_everywhere(path, cxx, flags, include, sysinc)
+    headers, header_problems = check_headers(tu, include, compare)
+    rep["problems"] += header_problems + file_level_ok(path, tu, flags, compare)
     def certified_code():
         ds = list(source_declarations(path, tu))
         fs, ss = certified_sets([c for c in ds if c.kind == K.FUNCTION_DECL and c.is_definition()], [c for c in ds if c.kind in (K.STRUCT_DECL, K.CLASS_DECL) and c.is_definition()], include)

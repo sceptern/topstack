@@ -6,6 +6,7 @@
     v.erase(std::remove_if(v.begin(), v.end(), f), v.end());                      the items f does not name move down, and the rest is cut off
 
 A lambda of one `return` (or, for for_each, of statements without one), that takes its item by value or const reference."""
+from text_type import is_text
 import re
 import clang.cindex as cl
 from certify_rewrites import K, _walk, _kids, _apply, _indent_at, _mine
@@ -32,7 +33,7 @@ def _type(p):
     t = p.type
     if t.get_canonical().kind == TK.LVALUEREFERENCE: t = t.get_canonical().get_pointee()
     s = re.sub(r"\bconst\b\s*", "", t.spelling if "auto" not in t.spelling else t.get_canonical().spelling).strip()
-    return "std::string" if s.startswith("std::basic_string<char") else s
+    return "std::string" if is_text(s) else s
 
 
 def _ret(b):
@@ -90,7 +91,7 @@ def _one(u, c):
         L = _lambda(u, a[3]); e = _ret(L[2]) if L else None
         if e is None or len(L[0]) != 2 or not no_effects(a[2]): return None
         r = fresh(u.src, "a"); T = c.type.get_canonical().spelling
-        if T.startswith("std::basic_string"): T = "std::string"
+        if is_text(T): T = "std::string"
         return [(s0, s0, f"{T} {r} = {u.text(a[2])};\n{ind}for (const {L[1][1]}& {L[0][1]}_{r} : {v}) {{ {L[1][1]} {L[0][1]} = {L[0][1]}_{r}; {L[1][0]} {L[0][0]} = {r}; {r} = {e}; }}\n{ind}"), (x0, x1, r)]
     if w == "transform":
         if len(a) != 4 or not u.is_stmt(c) or re.sub(r"\s", "", u.text(a[2])) != f"{v}.begin()": return None

@@ -8,6 +8,7 @@
 
 They work on plain C++ and leave plain C++: the later passes turn the vectors into GrowBufs.
 """
+from text_type import is_text
 import re
 import clang.cindex as cl
 import certify_rewrites as cr
@@ -31,7 +32,7 @@ def _elem_text(t):
     s = e.spelling
     if s.startswith("std::vector<"):
         i = _elem_text(e); return None if i is None else f"std::vector<{i}>"
-    if s.startswith("std::basic_string<char"): return "std::string"
+    if is_text(s): return "std::string"
     if "<" in s or "(" in s or "lambda" in s or "$" in s: return None
     return s
 

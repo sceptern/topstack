@@ -13,6 +13,17 @@ CASES = [
     # A forced include changes the program (no pushes, and a write of b[1]): the verifier
     # must see it, as the compiler does.
     ("f01_forced_include.cpp", ["-std=c++20", "-fwrapv", "-include", str(F / "forced_macro.h")], "certified", "NOT_CERTIFIED"),
+    # V106: macros of the project that only its header uses
+    ("f02_project_macros.cpp", ["-fwrapv"], "certified", "CERTIFIED"),
+    ("f02_project_macros.cpp", ["-fwrapv", "-DF02_IMPL", "-DF02_LEVEL=2"], "certified", "CERTIFIED"),
+    ("f02_project_macros.cpp", ["-fwrapv", "-D", "F02_NAME=\"text\""], "certified", "CERTIFIED"),
+    ("f02_project_macros.cpp", ["-fwrapv", "-DF02_SPLIT"], "certified", "NOT_CERTIFIED"),        # the two compilers see different code
+    ("f02_project_macros.cpp", ["-fwrapv", "-Dtopstack_main=other"], "certified", "NOT_CERTIFIED"),      # written in the file itself
+    ("f02_project_macros.cpp", ["-fwrapv", "-Dprivate=public"], "certified", "NOT_CERTIFIED"),   # reaches into the library
+    ("f02_project_macros.cpp", ["-fwrapv", "-Dgrow=shrink"], "certified", "NOT_CERTIFIED"),
+    ("f02_project_macros.cpp", ["-fwrapv", "-D_FORTIFY_SOURCE=2"], "certified", "NOT_CERTIFIED"),
+    ("f02_project_macros.cpp", ["-fwrapv", "-DTOPSTACK_ANYTHING"], "certified", "NOT_CERTIFIED"),
+    ("f02_project_macros.cpp", ["-fwrapv", "-DF02_CALL(x)=x"], "certified", "NOT_CERTIFIED"),
 ]
 
 def main():

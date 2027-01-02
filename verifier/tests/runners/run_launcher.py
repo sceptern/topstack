@@ -90,9 +90,15 @@ def main():
               "#if 0\n#endif\n#endif\n")
         write("deep.hpp", '#include "unsafe.hpp"\n')
         write("directives.cpp", '#include "deep.hpp"\nvoid f() {}\n')
-        check("reject conditional in a transitive header even when the source is ordinary",
-              launcher + flags + ["-c", "directives.cpp", "-o", "directives.o"],
-              "unsafe.hpp line 3: #if is not allowed", "directives.o")
+        # V106: conditional code is fine in a header where both compilers see the same
+        check("conditional in a transitive header that reads the same", launcher + flags + ["-c", "directives.cpp", "-o", "directives.o"],
+              output="directives.o")
+        write("unsafe.hpp", "#ifndef PROJECT_GUARD\n#define PROJECT_GUARD\n"
+              "#ifdef __clang__\ninline int which() { return 1; }\n#else\ninline int which() { return 2; }\n#endif\n#endif\n")
+        write("differs.cpp", '#include "deep.hpp"\nvoid f() {}\n')
+        check("reject a transitive header that differs between compilers even when the source is ordinary",
+              launcher + flags + ["-c", "differs.cpp", "-o", "differs.o"],
+              "unsafe.hpp: g++ and clang++ see different code", "differs.o")
         write("guarded.hpp", "#ifndef WORK_PROJECT_GUARDED_HPP\n#define WORK_PROJECT_GUARDED_HPP\n"
               "inline int ordinary() { return 2; }\n#endif // WORK_PROJECT_GUARDED_HPP\n")
         write("guarded.cpp", '#include "guarded.hpp"\nint f() { return ordinary(); }\n')

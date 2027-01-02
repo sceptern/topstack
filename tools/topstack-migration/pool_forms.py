@@ -1068,7 +1068,7 @@ def _holds_text(t, path):
     for i in range(max(t.get_num_template_arguments(), 0)):
         e = t.get_template_argument_type(i).get_canonical(); c = e.get_declaration()
         if e.kind != TK.RECORD: continue
-        if _mine(c, path) and any("basic_string<char" in f.type.get_canonical().spelling for f in _kids(c) if f.kind == K.FIELD_DECL) or not _mine(c, path) and _holds_text(e, path): return True
+        if _mine(c, path) and any("basic_string<char>" in f.type.get_canonical().spelling for f in _kids(c) if f.kind == K.FIELD_DECL) or not _mine(c, path) and _holds_text(e, path): return True
     return False
 
 

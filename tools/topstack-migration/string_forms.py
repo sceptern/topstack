@@ -4,6 +4,7 @@
     for (char& c : s) c = toupper(c);                  for (int i = 0; i < n; i++) { char c = s[i]; c = toupper(c); s[i] = c; }
     std::istringstream in(text); while (in >> w)       int in_at = 0; while (topstack_word(text, in_at, w))
     std::reverse(s.begin(), s.end());                  a loop that swaps from both ends"""
+from text_type import is_text
 import re
 import clang.cindex as cl
 from certify_rewrites import K, _walk, _kids, _apply, _indent_at, _mine
@@ -28,7 +29,7 @@ static bool topstack_word(const std::string& s, int& at, std::string& w) {
 def _is_str(t):
     t = t.get_canonical()
     if t.kind == TK.LVALUEREFERENCE: t = t.get_pointee().get_canonical()
-    return re.sub(r"^const ", "", t.spelling).startswith("std::basic_string<char>")
+    return is_text(re.sub(r"^const ", "", t.spelling))
 
 
 def string_forms(path, flags):

@@ -3732,6 +3732,19 @@ PASSES.insert(PASSES.index(("inline_methods", inline_methods)), ("quiet_dtors", 
 
 
 # ---------------------------------------------------------------- const_ptr_locals
+def _picks(tu, fn, v, path):
+    """Is the pointer v handed to one of several functions of the program, so that its type decides which?"""
+    for c, _ in _walk(fn):
+        if c.kind != K.CALL_EXPR or c.referenced is None or not _mine(c.referenced, path): continue
+        for a in c.get_arguments():
+            while a.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR) and len(_kids(a)) == 1: a = _kids(a)[0]
+            if a.kind == K.DECL_REF_EXPR and a.referenced is not None and a.referenced.hash == v.hash:
+                r = c.referenced; p = r.semantic_parent
+                same = [x for x in _kids(p) if x.kind in (K.FUNCTION_DECL, K.CXX_METHOD, K.CONSTRUCTOR, K.FUNCTION_TEMPLATE) and x.spelling.split("<")[0] == r.spelling.split("<")[0]] if p is not None else []
+                if len({x.canonical.hash for x in same}) > 1 or any(x.kind == K.FUNCTION_TEMPLATE for x in same): return True
+    return False
+
+
 def const_ptr_locals(path, flags):
     """A local `const T* p` (or `T* const p`) loses its const: it only stops the function writing
     through p or re-pointing it, which a program that compiles never does, and the checked
@@ -3745,6 +3758,8 @@ def const_ptr_locals(path, flags):
             t = v.type
             if t.get_canonical().kind != cl.TypeKind.POINTER: continue
             if not (t.is_const_qualified() or t.get_pointee().is_const_qualified()): continue
+            # V106: `Value(text)` may be another constructor for a char* than for a const char*, and a literal goes into a char* with no more than a warning
+            if t.get_pointee().is_const_qualified() and (t.get_pointee().get_canonical().kind in (cl.TypeKind.CHAR_S, cl.TypeKind.WCHAR) or _picks(tu, fn, v, path)): continue
             toks = list(v.get_tokens())
             for k, tk in enumerate(toks):
                 if tk.extent.start.offset >= v.location.offset: break

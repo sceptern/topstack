@@ -6,6 +6,7 @@
     std::function<int(int)> fib = [&](int n) { .. fib(n - 1) .. memo[n] ..}; static int topstack_fn2(int n, std::vector<int>& memo) { .. topstack_fn2(n - 1, memo) .. }
 
 Not when the lambda is kept, returned, given to the library, or catches `this`. What does not compile afterwards is undone."""
+from text_type import is_text
 import re
 import clang.cindex as cl
 from certify_rewrites import K, _walk, _kids, _apply, _mine, _strip, _indent_at
@@ -50,7 +51,7 @@ def _type_text(d):
     if re.search(r"\bauto\b|lambda|\[", s):
         c = t.get_canonical(); w = c.spelling
         if vf._is_vec(c): s = vf._elem_text(c); s = f"std::vector<{s}>" if s else None
-        elif re.match(r"(?:const )?std::basic_string<char", w): s = "std::string"
+        elif is_text(w): s = "std::string"
         elif re.search(r"[<(\[]|lambda", w): return None
         else: s = w.replace("(anonymous namespace)::", "")
     if s is None: return None
@@ -82,7 +83,7 @@ class Lifted:
                 if not _kids(x): ret = "void"
                 else:
                     r = _kids(x)[0].type.get_canonical(); s = r.spelling.replace("(anonymous namespace)::", "")
-                    s = "std::string" if s.startswith(("std::basic_string<char", "const std::basic_string<char")) else f"std::vector<{vf._elem_text(r)}>" if vf._is_vec(r) else s
+                    s = "std::string" if is_text(s) else f"std::vector<{vf._elem_text(r)}>" if vf._is_vec(r) else s
                     if r.kind == TK.DEPENDENT or re.search(r"lambda|\(|dependent", s) or "<" in s and not s.startswith("std::vector<"): return
                     ret = re.sub(r"^const ", "", s)
         self.ret = ret or "void"; self.caught, self.by_value, self.decls = [], [], {}

@@ -23,6 +23,7 @@ Each rule is for a kind of use, wherever it stands.
   braced_rows       `std::vector<std::vector<T>> m = { n, std::vector<T>(c, v) };`: `m(n, std::vector<T>(c, v))`; `m = { n, ... };`: `m.assign(n, ...);`
   first_tables      `std::map<K, V> m{};`, `std::map<K, V> a = b;`, `std::set<T> s(v, v + n);`: an empty one, and a loop that fills it
 """
+from text_type import is_text
 import re
 import clang.cindex as cl
 import certify_rewrites as cr
@@ -481,7 +482,7 @@ def copied_ranges(path, flags):
                 if not m or m[1] not in ("set", "map"): continue
                 s = span(*c.get_arguments()); x = u.text(o).strip()
                 if s is None or s[0] == x or not re.fullmatch(r"[\w.>-]+", x): continue
-                e = fresh(u.src, "e"); it = "char" if s[1].spelling.replace("const ", "").startswith("std::basic_string") else "const auto&"
+                e = fresh(u.src, "e"); it = "char" if is_text(s[1].spelling) else "const auto&"
                 hit = [(*_whole(u, c), f"for ({it} {e} : {s[0]}) {{ {x}.insert({e}); }}")]
             elif c.kind == K.CALL_EXPR and c.spelling == "copy" and u.is_stmt(c) and len(list(c.get_arguments())) == 3 and c.referenced is not None and not _mine(c.referenced, path):
                 a = list(c.get_arguments()); s = span(a[0], a[1]); m = re.fullmatch(r"std::(?:back_inserter\(\s*([\w.]+)\s*\)|inserter\(\s*([\w.]+)\s*,\s*[\w.]+\(\)\s*\))", u.text(a[2]).strip())

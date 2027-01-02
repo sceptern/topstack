@@ -13,6 +13,7 @@ Each is the loop it stands for. algos.py and container_forms.py have the ones ov
     plus_signs    `+x` is x (and `+c` of a char is static_cast<int>(c))
 
 What does not compile afterwards is undone."""
+from text_type import is_text
 import re
 import clang.cindex as cl
 import certify_rewrites as cr
@@ -57,7 +58,7 @@ def _bare(t):
 
 def _indexed(t):
     t = _bare(t); s = re.sub(r"^const ", "", t.spelling)
-    return s.startswith(("std::vector<", "std::basic_string<char", "std::array<")) and not s.startswith("std::vector<bool") or t.kind == TK.CONSTANTARRAY
+    return s.startswith(("std::vector<", "std::basic_string<char>", "std::array<")) and not s.startswith("std::vector<bool") or t.kind == TK.CONSTANTARRAY
 
 
 def _elem(t):
@@ -66,7 +67,7 @@ def _elem(t):
     while t.get_num_template_arguments() > 0 and t.spelling.startswith(("std::reverse_iterator<", "__gnu_cxx::__normal_iterator<")): t = t.get_template_argument_type(0).get_canonical()
     if t.kind != TK.POINTER: return None
     s = re.sub(r"^const ", "", t.get_pointee().get_canonical().spelling)
-    if s.startswith("std::basic_string<char"): return "std::string"
+    if is_text(s): return "std::string"
     return None if re.search(r"[<(]|lambda", s) else s.replace("(anonymous namespace)::", "")
 
 
@@ -129,7 +130,7 @@ def _held(t):
     t = t.get_canonical(); v = t.get_template_argument_type(0).get_canonical() if t.get_num_template_arguments() else None
     if v is None or not v.spelling.startswith("std::vector<"): return None
     s = v.get_template_argument_type(0).get_canonical().spelling
-    return "std::string" if s.startswith("std::basic_string<char") else None if "<" in s or "(" in s else s
+    return "std::string" if is_text(s) else None if "<" in s or "(" in s else s
 
 
 def _sink(u, o):
@@ -235,7 +236,7 @@ def _one(u, c):
     if w in ("inner_product", "accumulate", "reduce"):
         k = 3 if w == "inner_product" else 2
         if len(a) <= k and w != "reduce" or len(a) > k and not no_effects(a[k]) and not re.fullmatch(r"(?:std::)?string\s*(?:\(\s*(?:\"\")?\s*\)|\{\s*(?:\"\")?\s*\})", u.text(a[k]).strip()) or w == "accumulate" and plain and len(a) == 3 and E != "std::string": return None
-        T = c.type.get_canonical().spelling; T = "std::string" if T.startswith("std::basic_string") else T
+        T = c.type.get_canonical().spelling; T = "std::string" if is_text(T) else T
         if "<" in T: return None
         r = N("sum")
         if w != "inner_product":
@@ -392,7 +393,7 @@ def returned_sets(path, flags):
             if e.kind == K.BINARY_OPERATOR and u.op(e) == "=": l, r = _kids(e)
             elif e.kind == K.CALL_EXPR and e.spelling == "operator=" and len(list(e.get_arguments())) == 2: l, r = e.get_arguments()
             else: continue
-            T = re.sub(r"^const ", "", _bare(l.type).spelling); T = "std::string" if T.startswith("std::basic_string<char") else T
+            T = re.sub(r"^const ", "", _bare(l.type).spelling); T = "std::string" if is_text(T) else T
             f = u.fn(c)
             if re.search(r"[<(\[]", T) or f is None or f.result_type.get_canonical().kind == TK.LVALUEREFERENCE or u.up(c) is None: continue
             t = fresh(u.src, "set"); o = c.extent.start.offset; ind = "\n" + _indent_at(u.src, o); block = u.up(c).kind == K.COMPOUND_STMT

@@ -685,6 +685,15 @@
  "c286_constant_kinds.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
+ "c287_ordinary_header.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c288_gcc_header.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
+ "c289_header_joins.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "result": "CERTIFIED"
+ },
  "c28_small_ints.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
   "result": "CERTIFIED"
  },
@@ -3309,9 +3318,33 @@
   "detail": "`N` is",
   "result": "NOT_CERTIFIED"
  },
+ "n568_header_differs.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "see different code here",
+  "result": "NOT_CERTIFIED"
+ },
+ "n569_header_changes_library.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "changes what a system or TopStack header says",
+  "result": "NOT_CERTIFIED"
+ },
  "n56_island_reference.cpp -fwrapv": {
   "result": "NOT_CERTIFIED",
   "root": "MISMATCH"
+ },
+ "n570_header_pastes.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "reserved name '__mine'",
+  "result": "NOT_CERTIFIED"
+ },
+ "n571_header_pragma.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "#pragma is not allowed",
+  "result": "NOT_CERTIFIED"
+ },
+ "n572_header_attribute_reach.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "changes what a system or TopStack header says",
+  "result": "NOT_CERTIFIED"
+ },
+ "n573_header_hides_name.cpp -fwrapv -fstack-clash-protection -ffp-contract=off -frounding-math": {
+  "problem": "the reserved name '__builtin_popcount'",
+  "result": "NOT_CERTIFIED"
  },
  "n57_define_before_include.cpp -fwrapv": {
   "problem": "before the first #define",

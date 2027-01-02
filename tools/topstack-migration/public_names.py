@@ -18,6 +18,7 @@ FUNC = (K.FUNCTION_DECL, K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR, K.CONVERSION
 SMART = re.compile(r"^(?:const )?std::(?:unique_ptr|shared_ptr|auto_ptr)<")
 
 KEEP = {}                # usr -> (name, types) of what is public
+ELSEWHERE = {}                                 # what the file only declares: defined in another one
 HAD = set()              # the classes and functions of the file as it was given
 ALONE = [True]           # the file includes no header of a project
 LIBRARY = [False]        # it does, and has no main
@@ -55,8 +56,14 @@ def learn(path, flags, include):
     KEEP.clear(); HAD.clear(); ALONE[0], LIBRARY[0] = True, False
     _SYSTEM[:] = [Path(x).resolve() for x in [a for a in system_includes() if a != "-isystem"] + ([include] if include else []) + [b for a, b in zip(flags, flags[1:]) if a == "-isystem"]]
     tu, _ = parse(path, flags); HAD.update(c.get_usr() for c in _own(tu.cursor)); MAIN[0] = any(c.kind == K.FUNCTION_DECL and c.spelling == "main" for c in _own(tu.cursor))
-    if not any(_from_project(i.include, path) for i in tu.get_includes()): return
-    ALONE[0] = False; every = list(_own(tu.cursor)); LIBRARY[0] = not any(c.kind == K.FUNCTION_DECL and c.spelling == "main" and c.is_definition() for c in every)
+    every = list(_own(tu.cursor)); here = {c.get_usr() for c in every if c.is_definition()}; ELSEWHERE.clear()
+    loose = [c for c in every if c.kind in (*FUNC, K.VAR_DECL) and c.get_usr() not in here]
+    used = {x.referenced.get_usr() for c in every for x in c.walk_preorder() if x.kind in (K.DECL_REF_EXPR, K.CALL_EXPR, K.MEMBER_REF_EXPR) and x.referenced is not None} if loose else set()      # a declaration that nothing uses binds nobody
+    for c in every:                                                     # V106: `extern bool parse(std::string& s);` in the file itself, and the function in another one
+        if c.kind in (*FUNC, K.VAR_DECL) and c.kind != K.FUNCTION_TEMPLATE and c.get_usr() not in here and c.get_usr() in used and c.linkage == cl.LinkageKind.EXTERNAL and not _inside(c) and (c.kind != K.VAR_DECL or c.storage_class == cl.StorageClass.EXTERN):
+            ELSEWHERE[c.get_usr()] = c.displayname, _types(c)
+    if not ELSEWHERE and not any(_from_project(i.include, path) for i in tu.get_includes()): return
+    ALONE[0] = False; LIBRARY[0] = not any(c.kind == K.FUNCTION_DECL and c.spelling == "main" and c.is_definition() for c in every)
     for c in every:
         if c.is_definition() and (_from_project(c.canonical.location.file, path) or LIBRARY[0] and c.kind not in CLASS and c.linkage == cl.LinkageKind.EXTERNAL and not _inside(c)): KEEP[c.get_usr()] = c.displayname, _types(c)
 
@@ -68,11 +75,15 @@ def _inside(c):
 
 def keeps(f):
     """The function f is public: its parameters and result stay."""
-    return bool(KEEP) and f is not None and f.get_usr() in KEEP
+    return f is not None and bool(KEEP or ELSEWHERE) and (f.get_usr() in KEEP or f.get_usr() in ELSEWHERE)
 
 
 def lost(tu, path):
-    if not KEEP: return []
+    if not KEEP and not ELSEWHERE: return []
+    if ELSEWHERE:
+        said = {c.get_usr(): (c, _types(c)) for c in _own(tu.cursor)}; text = Path(path).read_text(errors="replace")
+        gone = [name for usr, (name, types) in ELSEWHERE.items() if said.get(usr, (0, 0))[1] != types and re.search(rf"\b{re.escape(re.split(r'[(<]', name)[0])}\b", text)]
+        if gone: return [Lost(next((c.location for c in _own(tu.cursor)), tu.cursor.extent.start), n) for n in gone]
     there = {}; names = {}
     for c in _own(tu.cursor):
         if c.is_definition(): there[c.get_usr()] = _types(c); names.setdefault(c.spelling, []).append(c)

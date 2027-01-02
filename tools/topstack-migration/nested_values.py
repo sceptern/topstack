@@ -7,6 +7,7 @@
     Emp{"ann", {2020, 1, 2}}                                                           Emp{"ann", 2020, 1, 2}
 
 The value entries of a map (`struct { K key; V val; }`, ordered.py) go the same way. A field that a reference or a pointer is taken of, or that a method of its own changes, stays."""
+from text_type import is_text
 import re
 import clang.cindex as cl
 import certify_rewrites as cr
@@ -28,7 +29,7 @@ def _values(c, path):
         if k.kind == K.CXX_ACCESS_SPEC_DECL and k.access_specifier != cl.AccessSpecifier.PUBLIC: return None
         if k.kind == K.FIELD_DECL:
             t = k.type.get_canonical()
-            if t.is_const_qualified() or not (_scalar(t) or t.kind == TK.ENUM or t.spelling.startswith("std::basic_string<char")): return None
+            if t.is_const_qualified() or not (_scalar(t) or t.kind == TK.ENUM or is_text(t.spelling)): return None
             fs.append(k)
     return fs or None
 
@@ -69,7 +70,7 @@ def _flat(u, path, E, f, V, vs):
     src = u.src; F = f.spelling; edits = []; names = [f"{F}_{g.spelling}" for g in vs]
     if any(k.kind == K.FIELD_DECL and k.spelling in names for k in _kids(E)): raise Stay()
     tail = {g.spelling: src[g.location.offset + len(g.spelling):g.extent.end.offset].decode().strip() for g in vs}
-    T = lambda g: "std::string" if g.type.get_canonical().spelling.startswith("std::basic_string") else g.type.spelling
+    T = lambda g: "std::string" if is_text(g.type.get_canonical().spelling) else g.type.spelling
     first = lambda g: re.sub(r"^=\s*", "", tail[g.spelling]).strip("{} ") or ("std::string()" if T(g) == "std::string" else _zero(T(g)))
     # the field itself (and others written in the same declaration)
     own = src[f.location.offset + len(F):f.extent.end.offset].decode().strip()
@@ -187,7 +188,7 @@ def tuples(path, flags):
         if not re.match(r"(?:const )?std::tuple<", t.spelling): return None
         es = []
         for i in range(t.get_num_template_arguments()):
-            e = t.get_template_argument_type(i).get_canonical(); w = "std::string" if e.spelling.startswith("std::basic_string<char") else e.spelling
+            e = t.get_template_argument_type(i).get_canonical(); w = "std::string" if is_text(e.spelling) else e.spelling
             if not (w == "std::string" or _scalar(e)): return None
             es.append(w)
         n = "topstack_tuple_" + "_".join(re.sub(r"\W+", "_", x.replace("std::", "")) for x in es); kinds[n] = es

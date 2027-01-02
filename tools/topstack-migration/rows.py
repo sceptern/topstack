@@ -4,6 +4,7 @@
 ends. `r[i][j]` is `r.all[start of i + j]`. A GrowBuf of GrowBufs is not a form the checker takes, and could hold 62 rows.
 Rows that grow in turns (`adj[u].push_back(v)`) or are replaced keep the vector as it was.
 """
+from text_type import is_text
 import re, sys
 import clang.cindex as cl
 import certify_rewrites as cr
@@ -27,7 +28,7 @@ def _inner(t):
     e = c.get_template_argument_type(0).get_canonical().get_template_argument_type(0).get_canonical()
     if _scalar(e): return e.spelling
     if _is_ts_str(e): return "topstack::Str"
-    if e.spelling.startswith("std::basic_string<char"): return "std::string"
+    if is_text(e.spelling): return "std::string"
     return None
 
 

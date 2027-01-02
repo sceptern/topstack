@@ -5,6 +5,7 @@ in arrays, an arena, a loop over arrays, text, or raw bytes. It decides nothing 
 TopStack form look at the same facts. place_nodes() is the one choice made here: a node type that the program never frees one at a
 time goes on the Scope's own stack (topstack::make), which is quicker than HeapPool (topstack::heap_new) and lives as long.
 """
+from text_type import is_text
 import re
 import clang.cindex as cl
 from certify_rewrites import K, _walk, _kids, _strip, _apply, _semi_end, _mine, _parse, _txt
@@ -77,14 +78,14 @@ def roles(path, flags):
             if x.kind == K.CALL_EXPR and x.spelling in ("sort", "stable_sort") and x.referenced is not None and not _mine(x.referenced, path): r.add("sorts")
             if item(x):
                 b = _strip(_kids(x)[0])
-                if base(b.type).startswith("std::basic_string<"): r.add("text"); continue
+                if is_text(base(b.type)): r.add("text"); continue
                 r.add("grid" if item(b) else "reads arrays")
                 q = u.up(x)
                 if q is not None and q.kind == K.BINARY_OPERATOR and u.op(q) == "=" and _kids(q)[0].extent.start.offset == x.extent.start.offset: sets.add(u.text(x)); r.add("fills an array")
                 while q is not None and q.kind in (K.UNEXPOSED_EXPR, K.PAREN_EXPR): q = u.up(q)
                 if q is not None and q.kind == K.BINARY_OPERATOR and u.op(q) in ("<", ">", "<=", ">="): cmp = 1
             if x.kind == K.CALL_EXPR and x.spelling == "swap" and any(item(_strip(a)) for a in x.get_arguments()): sets |= {"a", "b"}
-            if x.kind == K.VAR_DECL and base(x.type).startswith("std::basic_string<char"): r.add("text")
+            if x.kind == K.VAR_DECL and is_text(base(x.type)): r.add("text")
         if cmp and len(sets) > 1 and loop: r.add("sorts")
         if "walks nodes" in r and f.result_type.get_canonical().kind in (TK.BOOL, TK.POINTER) and not r & {"makes nodes", "relinks nodes", "frees nodes"}: r.add("searches nodes"); r.discard("walks nodes")
         if r & {"makes nodes", "relinks nodes", "frees nodes"}: r.discard("walks nodes")

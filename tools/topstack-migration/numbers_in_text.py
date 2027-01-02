@@ -4,6 +4,7 @@
                                                                                       program, as the exception nobody catches does)
     int n = std::stoi(s, nullptr, 2);                the same in base 2 to 36, for a literal base (V105)
     std::cout << (ok ? "PASS " + m : "FAIL " + m);   std::string t; if (ok) { t = "PASS " + m; } else { t = "FAIL " + m; } std::cout << t;"""
+from text_type import is_text
 import re
 import clang.cindex as cl
 from certify_rewrites import K, _walk, _kids, _apply, _indent_at, _mine, _strip
@@ -72,7 +73,7 @@ KINDS = {"stoi": ("int", "unsigned", "2147483647u"), "stol": ("long", "unsigned 
 def _is_str(t):
     t = t.get_canonical()
     if t.kind == TK.LVALUEREFERENCE: t = t.get_pointee().get_canonical()
-    return re.sub(r"^const ", "", t.spelling).startswith("std::basic_string<char>")
+    return is_text(re.sub(r"^const ", "", t.spelling))
 
 
 def text_numbers(path, flags):

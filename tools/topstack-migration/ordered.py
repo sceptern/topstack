@@ -8,6 +8,7 @@ never goes through them (their order would show) and map_bufs has no form for th
 
 The later passes turn the vectors into GrowBufs and the helpers are checked like the program's own code.
 """
+from text_type import is_text
 import re, sys
 import clang.cindex as cl
 import certify_rewrites as cr
@@ -40,7 +41,7 @@ def _value_struct(d, path):
     for k in _kids(d):
         if k.kind != K.FIELD_DECL: continue
         t = k.type.get_canonical(); e = t.get_declaration()
-        if _scalar(t) or t.spelling.startswith("std::basic_string<char") or t.kind == TK.ENUM: continue
+        if _scalar(t) or is_text(t.spelling) or t.kind == TK.ENUM: continue
         if t.kind != TK.RECORD or e is None or not _mine(e, path) or not _value_struct(e, path): return False
     return True
 
@@ -184,7 +185,7 @@ def _convert(u, path, kd):
         """The converted type behind a clang type."""
         t = t.get_pointee() if t.kind == TK.LVALUEREFERENCE else t; c = t.get_canonical()
         want = [c.get_template_argument_type(i).get_canonical().spelling for i in range(2 if ismap else 1)]
-        want = ["std::string" if w.startswith("std::basic_string<char") else w for w in want]
+        want = ["std::string" if is_text(w) else w for w in want]
         for a, (N, T) in info.items():
             can = [{"size_t": "unsigned long", "int64_t": "long", "uint64_t": "unsigned long", "int32_t": "int", "uint32_t": "unsigned int", "unsigned": "unsigned int", "uint8_t": "unsigned char", "int8_t": "signed char", "uint16_t": "unsigned short", "int16_t": "short", "long int": "long"}.get(re.sub(r"^std::", "", x[0]), x[0]) for x in T]
             if can == want: return N, T
@@ -362,7 +363,7 @@ def put_runs(path, flags):
             if len(run) >= 3:
                 c0 = run[0]; f = c0.spelling; N = f.split("_", 2)[2]; m = u.text(list(c0.get_arguments())[0]); ismap = len(list(c0.get_arguments())) == 3
                 E = f"topstack_kv_{N}" if ismap else re.sub(r"^const |&$", "", list(c0.referenced.get_arguments())[1].type.spelling).strip()
-                if E.startswith("std::basic_string") or E == "std::string": E = "std::string"
+                if is_text(E) or E == "std::string": E = "std::string"
                 l, x = fresh(src, "l"), fresh(src, "x"); lo, hi = run[0].extent.start.offset, _semi_end(src, run[-1].extent.end.offset); ind = _indent_at(src, lo)
                 item = lambda c: (lambda a: f"{E}{{{u.text(a[1])}, {u.text(a[2])}}}" if ismap else u.text(a[1]))(list(c.get_arguments()))
                 i = fresh(src, "i"); at = f"{l}[{i}]"

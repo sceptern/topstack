@@ -12,6 +12,7 @@ constructors and methods become functions on it, as the compiler makes of them:
     v[i].add(2);                                                                        static void Account_add(Account& self, double a) { self.bal += a; }
 
 A class with a base, virtual functions, a destructor, operators, or a method that gives out *this stays."""
+from text_type import is_text
 import re
 import clang.cindex as cl
 from certify_rewrites import K, _walk, _kids, _apply, _semi_end, _indent_at, _mine, _body
@@ -99,7 +100,7 @@ def plain_objects(path, flags):
         for x, _ in _walk(u.tu.cursor):                    # V105: or that one is assigned to another: the checked code has that for plain structs only
             if x.kind == K.CALL_EXPR and x.spelling == "operator=" and _mine(x, path) and _kids(x) and (t := _kids(x)[0].type.get_canonical()).kind == TK.RECORD and not any(k.kind == K.CXX_METHOD and k.spelling == "operator=" for k in _kids(t.get_declaration())): held.add(t.get_declaration().hash)
         for c, _ in _walk(u.tu.cursor):                    # V85: or whose methods call each other in a circle over a text: a parser
-            if c.kind in CLASS and c.is_definition() and _mine(c, path) and any(k.kind == K.FIELD_DECL and re.sub(r"^const ", "", k.type.get_canonical().spelling).startswith("std::basic_string<char>") for k in _kids(c)):
+            if c.kind in CLASS and c.is_definition() and _mine(c, path) and any(k.kind == K.FIELD_DECL and is_text(re.sub(r"^const ", "", k.type.get_canonical().spelling)) for k in _kids(c)):
                 ms = {k.canonical.hash: k for k in _kids(c) if k.kind == K.CXX_METHOD and k.is_definition()}
                 to = {h: {x.referenced.canonical.hash for x, _ in _walk(k) if x.kind == K.CALL_EXPR and x.referenced is not None} & set(ms) for h, k in ms.items()}
                 for _ in ms: to = {h: t | set().union(*(to[x] for x in t)) for h, t in to.items()}
@@ -123,7 +124,7 @@ def _object(u, c, path):
     fields = [k for k in ks if k.kind == K.FIELD_DECL]; ms = [k for k in ks if k.kind == K.CXX_METHOD]; cs = [k for k in ks if k.kind == K.CONSTRUCTOR]
     if not ms and not cs or len(fields) + len(ms) + len(cs) != len(ks): return None
     text = lambda f: src[f.extent.start.offset:f.extent.end.offset].decode(errors="replace")
-    if any(not (_el(f.type) or f.type.get_canonical().spelling.startswith("std::basic_string<char>")) or f.type.is_const_qualified() for f in fields): return None
+    if any(not (_el(f.type) or is_text(f.type.get_canonical().spelling)) or f.type.is_const_qualified() for f in fields): return None
     if any(m.is_static_method() or m.is_virtual_method() or m.spelling.startswith("operator") or _body(m) is None or not m.is_definition() for m in ms) or any(not k.is_definition() for k in cs): return None
     if len({m.spelling for m in ms}) != len(ms) or any(k.is_copy_constructor() or k.is_move_constructor() for k in cs if hasattr(k, "is_copy_constructor")): return None
     inside = lambda x: c.extent.start.offset <= x.extent.start.offset < c.extent.end.offset
@@ -308,7 +309,7 @@ def element_refs(path, flags):
 def _strs(t):
     d = t.get_canonical().get_declaration(); d = d.get_definition() or d
     ks = [k for k in _kids(d) if k.kind != K.CXX_ACCESS_SPEC_DECL]
-    return [k.spelling for k in ks] if ks and all(k.kind == K.FIELD_DECL and (_el(k.type) or k.type.get_canonical().spelling.startswith("std::basic_string<char>")) for k in ks) else None
+    return [k.spelling for k in ks] if ks and all(k.kind == K.FIELD_DECL and (_el(k.type) or is_text(k.type.get_canonical().spelling)) for k in ks) else None
 
 
 def _elem_any(u, e):

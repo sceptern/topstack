@@ -47,6 +47,19 @@ for _id, _name in ((152, "CXX_ADDRSPACE_CAST_EXPR"), (153, "CONCEPT_SPECIALIZATI
 HEADERS = ["#include <topstack/heap_pool.hpp>", "#include <topstack/stack.hpp>"]
 
 
+GCC_OWN = re.compile(r"/lib(?:64|32|exec)?/gcc/[^/]+/[^/]+/include(?=/|$)")      # the headers that come with gcc itself: <emmintrin.h>, <stddef.h>
+_CLANG_OWN = []
+
+
+def clang_own(dirs):
+    """V106: the same search list with clang's own headers in the place of gcc's own (gcc's <emmintrin.h> is written in gcc's builtins)."""
+    for c in ("clang++-18", "clang++"):
+        try: d = Path(subprocess.run([c, "-print-resource-dir"], text=True, capture_output=True, check=True).stdout.strip()) / "include"
+        except (OSError, subprocess.CalledProcessError): continue
+        if d.is_dir(): return [str(d) if GCC_OWN.search(str(Path(x).resolve())) else x for x in dirs]
+    return dirs
+
+
 @functools.lru_cache(None)
 def system_includes(cxx="c++"):
     try:
@@ -54,7 +67,8 @@ def system_includes(cxx="c++"):
     except (OSError, subprocess.CalledProcessError):
         return []
     b = p.stderr.split("#include <...> search starts here:")[1].split("End of search list.")[0]
-    return [x for l in b.splitlines() if l.strip() for x in ("-isystem", l.strip())]
+    dirs = [x for l in b.splitlines() if l.strip() for x in ("-isystem", l.strip())]
+    return clang_own(dirs) if _CLANG_OWN else dirs
 
 
 _PARSED = {}
@@ -99,7 +113,8 @@ def parse(path: Path, flags):
         try: tu = cl.Index.create().parse(str(path), args=[*pre, *args], options=0 if pre else cl.TranslationUnit.PARSE_PRECOMPILED_PREAMBLE)
         except cl.TranslationUnitLoadError: tu = cl.Index.create().parse(str(path), args=args)
         errs = [d for d in tu.diagnostics if d.severity >= cl.Diagnostic.Error]
-        if public_names.KEEP and not errs: errs = public_names.lost(tu, path)                     # V105: what other files name has to stay
+        if errs and not _CLANG_OWN and any(d.location.file is not None and GCC_OWN.search(d.location.file.name) for d in errs): _CLANG_OWN.append(True); system_includes.cache_clear(); return parse(path, flags)
+        if (public_names.KEEP or public_names.ELSEWHERE) and not errs: errs = public_names.lost(tu, path)                     # V105: what other files name has to stay
         while len(_PARSED) >= 2: tree_cache.forget(_PARSED.pop(next(iter(_PARSED)))[0])
         gc.collect()          # a dropped tree is held by cycles, and can be 100 MB
         _PARSED[key] = tu, errs

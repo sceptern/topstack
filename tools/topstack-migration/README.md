@@ -14,6 +14,16 @@ that a deleted pointer is used. 2: the file doesn't parse.
 
 Tests: `GOOSE=path/to/goose tests/check.sh`.
 
+
+## A whole project (V106)
+
+```
+python3 convert_project.py PROJECT --out COPY --build "make CXXFLAGS=-std=c++20" --test "./tests" --flags="-std=c++20 -Isrc" src/a.cpp src/b.cpp
+```
+`PROJECT` is never changed. Without file names it takes the files and flags of `compile_commands.json`. It builds and tests the copy as it is, converts each file, and builds and tests again; when that fails, the
+files go in one at a time and only those stay with which the tests pass and print the same. The build has to use C++20 and finds TopStack by itself. `--goose` also certifies the files, a callee's file before its callers', `--json` writes
+all of it down, and the converter's own words are in `COPY/topstack_logs`. What differs in the tests' output from run to run goes into `--ignore` (a regular expression). Headers are not converted.
+
 ## --auto-certify
 
 With `--auto-certify`, after the swap the tool also rewrites the file toward the subset the

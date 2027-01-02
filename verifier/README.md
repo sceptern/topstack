@@ -270,7 +270,13 @@ these trusted items:
   on random programs.
 - An LP64 target (x86-64 Linux): `long` and `long long` are 64 bits (checked per file).
 - clang 18's parser, used by the comparator; the build rules keep clang and the real compiler
-  on the same text (no conditional compilation, every `#include` before the first `#define`).
+  on the same text (no conditional compilation in the certified file, every `#include` before the first `#define`).
+- (V106) A project's header may have macros, `#if`, a reserved guard (`_JSON_H_`), macros over several lines and `#pragma GCC diagnostic`. Then the file is
+  preprocessed by the compiler that builds it and by clang: every project header and the file itself have to come out the same, and the headers of the system
+  and of TopStack have to come out as they do without the project, so no macro of the project reaches into them. Any other pragma is refused,
+  and so is a reserved name that a macro of the project puts into the file (`#define STOP __builtin_trap`, `__ ## name`).
+- (V106) `-DNAME`, `-DNAME=value` and `-UNAME` of the project are accepted under the same comparison, when the certified file doesn't write `NAME` itself and it is neither reserved nor TopStack's.
+- (V106) Where a header of gcc's own can't be read by clang (`<emmintrin.h>`), the parser takes clang's own in its place, as clang++ does.
 - The printer table: about 75 canonical C++ forms.
 - The Goose hypothesis, for roots proved by Goose only: what Goose accepts doesn't fault in
   the Goose model.

@@ -12,6 +12,7 @@
   vla_rows        `int d[n][m];` with lengths that are not constants is one array too
   self_returns    a function that only gives back its own first argument returns nothing
 """
+from text_type import is_text
 import re
 
 import clang.cindex as cl
@@ -350,7 +351,7 @@ def const_tables(tu, src, path):
         e = t.element_type.spelling; a = v.extent.start.offset; head = src[s.extent.start.offset:v.location.offset].decode()
         il = [k for k in _kids(v) if k.kind == K.INIT_LIST_EXPR] or [y for k in _kids(v) if k.kind == K.UNEXPOSED_EXPR for y in _kids(k) if y.kind == K.INIT_LIST_EXPR]
         if not il: continue
-        if e.startswith("std::basic_string<char") and re.fullmatch(r"(?:const\s+)?(?:std::)?string\s+", head):
+        if is_text(e) and re.fullmatch(r"(?:const\s+)?(?:std::)?string\s+", head):
             z = v.location.offset + len(v.spelling); m = re.match(rb"\s*\[[^\]]*\]\s*=?", src[z:]); n = len(_kids(il[0]))
             if m and n == t.element_count: return [(s.extent.start.offset, v.location.offset, "std::vector<std::string> "), (z, z + len(m[0]), " =")] + ([] if b"<vector>" in src else [(0, 0, "#include <vector>\n")])
             continue

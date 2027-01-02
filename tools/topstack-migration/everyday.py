@@ -7,6 +7,7 @@
   text_choices   `std::cout << a << (c ? "x" : "y");` prints in an if and an else
   const_vectors  a vector at file scope that starts with elements gets them at the start of main
 """
+from text_type import is_text
 import re, sys
 import clang.cindex as cl
 import certify_rewrites as cr
@@ -21,12 +22,12 @@ CMP = ("operator==", "operator!=", "operator<", "operator>", "operator<=", "oper
 def _is_it(t):
     t = t.get_pointee() if t.kind == TK.LVALUEREFERENCE else t
     s = re.sub(r"^const ", "", t.get_canonical().spelling)
-    return s.startswith("__gnu_cxx::__normal_iterator<") and ("std::vector<" in s or "std::basic_string<char" in s)
+    return s.startswith("__gnu_cxx::__normal_iterator<") and ("std::vector<" in s or "std::basic_string<char>" in s)
 
 
 def _is_seq(t):
     t = t.get_pointee() if t.kind == TK.LVALUEREFERENCE else t
-    return _is_vec(t) or re.sub(r"^const ", "", t.get_canonical().spelling).startswith("std::basic_string<char")
+    return _is_vec(t) or is_text(re.sub(r"^const ", "", t.get_canonical().spelling))
 
 
 def _core(e):
@@ -303,7 +304,7 @@ def _vec_elem_of_it(t):
 
 def _seq_of_it(t):
     c = t.get_canonical(); v = c.get_template_argument_type(1) if c.get_num_template_arguments() > 1 else None
-    if v is not None and v.get_canonical().spelling.startswith("std::basic_string<char"): return "std::string"
+    if v is not None and is_text(v.get_canonical().spelling): return "std::string"
     e = _vec_elem_of_it(t); return f"std::vector<{e}>" if e else None
 
 
@@ -415,7 +416,7 @@ def text_values(path, flags):
             if st.kind == K.DECL_STMT:
                 v = _kids(st)[0]; T = v.type.get_canonical()
                 if len(_kids(st)) != 1 or v.kind != K.VAR_DECL or src[v.location.offset + len(v.spelling):o0].strip() != b"=" or o1 != v.extent.end.offset: continue
-                if not re.match(r"(const )?std::basic_string<char", T.spelling):
+                if not is_text(T.spelling):
                     if T.kind != TK.POINTER or T.get_pointee().get_canonical().kind != TK.CHAR_S: continue
                     if any(z.kind == K.DECL_REF_EXPR and z.referenced is not None and z.referenced.hash == v.hash and (u.up(z) is None or u.up(z).spelling != "operator<<") for z, _ in _walk(u.fn(c))): continue
                 new = f"std::string {v.spelling};\n{ind}if ({cond}) {{\n{ind}    {v.spelling} = {u.text(ks[1])};\n{ind}}} else {{\n{ind}    {v.spelling} = {u.text(ks[2])};\n{ind}}}"

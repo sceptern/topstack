@@ -15,6 +15,7 @@ What the program prints stays the same: `std::cout << s` becomes `s.write(stdout
 A read at s[s.size()] gives '\\0' for a std::string and is out of range for a Str. Nothing is added for
 it: the verifier names the line when it cannot show that the index is below the size."""
 from __future__ import annotations
+from text_type import is_text
 import re, shutil, sys, tempfile
 from pathlib import Path
 from clang import cindex as cl
@@ -45,7 +46,7 @@ def _strict(t) -> bool:
 
 def _holds(t) -> bool:
     """A string, or something that has strings in it (std::smatch only has iterators of one)."""
-    return "basic_string<char" in re.sub(r"__normal_iterator<[^<>]*, ?std::(__cxx11::)?basic_string<char>>", "", t.get_canonical().spelling)
+    return "basic_string<char>" in re.sub(r"__normal_iterator<[^<>]*, ?std::(__cxx11::)?basic_string<char>>", "", t.get_canonical().spelling)
 
 
 def _peel(e):
@@ -67,7 +68,7 @@ def _is_bound(t, src, at):
 
 def _is_std_arg(a):
     s = a.type.get_canonical().spelling
-    return "basic_string<char" in s or s.endswith("char *") or "char[" in s or "char [" in s
+    return "basic_string<char>" in s or s.endswith("char *") or "char[" in s or "char [" in s
 
 
 def _decl(e):
@@ -107,10 +108,13 @@ class Strs:
         if p is None or p.spelling not in ("basic_string", "__cxx11") and "basic_string" not in p.spelling: return None
         if r.kind != K.CXX_METHOD: return None
         ks = _kids(c)
-        if c.spelling.startswith("operator"): return c.spelling, list(c.get_arguments())[0]
         m = _strip(ks[0])
-        if m.kind != K.MEMBER_REF_EXPR or not _kids(m): return None
-        return c.spelling, _kids(m)[0]
+        if c.spelling.startswith("operator"): o = list(c.get_arguments())[0]
+        elif m.kind != K.MEMBER_REF_EXPR or not _kids(m): return None
+        else: o = _kids(m)[0]
+        t = o.type.get_canonical(); t = t.get_pointee() if t.kind in (cl.TypeKind.POINTER, cl.TypeKind.LVALUEREFERENCE, cl.TypeKind.RVALUEREFERENCE) else t
+        if re.match(r"(?:const )?std::(?:__cxx11::)?basic_string<", t.get_canonical().spelling) and not is_text(t.get_canonical().spelling): return None     # V106: a std::wstring
+        return c.spelling, o
 
     def changed(self):
         mut = set()

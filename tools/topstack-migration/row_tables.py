@@ -14,6 +14,7 @@ Row i is the `len` elements of `all` from `at` on, with place for `room`. A row 
     std::sort(t[i].begin(), ..)   any other use of a row: the row is copied into a vector of its own before the statement, and back after it if it may have changed
 
 No test is added: an index that is not proved is reported, as for a vector. What does not compile afterwards is undone."""
+from text_type import is_text
 import re, sys
 import clang.cindex as cl
 from certify_rewrites import K, _walk, _kids, _apply, _indent_at, _mine, _strip, _scalar
@@ -144,7 +145,7 @@ def _table(t):
     e = c.get_template_argument_type(0).get_canonical().get_template_argument_type(0).get_canonical()
     if _scalar(e): return e.spelling
     if re.sub(r"^const ", "", e.spelling) == "topstack::Str": return "topstack::Str"
-    if e.spelling.startswith("std::basic_string<char"): return "std::string"
+    if is_text(e.spelling): return "std::string"
     if e.kind == TK.RECORD and re.fullmatch(r"(?:\(anonymous namespace\)::)?\w+", e.spelling): return e.spelling.replace("(anonymous namespace)::", "")
     return None
 

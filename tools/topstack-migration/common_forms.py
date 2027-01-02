@@ -50,6 +50,7 @@
   letter_steps       `return s[m - 1];` and `t += tolower(s[i]);` name the letter first
   reversed_results   `return {s.rbegin(), s.rend()};` names its string first
   function_params    a function that is given another function (`f(g)`, by pointer or std::function) is written once for each: `f_g()`"""
+from text_type import is_text
 import re
 
 import clang.cindex as cl
@@ -68,7 +69,8 @@ def _class(t):
     c = t.get_canonical()
     if c.kind == TK.LVALUEREFERENCE: c = c.get_pointee()
     if c.spelling.replace("const ", "") == "topstack::Str": return "basic_string"
-    m = SEQ.match(c.spelling); return m[1] if m else None
+    m = SEQ.match(c.spelling)
+    return None if not m or m[1] == "basic_string" and not is_text(c.spelling) else m[1]
 
 
 def _decl(src, v):
@@ -249,7 +251,7 @@ def compares(tu, src, path):
         o = _strip(_kids(k[0])[0])
         if _class(o.type) != "basic_string" or re.search(r"->\s*compare", _txt(src, k[0])): continue
         t = _strip(a[0]).type.get_canonical().spelling
-        if not ("basic_string<char" in t or "char" in t and ("[" in t or "*" in t)): continue
+        if not ("basic_string<char>" in t or "char" in t and ("[" in t or "*" in t)): continue
         e = [(c.extent.start.offset, c.extent.end.offset, f"topstack_compare({_txt(src, o)}, {_txt(src, a[0])})")]
         if b"static int topstack_compare(" not in src:
             p = _before_functions(tu, path); e.append((p, p, COMPARE))

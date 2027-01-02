@@ -8,6 +8,7 @@
   text_copies       `std::string a( b );`: `std::string a = b;`
   pointer_params    `void f(std::vector<T>* v)` that is always called as `f(&x)` and only uses `*v` and `v->`: `void f(std::vector<T>& v)`, `f(x)`      (any class, and a pointer handed on)
 """
+from text_type import is_text
 import re
 import clang.cindex as cl
 from certify_rewrites import K, _walk, _kids, _strip, _apply, _mine, _indent_at, _body
@@ -96,13 +97,13 @@ def letter_calls(path, flags):
             if c.kind == K.CALL_EXPR and c.spelling in ("operator==", "operator!=") and _mine(c, path) and c.extent.start.offset not in skip:      # `std::find(s.begin(), s.end(), x) != s.end()`
                 m = re.fullmatch(r"(?:std::)?find\(\s*([\w.]+)\.c?begin\(\)\s*,\s*([\w.]+)\.c?end\(\)\s*,\s*(.+)\)\s*([!=]=)\s*([\w.]+)\.c?end\(\)", u.text(c).strip(), re.S)
                 f = next((x for x, _ in _walk(c) if x.kind == K.CALL_EXPR and x.spelling == "find"), None)
-                if m and m[1] == m[2] == m[5] and f is not None and len(list(f.get_arguments())) == 3 and list(f.get_arguments())[2].type.get_canonical().spelling.replace("const ", "") == "char" and any(re.match(r"(?:const )?std::basic_string<char", x.type.get_canonical().spelling) and u.text(x).strip() == m[1] for x, _ in _walk(c)):
+                if m and m[1] == m[2] == m[5] and f is not None and len(list(f.get_arguments())) == 3 and list(f.get_arguments())[2].type.get_canonical().spelling.replace("const ", "") == "char" and any(is_text(x.type.get_canonical().spelling) and u.text(x).strip() == m[1] for x, _ in _walk(c)):
                     A = c.extent.start.offset; hit = (A, c.extent.end.offset, f"{m[1]}.find({m[3].strip()}) {m[4]} std::string::npos"); break
             if c.kind != K.CALL_EXPR or c.spelling not in ("count", "equal", "max_element", "min_element", "is_sorted", "next_permutation") or not _mine(c, path) or c.referenced is None or _mine(c.referenced, path) or c.extent.start.offset in skip: continue
             a = [u.text(x).strip() for x in c.get_arguments()]; e = _strip(next(iter(c.get_arguments()), c))
             m = re.fullmatch(r"([\w.]+(?:\[\w+\])?)\.c?begin\(\)", a[0]) if a else None
             t = next((x.type.get_canonical().spelling for x, _ in _walk(e) if m and x.kind in (K.DECL_REF_EXPR, K.MEMBER_REF_EXPR, K.CALL_EXPR) and u.text(x).strip() == m[1]), "") if m else ""
-            if not re.match(r"(?:const )?std::basic_string<char", t): continue
+            if not is_text(t): continue
             s = m[1]; whole = len(a) > 1 and re.fullmatch(re.escape(s) + r"\.c?end\(\)", a[1]); A, B = c.extent.start.offset, c.extent.end.offset
             if c.spelling == "count" and whole and len(a) == 3 and list(c.get_arguments())[2].type.get_canonical().spelling.replace("const ", "") == "char": hit = (A, B, f"topstack_count_letter({s}, {a[2]})")
             elif c.spelling == "equal" and len(a) == 3 and re.fullmatch(re.escape(s) + r"\.c?rbegin\(\)", a[2]) and (whole or (q := re.fullmatch(re.escape(s) + r"\.c?begin\(\)\s*\+\s*(.+)", a[1], re.S))): hit = (A, B, f"topstack_mirrored({s}, static_cast<int>({s}.size()))" if whole else f"topstack_mirrored({s}, static_cast<int>({q[1]}))")
@@ -182,7 +183,7 @@ def text_copies(path, flags):
     u = Unit(path, flags); eds = []
     if u.errs: return 0
     for c, p in _walk(u.tu.cursor):
-        if c.kind != K.VAR_DECL or not _mine(c, path) or not re.match(r"(?:const )?std::basic_string<char", c.type.get_canonical().spelling) or c.type.kind == TK.LVALUEREFERENCE: continue
+        if c.kind != K.VAR_DECL or not _mine(c, path) or not is_text(c.type.get_canonical().spelling) or c.type.kind == TK.LVALUEREFERENCE: continue
         a = c.location.offset + len(c.spelling); m = re.fullmatch(r"\s*[({]\s*([A-Za-z_][\w.]*)\s*[)}]\s*", u.src[a:c.extent.end.offset].decode(errors="replace"))
         if m: eds.append((a, c.extent.end.offset, f" = {m[1]}"))
     if not eds: return 0
@@ -279,7 +280,7 @@ def new_texts(path, flags):
             st = u.stmt(c)
             if st is None or u.maybe(c, st): continue
             for a in c.get_arguments():
-                if re.match(r"(?:const )?std::basic_string<char", a.type.get_canonical().spelling) and _bare(a).kind != K.DECL_REF_EXPR:
+                if is_text(a.type.get_canonical().spelling) and _bare(a).kind != K.DECL_REF_EXPR:
                     t = fresh(u.src, "s"); o = st.extent.start.offset; hit = [(o, o, f"std::string {t} = {u.text(a)};\n{_indent_at(u.src, o)}"), (a.extent.start.offset, a.extent.end.offset, t)]; break
             if hit: break
         if not hit: return n

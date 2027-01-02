@@ -5,6 +5,7 @@ TRUSTED: topstack_node() decides whether a file uses TopStack at all (an ORDINAR
 is compiled unchanged)."""
 from __future__ import annotations
 import gc
+import re
 import subprocess
 from pathlib import Path
 from clang import cindex as cl
@@ -86,10 +87,32 @@ def walk(c):
         yield from walk(x)
 
 
-def system_includes(cxx):
+GCC_OWN = re.compile(r"/lib(?:64|32|exec)?/gcc/[^/]+/[^/]+/include(?=/|$)")      # the headers that come with gcc itself: <emmintrin.h>, <stddef.h>
+_CLANG_OWN = []
+
+
+def gcc_own(tu):
+    """Does an error of this parse lie in a header that only gcc can read?"""
+    return any(d.severity >= cl.Diagnostic.Error and d.location.file is not None and GCC_OWN.search(d.location.file.name) for d in tu.diagnostics)
+
+
+def clang_own(dirs):
+    """The same search list with clang's own headers in the place of gcc's own, as clang++ reads them (V106)."""
+    for c in ("clang++-18", "clang++"):
+        try: d = Path(subprocess.run([c, "-print-resource-dir"], text=True, capture_output=True, check=True).stdout.strip()) / "include"
+        except (OSError, subprocess.CalledProcessError): continue
+        if d.is_dir(): return [str(d) if GCC_OWN.search(str(Path(x).resolve())) else x for x in dirs]
+    return dirs
+
+
+def use_clang_own(): _CLANG_OWN[:] = [True]                                       # for the rest of this run
+
+
+def system_includes(cxx, native=False):
     p = subprocess.run([cxx, "-E", "-x", "c++", "-", "-v"], input="", text=True, capture_output=True, check=True)
     b = p.stderr.split("#include <...> search starts here:")[1].split("End of search list.")[0]
-    return [x for l in b.splitlines() if l.strip() for x in ("-isystem", l.strip())]
+    dirs = [x for l in b.splitlines() if l.strip() for x in ("-isystem", l.strip())]
+    return clang_own(dirs) if _CLANG_OWN and not native else dirs
 
 
 def topstack_node(c, include):

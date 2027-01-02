@@ -45,7 +45,7 @@ def _classes(u, path):
                 t = k.type.get_canonical(); s = t.spelling
                 if t.is_const_qualified() or t.kind in (TK.LVALUEREFERENCE, TK.RVALUEREFERENCE, TK.CONSTANTARRAY): good = False
                 elif re.match(r"std::vector<", s): has = True
-                elif t.kind == TK.RECORD and not re.match(r"std::basic_string<char|topstack::Str$", s):
+                elif t.kind == TK.RECORD and not re.match(r"std::basic_string<char>$|topstack::Str$", s):
                     d = t.get_declaration().spelling
                     if d not in alls or not look(d, (*up, n)): good = False
                     elif vec.get(d): has = True
